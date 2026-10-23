@@ -1,0 +1,71 @@
+# History
+
+What was asked, found and decided, session by session. Newest at the bottom. Keep entries short:
+the question, the finding, the decision, where it went (ROADMAP item, version, file).
+Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROADMAP.md`.
+
+## Origins (before 0.6.0, reconstructed; dates not recorded)
+
+- Azzam wanted a tool that connects to vCenter and VME Manager (8.0.x), lists VMs and migrates them
+  to HPE VM Essentials (HVM). Context: his VME projects for clients (MIR Insurance, SMS Finance).
+- Chosen shape: a web app on a Linux worker VM; disks imported into VME by virtual-image upload
+  through the API.
+- No VMware snapshots (he worries they glitch VMs): cold copy only.
+- His own VirtIO precheck scripts (`vme-precheck.sh`, `prep-virtio.sh`) became the precheck kit.
+- Renamed from "VME Migrator" to **Nodelift Migration Tools** (trademark concern). Internal names
+  stay `vme-migrator`. Credit line "Tool idea by hfzhakim".
+- Design: DESIGN.md, the paper-and-ink rules he supplied ("design rule mirip Anthropic"), with his
+  fonts (Source Serif 4, IBM Plex).
+- Goal once stable: a deployable Ubuntu appliance OVA with a professional install flow.
+
+## 0.6.0 to 0.7.0 (2026-10, up to 2026-10-22)
+
+- Multi-disk VMs; SLES 11 converted to SATA and e1000 on the HVM node; Toolkit menu (0.6.0).
+- Lab issue: "No saved HVM host runs a domain named 'HA-SUSE11-TEST- NMT Test'" although VME had
+  finished. Cause: domain names with spaces. Fixed with `parseDomainList`. He asked for instance
+  renaming with prefix and suffix, letters, digits and `-` only (0.6.1, "Retry host step" too).
+- SLES lost its GUI after migration: VMware xorg driver. Another AI suggested vesa/QXL; the fix went
+  into the older-Linux preparation (0.6.2). He asked whether this belongs in the migration flow or a
+  separate Toolkit menu for all older Linux: both (precheck hook and Toolkit tab).
+- `vme-linux-legacy.sh` failed on bash 3.2 with a `;;` syntax error (0.6.3), then "Permission
+  denied" because the scripts were not executable, and flagged open-vm-tools on Ubuntu 24.04 by
+  mistake (0.6.4).
+- Standing rule set by Azzam: **"untuk kedepannya jangan asal execute harus tanya saya dahulu"**
+  (ask before executing). "ask" / "just ask" means explanation only.
+- 0.7.0: kit and virtio-win versions with a version picker (scripts and drivers get updated), remove
+  finished Toolkit runs (he worried about clutter), Worker page shows what each kit file is for, and
+  the typeface and virtio-win lines were removed from the About text.
+
+## 0.8.0 (2026-10-22 and 2026-10-23)
+
+- He asked whether the OVA install could be customised without commands, ESXi-style yellow and
+  black console: network, NIC, host name, password, network test. Agreed, but in the app's own
+  colours (DESIGN.md), not ESXi yellow. Target ESXi 7.0+, password forced at first console start.
+- Build ran in his environment with `build-ova.sh`. Failures: NodeSource unreachable inside the
+  chroot (solved with `--node-tar`), TypeScript errors from stale files after extracting over an old
+  folder (solved by a clean extract). Then the OVA built.
+- Deploy questions: no hardware choice at deploy and 2 vCPU / 4 GB by default (my mistake, below
+  the app's sizing guide; ROADMAP F), what the 2 disks are (system and work disk), how to upgrade an
+  appliance as a developer (ROADMAP H), whether someone with shell access can read the code and
+  credentials (data is root-only; hardening options ROADMAP G).
+- Logo: prompt written for another AI. First result: "node" (Open Sauce) + "lift" (Source Serif),
+  orange on ink, with an asterisk. Feedback given (ROADMAP I); his decision is open.
+
+## 2026-10-23 afternoon: lab findings and planning
+
+- SAP on SUSE HA with a disk shared by two VMs: not safe today, only RDM is blocked (ROADMAP D).
+- Can he add OS users so people do not use root: yes by hand (`adduser`, no sudo); "Open a shell"
+  on the console is still root (ROADMAP G, console Users menu).
+- Leftover migration disks on the appliance VM: the tool detaches by itself and keeps a lease for a
+  retry; a manual detach must never delete the source VM's files (ROADMAP E).
+- Lab job FM-TestWS19 (Windows Server 2019, 90 GiB, HotAdd, temp disk): convert and upload fine,
+  then "Timed out after 30 minutes waiting for the instance to run" while VME showed "Provisioning -
+  Finalizing" and Windows was already up. IP changed from 10.12.135.105 (static) to .38 (DHCP on the
+  new virtio adapter). Production VMs are mostly static (ROADMAP A and B).
+- Multi-TB VMs: which waits time out (provision 30 min is the risk) and how full a temp disk can
+  get; a full VMFS datastore pauses other VMs (ROADMAP A and C).
+- Agreed scope of Batch 1: A, C, D, E plus the disk-size upper bound and the wizard estimate.
+  Not started. His weekly usage was at 81%, so work goes in batches.
+- Repo `AzzamHakim12/nodelift.mt` (private) created; 0.8.0 pushed with CLAUDE.md, ROADMAP,
+  DECISIONS, CHANGELOG and this file. Sessions cannot push tags or create releases: Azzam makes the
+  v0.8.0 release by hand and attaches the package (it holds virtio-win-guest-tools.exe).

@@ -1,7 +1,13 @@
 # Working on Nodelift Migration Tools
 
-Read this first in every new session. Then read `docs/ROADMAP.md` (what is next) and
-`docs/DECISIONS.md` (why things are the way they are) before proposing changes.
+Read this first in every new session. Then read `docs/ROADMAP.md` (what is next),
+`docs/DECISIONS.md` (why things are the way they are) and the latest entries of `docs/HISTORY.md`
+(what was asked and decided) before proposing changes.
+
+**Keep the docs current.** At the end of every session or batch, or when Azzam says "update
+history": add a short entry to `docs/HISTORY.md` (questions, lab findings, decisions), update
+`docs/ROADMAP.md` and `docs/DECISIONS.md` where something changed, and commit them with the work.
+Never put credentials, passwords or customer data in these files.
 
 ## The owner and how he works
 

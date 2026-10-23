@@ -1,0 +1,180 @@
+#!/usr/bin/python3
+"""First boot of the Nodelift appliance. Runs once, before the network comes up.
+
+1. SSH host keys: the image ships without any, so every appliance gets its own.
+2. Deployment settings from the vCenter "Customize template" page (vApp properties, delivered by
+   VMware Tools as guestinfo.ovfEnv): host name, address, gateway, DNS, NTP, time zone.
+   Anything left empty keeps the default: DHCP on the first adapter.
+3. The work disk: the second, empty disk is formatted and mounted on /var/lib/vme-migrator/work.
+4. The root file system grows to the size of its disk, in case the disk was enlarged before power-on.
+
+The password is not part of this: the console asks for it on the first start.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+sys.path.insert(0, '/usr/lib/nodelift/console')
+from nodelift_console.system import NETPLAN_DIR, NETPLAN_FILE, TIMESYNC_FILE, NetConfig, hostname_problem  # noqa: E402
+
+DONE = Path('/var/lib/nodelift/firstboot.done')
+LOG = Path('/var/log/nodelift-firstboot.log')
+WORK = Path('/var/lib/vme-migrator/work')
+OE = '{http://schemas.dmtf.org/ovf/environment/1}'
+
+
+def log(msg: str) -> None:
+    with LOG.open('a') as f:
+        f.write(msg + '\n')
+    print(msg, flush=True)
+
+
+def run(cmd: list[str], timeout: int = 300, quiet: bool = False) -> subprocess.CompletedProcess:
+    """quiet: a non-zero exit is an answer (no mount, no signature), not an error worth logging."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        log(f'  {cmd[0]}: {e}')
+        return subprocess.CompletedProcess(cmd, 1, '', str(e))
+    if r.returncode != 0 and not quiet:
+        log(f'  {" ".join(cmd)} -> {r.returncode}: {(r.stderr or r.stdout).strip()[:300]}')
+    return r
+
+
+def ovf_properties() -> dict[str, str]:
+    r = run(['vmware-rpctool', 'info-get guestinfo.ovfEnv'], timeout=30, quiet=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        r = run(['vmtoolsd', '--cmd', 'info-get guestinfo.ovfEnv'], timeout=30, quiet=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        log('No vApp properties (deployed without vCenter, or VMware Tools did not answer): using defaults.')
+        return {}
+    try:
+        root = ET.fromstring(r.stdout)
+    except ET.ParseError as e:
+        log(f'The vApp properties could not be read ({e}): using defaults.')
+        return {}
+    props = {p.get(f'{OE}key', ''): (p.get(f'{OE}value') or '').strip() for p in root.iter(f'{OE}Property')}
+    shown = {k: v for k, v in props.items() if 'password' not in k.lower()}
+    log(f'vApp properties: {json.dumps(shown)}')
+    return props
+
+
+def first_nic() -> str:
+    names = sorted(p.name for p in Path('/sys/class/net').iterdir() if (p / 'device').exists())
+    return names[0] if names else ''
+
+
+def apply_network(p: dict[str, str]) -> None:
+    nic = first_nic()
+    if not nic:
+        log('No network adapter found.')
+        return
+    ip = p.get('nodelift.ip', '')
+    cfg = NetConfig(nic=nic, dhcp=not ip, address=ip, gateway=p.get('nodelift.gateway', ''),
+                    dns=[d for d in re.split(r'[,\s]+', p.get('nodelift.dns', '')) if d],
+                    search=p.get('nodelift.domain', ''), vlan=int(p.get('nodelift.vlan') or 0) if (p.get('nodelift.vlan') or '0').isdigit() else 0)
+    problem = cfg.problem()
+    if problem:
+        log(f'Network settings from the deployment are not usable ({problem}). Using DHCP on {nic}; fix it from the console.')
+        cfg = NetConfig(nic=nic, dhcp=True, dns=cfg.dns if not problem.startswith('DNS') else [])
+    NETPLAN_DIR.mkdir(exist_ok=True)
+    for f in NETPLAN_DIR.glob('*.yaml'):
+        if f != NETPLAN_FILE:
+            f.unlink()
+    NETPLAN_FILE.write_text(json.dumps(cfg.netplan(), indent=2) + '\n')
+    os.chmod(NETPLAN_FILE, 0o600)
+    run(['netplan', 'generate'])
+    log(f'Network: {cfg.iface} {"DHCP" if cfg.dhcp else cfg.address}' + (f', gateway {cfg.gateway}' if cfg.gateway else '') + (f', DNS {", ".join(cfg.dns)}' if cfg.dns else ''))
+
+
+def apply_identity(p: dict[str, str]) -> None:
+    name, domain = p.get('nodelift.hostname', '') or 'nodelift', p.get('nodelift.domain', '')
+    if hostname_problem(name, domain):
+        log(f'Host name "{name}" is not valid; keeping "nodelift".')
+        name, domain = 'nodelift', ''
+    Path('/etc/hostname').write_text(name + '\n')
+    run(['hostname', name])
+    hosts = [l for l in Path('/etc/hosts').read_text().splitlines() if not l.startswith('127.0.1.1')]
+    hosts.insert(1, f'127.0.1.1\t{name}.{domain} {name}' if domain else f'127.0.1.1\t{name}')
+    Path('/etc/hosts').write_text('\n'.join(hosts) + '\n')
+    log(f'Host name: {name}' + (f'.{domain}' if domain else ''))
+    ntp = ' '.join(re.split(r'[,\s]+', p.get('nodelift.ntp', ''))).strip()
+    if ntp:
+        TIMESYNC_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TIMESYNC_FILE.write_text(f'[Time]\nNTP={ntp}\n')
+        log(f'NTP: {ntp}')
+    tz = p.get('nodelift.timezone', '')
+    if tz and Path('/usr/share/zoneinfo', tz).is_file() and '..' not in tz:
+        Path('/etc/localtime').unlink(missing_ok=True)
+        os.symlink(f'/usr/share/zoneinfo/{tz}', '/etc/localtime')
+        Path('/etc/timezone').write_text(tz + '\n')
+        log(f'Time zone: {tz}')
+
+
+def root_disk() -> str:
+    src = run(['findmnt', '-no', 'SOURCE', '/']).stdout.strip()
+    return run(['lsblk', '-no', 'PKNAME', src]).stdout.strip().splitlines()[0] if src else ''
+
+
+def prepare_work_disk() -> None:
+    if run(['findmnt', '-no', 'SOURCE', str(WORK)], quiet=True).stdout.strip():
+        return
+    rootd = root_disk()
+    for line in run(['lsblk', '-dnpo', 'NAME,TYPE']).stdout.splitlines():
+        dev, typ = (line.split() + [''])[:2]
+        if typ != 'disk' or dev.endswith('/' + rootd) or Path(dev).name == rootd:
+            continue
+        has_parts = len(run(['lsblk', '-no', 'NAME', dev]).stdout.split()) > 1
+        signature = run(['blkid', '-p', dev], quiet=True).returncode == 0
+        if has_parts or signature:
+            log(f'{dev} is not empty; left alone.')
+            continue
+        log(f'Formatting {dev} as the work disk...')
+        if run(['mkfs.ext4', '-q', '-F', '-L', 'nodelift-work', '-m', '0', dev], timeout=900).returncode != 0:
+            return
+        WORK.mkdir(parents=True, exist_ok=True)
+        fstab = Path('/etc/fstab').read_text()
+        if 'LABEL=nodelift-work' not in fstab:
+            Path('/etc/fstab').write_text(fstab.rstrip('\n') + '\nLABEL=nodelift-work /var/lib/vme-migrator/work ext4 defaults,nofail 0 2\n')
+        run(['mount', str(WORK)])
+        log(f'Work disk {dev} mounted on {WORK}.')
+        return
+    log('No empty second disk: the work folder stays on the system disk. Add a disk and set it on the Storage page, or redeploy.')
+
+
+def grow_root() -> None:
+    src = run(['findmnt', '-no', 'SOURCE', '/']).stdout.strip()
+    m = re.match(r'^(/dev/\D+?)(p?)(\d+)$', src)
+    if not m:
+        return
+    try:
+        r = subprocess.run(['growpart', m.group(1), m.group(3)], capture_output=True, text=True, timeout=120)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return
+    if r.returncode == 0:
+        run(['resize2fs', src], timeout=900)
+        log('The system disk grew to its new size.')
+
+
+def main() -> None:
+    if DONE.exists():
+        return
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    log('== Nodelift first boot')
+    run(['ssh-keygen', '-A'])
+    props = ovf_properties()
+    apply_identity(props)
+    apply_network(props)
+    grow_root()
+    prepare_work_disk()
+    DONE.parent.mkdir(parents=True, exist_ok=True)
+    DONE.write_text('done\n')
+    log('== First boot finished. The console asks for the password next.')
+
+
+if __name__ == '__main__':
+    main()

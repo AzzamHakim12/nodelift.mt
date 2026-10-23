@@ -1,0 +1,241 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { resolveKitFile } from './kit.js';
+import { kitFileInfo } from './kitinfo.js';
+import type { GuestOps } from './vim.js';
+import type { GuestAccount, GuestPrecheckResult, PrecheckResult, VmDetail } from './types.js';
+
+// Hook for the existing VirtIO precheck tool.
+//
+// Until it is wired in, the step reports "not-integrated" and the job continues
+// with a warning. To plug a tool in without touching this code, set
+// VMM_PRECHECK_CMD to a command that:
+//   - reads the VM detail as JSON on stdin (see VmDetail in types.ts)
+//   - prints {"status":"pass"|"warn"|"fail","detail":"..."} on stdout
+//   - exits 0 (a non-zero exit is treated as "fail")
+
+export interface PrecheckProvider {
+  run(vm: VmDetail, signal: AbortSignal): Promise<PrecheckResult>;
+}
+
+class NotIntegrated implements PrecheckProvider {
+  async run(): Promise<PrecheckResult> {
+    return { status: 'not-integrated', detail: 'VirtIO precheck is not integrated. Make sure the VirtIO drivers were prestaged by hand.' };
+  }
+}
+
+class CommandPrecheck implements PrecheckProvider {
+  constructor(private cmd: string) {}
+
+  run(vm: VmDetail, signal: AbortSignal) {
+    return new Promise<PrecheckResult>((resolve) => {
+      const p = spawn(this.cmd, { shell: true, signal });
+      let out = '';
+      let err = '';
+      p.stdout.on('data', (d) => (out += d));
+      p.stderr.on('data', (d) => (err += d));
+      p.on('error', (e) => resolve({ status: 'fail', detail: `Precheck could not run: ${e.message}` }));
+      p.on('close', (code) => {
+        try {
+          const r = JSON.parse(out.trim().split('\n').pop() ?? '{}') as PrecheckResult;
+          if (code !== 0 && r.status === 'pass') r.status = 'fail';
+          resolve({ status: r.status ?? 'fail', detail: r.detail ?? '' });
+        } catch {
+          resolve({ status: 'fail', detail: `The precheck output is not JSON (exit code ${code}). ${err.slice(-300)}` });
+        }
+      });
+      p.stdin.end(JSON.stringify(vm));
+    });
+  }
+}
+
+export function createPrecheck(): PrecheckProvider {
+  const cmd = process.env.VMM_PRECHECK_CMD;
+  return cmd ? new CommandPrecheck(cmd) : new NotIntegrated();
+}
+
+/**
+ * Guest OS families that VME's own conversion docs list as supported (2016+ for
+ * Windows). Older ones are not blocked, only flagged, since some boot fine with
+ * older virtio-win drivers or an IDE/SATA controller.
+ */
+export function guestOsWarning(vm: VmDetail): string | null {
+  const s = `${vm.guestOS} ${vm.guestFullName ?? ''}`;
+  if (/2003|LONGHORN|Server 2008(?! R2)/i.test(s)) {
+    return 'Windows Server 2008 non-R2 / 2003: current VirtIO drivers do not support this OS. It will most likely fail to boot on HVM.';
+  }
+  if (/2008 R2|WINDOWS_7_SERVER|2012|WINDOWS_8_SERVER/i.test(s)) {
+    return 'Windows Server 2008 R2/2012: outside the documented OS list (2016 and later). Test in a lab first.';
+  }
+  return null;
+}
+
+// Guest precheck with the VME migration kit, run inside the source VM through
+// VMware Tools. Check mode changes nothing; fix mode applies every fix the kit
+// offers (the caller reboots the VM and checks again).
+
+export const KIT_SCRIPTS = {
+  windows: 'vme-precheck-windows.ps1',
+  linux: 'vme-precheck-new-linux-distro.sh',
+  sles11: 'vme-precheck-sles11-rhellold.sh',
+  disksLinux: 'vme-disks-linux.sh',
+  disksWindows: 'vme-disks-windows.ps1',
+  hvmConvert: 'hvm-sles11-rhellold-convert.sh',
+  legacyLinux: 'vme-linux-legacy.sh',
+  guestTools: 'virtio-win-guest-tools.exe',
+} as const;
+
+export function kitPath(file: string) {
+  return resolveKitFile(file)?.path ?? null;
+}
+
+/** Each kit file with what it is for and which version it comes from (Worker page). */
+export function kitStatus() {
+  return Object.values(KIT_SCRIPTS).map((f) => {
+    const r = resolveKitFile(f);
+    const st = r ? fs.statSync(r.path) : null;
+    const info = kitFileInfo(f);
+    return { file: f, purpose: info?.purpose ?? f, where: info?.where ?? '', present: !!st, from: r?.from.label ?? '', bytes: st?.size ?? 0, modified: st?.mtime.toISOString() };
+  });
+}
+
+export function readKit(file: string) {
+  const p = kitPath(file);
+  if (!p) throw new Error(`${kitFileInfo(file)?.purpose ?? file} (${file}) is missing: not in the active kit version nor in the bundled kit.`);
+  return fs.readFileSync(p);
+}
+
+export function parsePrecheckOutput(raw: string, script: string): GuestPrecheckResult {
+  // eslint-disable-next-line no-control-regex
+  const text = raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/\r/g, '');
+  const m = /OK:\s*(\d+)\s+FIXED:\s*(\d+)\s+WARN:\s*(\d+)\s+FAIL:\s*(\d+)/.exec(text);
+  const all = text.split('\n').map((l) => l.trim());
+  const lines = all.filter((l) => /^\[(FAIL|WARN|FIXED|FIX)\]/.test(l));
+  // "[FIX]   agent: question" marks a fix the kit offers; the key is what -Fix / --fix= accepts.
+  const fixable = all.map((l) => /^\[FIX\]\s+([a-z0-9]+):\s*(.*)$/.exec(l)).filter((x): x is RegExpExecArray => !!x)
+    .map((x) => ({ key: x[1], text: x[2].replace(/\s*\((tidak dipilih|not selected)\)$/, '') }))
+    .filter((f, i, a) => a.findIndex((g) => g.key === f.key) === i);
+  const output = text.length > 40_000 ? text.slice(0, 2_000) + '\n...\n' + text.slice(-38_000) : text;
+  if (!m) {
+    return { status: 'fail', counts: { ok: 0, fixed: 0, warn: 0, fail: 1 }, lines: [`[FAIL] ${explainNoSummary(text)}`], output, script, fixable: [] };
+  }
+  const counts = { ok: +m[1], fixed: +m[2], warn: +m[3], fail: +m[4] };
+  return { status: counts.fail ? 'fail' : counts.warn ? 'warn' : 'pass', counts, lines, output, script, fixable };
+}
+
+function explainNoSummary(text: string) {
+  if (/#requires/i.test(text)) return 'The script needs full Administrator rights. Use the built-in Administrator account (.\\Administrator); other admin accounts are limited by UAC through VMware Tools.';
+  if (/Run as root|Jalankan sebagai root/i.test(text)) return 'The script needs root. Use root or a user with sudo.';
+  if (/sorry, you must have a tty|requiretty/i.test(text)) return 'sudo on this VM requires a terminal (requiretty). Use the root account.';
+  if (/incorrect password|Sorry, try again/i.test(text)) return 'Wrong sudo password.';
+  const tail = text.trim().split('\n').slice(-3).join(' ').slice(0, 300);
+  return `The precheck output has no summary.${tail ? ` Last lines: ${tail}` : ''}`;
+}
+
+export interface GuestPrecheckRun {
+  guest: GuestOps;
+  vm: VmDetail;
+  account: GuestAccount;
+  fixKeys?: string[];         // empty or absent: check only
+  script?: string;            // script picked by the check run
+  signal: AbortSignal;
+  log: (msg: string) => void;
+}
+
+export function guestOsOf(vm: VmDetail): 'windows' | 'linux' {
+  return /WIN/i.test(vm.guestOS) || /windows/i.test(vm.guestFullName ?? '') ? 'windows' : 'linux';
+}
+
+/** Upload a kit script into the source VM through VMware Tools, run it, and return its output. */
+async function runKitInGuest(o: {
+  guest: GuestOps; vm: VmDetail; account: GuestAccount; dir: string; script: string; args: string;
+  extra?: string[]; signal: AbortSignal; timeoutMs: number;
+}): Promise<string> {
+  const { guest, vm, account, dir } = o;
+  const auth = { username: account.username, password: account.password };
+  const windows = guestOsOf(vm) === 'windows';
+  const at = (f: string) => `${dir}${windows ? '\\' : '/'}${f}`;
+  await guest.upload(vm.id, auth, at(o.script), readKit(o.script));
+  for (const f of o.extra ?? []) await guest.upload(vm.id, auth, at(f), readKit(f));
+  if (windows) {
+    const root = (await guest.env(vm.id, auth, 'SystemRoot')) || 'C:\\Windows';
+    const ps = `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+    // cmd /s /c strips only the outer quotes, so the quoted paths inside survive.
+    const inner = `"${ps}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${at(o.script)}" ${o.args} > "${at('out.txt')}" 2>&1`;
+    const pid = await guest.start(vm.id, auth, `${root}\\System32\\cmd.exe`, `/s /c "${inner}"`, dir);
+    await guest.waitExit(vm.id, auth, pid, o.signal, o.timeoutMs);
+  } else {
+    const root = account.username === 'root';
+    if (!root) await guest.upload(vm.id, auth, at('pw.txt'), Buffer.from(account.password + '\n'));
+    // The password file never reaches the command line; it is removed right after sudo reads it.
+    const run = root
+      ? `bash ./${o.script} ${o.args} > out.txt 2>&1`
+      : `chmod 600 pw.txt; sudo -S -p "" bash ./${o.script} ${o.args} < pw.txt > out.txt 2>&1; rm -f pw.txt`;
+    const pid = await guest.start(vm.id, auth, '/bin/bash', `-c 'cd "${dir}" && ${run}'`, dir);
+    await guest.waitExit(vm.id, auth, pid, o.signal, o.timeoutMs);
+  }
+  return (await guest.download(vm.id, auth, at('out.txt'))).toString('utf8');
+}
+
+async function withGuestDir<T>(guest: GuestOps, vm: VmDetail, account: GuestAccount, fn: (dir: string) => Promise<T>): Promise<T> {
+  const auth = { username: account.username, password: account.password };
+  const st = await guest.status(vm.id);
+  if (!st.toolsRunning || !st.opsReady) throw new Error('VMware Tools in the source VM is not running or not ready for Guest Operations.');
+  const os = guestOsOf(vm);
+  if (os !== account.os) throw new Error(`Account "${account.name}" is for ${account.os}, but this VM runs ${os}.`);
+  const dir = await guest.makeTempDir(vm.id, auth, 'vmm-precheck-');
+  try { return await fn(dir); } finally { await guest.removeDir(vm.id, auth, dir).catch(() => {}); }
+}
+
+export async function runGuestPrecheck(r: GuestPrecheckRun): Promise<GuestPrecheckResult> {
+  const { guest, vm, account, fixKeys, signal } = r;
+  const fix = !!fixKeys?.length;
+  const timeoutMs = fix ? 45 * 60_000 : 10 * 60_000;
+  return withGuestDir(guest, vm, account, async (dir) => {
+    if (guestOsOf(vm) === 'windows') {
+      const tools = `${dir}\\${KIT_SCRIPTS.guestTools}`;
+      if (fix) r.log(`Uploading ${KIT_SCRIPTS.guestTools} to the VM (driver source for fixes)...`);
+      // -GuestToolsBundled tells the check that the installer arrives with the fix run, so a missing
+      // driver is offered as [FIX] storage instead of failing with "no driver source".
+      const mode = fix ? `-Fix ${fixKeys!.join(',')} -GuestTools "${tools}"` : '-CheckOnly -GuestToolsBundled';
+      const out = await runKitInGuest({ guest, vm, account, dir, script: KIT_SCRIPTS.windows, args: `${mode} -Lang en -LogDir "${dir}"`, extra: fix ? [KIT_SCRIPTS.guestTools] : [], signal, timeoutMs });
+      return parsePrecheckOutput(out, KIT_SCRIPTS.windows);
+    }
+    const args = `${fix ? `--fix=${fixKeys!.join(',')}` : '--check'} --lang=en`;
+    const runLinux = (script: string) => runKitInGuest({ guest, vm, account, dir, script, args, signal, timeoutMs });
+    // The fix run reuses the script the check picked, so SLES 11 never gets the new-distro fixes.
+    if (r.script === KIT_SCRIPTS.sles11) return parsePrecheckOutput(await runLinux(KIT_SCRIPTS.sles11), KIT_SCRIPTS.sles11);
+    let out = await runLinux(KIT_SCRIPTS.linux);
+    let script: string = KIT_SCRIPTS.linux;
+    if (/SLES 11/.test(out) && !/OK:\s*\d+\s+FIXED/.test(out)) {
+      r.log('SLES 11 detected, using the SLES 11 precheck script.');
+      script = KIT_SCRIPTS.sles11;
+      out = await runLinux(script);
+    }
+    return parsePrecheckOutput(out, script);
+  });
+}
+
+/** The kit's multi-disk script, before phase, in the source VM through VMware Tools. */
+export function runGuestDisks(r: { guest: GuestOps; vm: VmDetail; account: GuestAccount; fixKeys?: string[]; signal: AbortSignal }) {
+  return runGuestBefore(r, 'disks');
+}
+
+/** The older-Linux script (vme-linux-legacy.sh), before phase, in a Linux source VM through VMware Tools. */
+export function runGuestLegacy(r: { guest: GuestOps; vm: VmDetail; account: GuestAccount; fixKeys?: string[]; signal: AbortSignal }) {
+  if (guestOsOf(r.vm) === 'windows') throw new Error('The older-Linux check is for Linux VMs.');
+  return runGuestBefore(r, 'legacy');
+}
+
+async function runGuestBefore(r: { guest: GuestOps; vm: VmDetail; account: GuestAccount; fixKeys?: string[]; signal: AbortSignal }, kind: 'disks' | 'legacy'): Promise<GuestPrecheckResult> {
+  const { guest, vm, account, fixKeys, signal } = r;
+  const fix = !!fixKeys?.length;
+  const windows = guestOsOf(vm) === 'windows';
+  const script = kind === 'legacy' ? KIT_SCRIPTS.legacyLinux : windows ? KIT_SCRIPTS.disksWindows : KIT_SCRIPTS.disksLinux;
+  const args = windows
+    ? `-Phase before ${fix ? `-Fix ${fixKeys!.join(',')}` : '-CheckOnly'} -Lang en`
+    : `--phase=before ${fix ? `--fix=${fixKeys!.join(',')}` : '--check'} --lang=en`;
+  return withGuestDir(guest, vm, account, async (dir) =>
+    parsePrecheckOutput(await runKitInGuest({ guest, vm, account, dir, script, args, signal, timeoutMs: 10 * 60_000 }), script));
+}

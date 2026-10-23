@@ -1,0 +1,24 @@
+[Unit]
+Description=Nodelift appliance console on tty1
+After=systemd-user-sessions.service nodelift-firstboot.service
+Conflicts=getty@tty1.service
+Before=getty.target
+
+[Service]
+Type=simple
+Environment=PYTHONPATH=/usr/lib/nodelift/console TERM=linux
+ExecStart=/usr/bin/python3 -m nodelift_console
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+UtmpIdentifier=tty1
+# The console is the way in when the network is wrong, so it always comes back.
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

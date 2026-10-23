@@ -1,0 +1,468 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { api, sourceLabel, timeShort, type MigrationJob, type StatusInfo, type ToolkitRun, type VmDetail, type VmSummary } from '../api';
+import { HelpButton } from '../help';
+import { Dialog, Empty, Field, Loading, Notice, Segmented, Tag, type Tone } from '../ui';
+import { PageHead } from './Wizard';
+
+type Tab = 'disks' | 'legacy' | 'sles';
+type GuestScript = 'disks' | 'legacy';
+
+const KIND_LABEL: Record<ToolkitRun['kind'], string> = {
+  'disks-before': 'Multi-disk, before', 'disks-after': 'Multi-disk, after',
+  'legacy-before': 'Older Linux, before', 'legacy-after': 'Older Linux, after', sles: 'SLES 11 convert',
+};
+const MODE_LABEL: Record<ToolkitRun['mode'], string> = { check: 'check', fix: 'fix', preview: 'preview', apply: 'apply', rollback: 'roll back' };
+
+export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; runs: ToolkitRun[]; jobs: MigrationJob[] }) {
+  const [tab, setTab] = useState<Tab>(() => (window.location.hash.includes('/sles') ? 'sles' : window.location.hash.includes('/legacy') ? 'legacy' : 'disks'));
+  const [viewId, setViewId] = useState('');
+  // The run returned by the API, shown until the socket delivers its updates.
+  const [started, setStarted] = useState<ToolkitRun | null>(null);
+  const show = (r: ToolkitRun) => { setStarted(r); setViewId(r.id); };
+  const tabs: Array<[Tab, string]> = [['disks', 'Multi-disk check'], ['legacy', 'Older Linux'], ['sles', 'SLES 11 convert']];
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const kinds = tab === 'sles' ? ['sles'] : [`${tab}-before`, `${tab}-after`];
+  const mine = runs.filter((r) => kinds.includes(r.kind));
+  const view = mine.find((r) => r.id === viewId) ?? (started?.id === viewId ? started : null);
+  const finished = mine.filter((r) => r.status !== 'running');
+  const [clearing, setClearing] = useState(false);
+  const [listErr, setListErr] = useState('');
+  const [removingId, setRemovingId] = useState('');
+
+  // The socket event "toolkit-runs-removed" takes the runs off the list for every open page.
+  const removeOne = async (r: ToolkitRun) => {
+    setListErr(''); setRemovingId(r.id);
+    try { await api.del(`/api/toolkit/runs/${r.id}`); if (viewId === r.id) setViewId(''); if (started?.id === r.id) setStarted(null); }
+    catch (x) { setListErr((x as Error).message); }
+    finally { setRemovingId(''); }
+  };
+  const removeFinished = async () => {
+    setClearing(false); setListErr('');
+    try {
+      await api.post('/api/toolkit/runs/remove', { ids: finished.map((r) => r.id) });
+      if (finished.some((r) => r.id === viewId)) setViewId('');
+      if (started && finished.some((r) => r.id === started.id)) setStarted(null);
+    } catch (x) { setListErr((x as Error).message); }
+  };
+
+  const onTabKey = (e: KeyboardEvent, i: number) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    const next = (i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+    setTab(tabs[next][0]);
+    tabRefs.current[next]?.focus();
+  };
+
+  return (
+    <>
+      <PageHead title="Toolkit" lead="The migration kit's scripts on demand: multi-disk check, older Linux, SLES 11 convert. For VMs moved by Veeam, Zerto or VME's migration plan, or to check an instance after a job." />
+      <div className="tabs" role="tablist" aria-label="Toolkit">
+        {tabs.map(([id, label], i) => (
+          <button key={id} type="button" role="tab" id={`tk-tab-${id}`} aria-controls={`tk-panel-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
+            ref={(el) => { tabRefs.current[i] = el; }} className={`tab${tab === id ? ' on' : ''}`} onClick={() => { setTab(id); setViewId(''); }} onKeyDown={(e) => onTabKey(e, i)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" id={`tk-panel-${tab}`} aria-labelledby={`tk-tab-${tab}`} className="toolkit">
+        {tab === 'sles'
+          ? <SlesForm status={status} view={view} onRun={show} />
+          : <GuestForm key={tab} script={tab} status={status} jobs={jobs} onRun={show} />}
+        <div className="toolkit-side">
+          {view ? <RunView run={view} onRun={show} /> : (
+            <section className="panel">
+              <h2 className="panel-title">Result</h2>
+              <p className="muted">{tab === 'sles' ? 'Load the VMs of an HVM host and run a preview.' : 'Run a check to see the findings and the fixes the script offers.'}</p>
+            </section>
+          )}
+          {mine.length > 0 && (
+            <section className="panel" aria-labelledby="tk-runs">
+              <div className="panel-head">
+                <h2 className="panel-title" id="tk-runs">Runs since the server started</h2>
+                {finished.length > 1 && (
+                  <button type="button" className="btn small quiet" onClick={() => setClearing(true)}>Remove {finished.length} finished</button>
+                )}
+              </div>
+              {listErr && <Notice tone="bad">{listErr}</Notice>}
+              <ul className="run-list">
+                {mine.map((r) => (
+                  <li key={r.id} className="run-item">
+                    <button type="button" className={`run-row${view?.id === r.id ? ' on' : ''}`} aria-current={view?.id === r.id ? 'true' : undefined} onClick={() => setViewId(r.id)}>
+                      <span className="strong">{r.target}</span>
+                      <span className="muted small">{KIND_LABEL[r.kind]}, {MODE_LABEL[r.mode]}, {timeShort(r.startedAt)}</span>
+                      <RunTag run={r} />
+                    </button>
+                    {r.status !== 'running' && (
+                      <button type="button" className="btn small quiet run-remove" disabled={removingId === r.id}
+                        aria-label={`Remove the run for ${r.target}, ${KIND_LABEL[r.kind]}, ${timeShort(r.startedAt)}`} onClick={() => removeOne(r)}>
+                        {removingId === r.id ? 'Removing...' : 'Remove'}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <p className="hint">Runs live in memory: a restart of the service clears them too. A run in progress can be removed once it ends.</p>
+            </section>
+          )}
+        </div>
+      </div>
+      {clearing && (
+        <Dialog title={`Remove ${finished.length} finished runs?`} onClose={() => setClearing(false)}>
+          <p>The findings and full output of these {KIND_TAB[tab]} runs are removed from the list. Nothing changes in the VMs. Runs still in progress stay.</p>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setClearing(false)}>Keep them</button>
+            <button type="button" className="btn danger" onClick={removeFinished}>Remove</button>
+          </div>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+const KIND_TAB: Record<Tab, string> = { disks: 'Multi-disk check', legacy: 'Older Linux', sles: 'SLES 11 convert' };
+
+function RunTag({ run }: { run: ToolkitRun }) {
+  if (run.status === 'running') return <Tag tone="live">Running</Tag>;
+  if (run.status === 'failed') return <Tag tone="bad">Failed</Tag>;
+  const c = run.result?.counts;
+  return c && c.fail ? <Tag tone="bad">{c.fail} FAIL</Tag> : c && c.warn ? <Tag tone="warn">{c.warn} WARN</Tag> : <Tag tone="ok">OK</Tag>;
+}
+
+const GUEST: Record<GuestScript, { title: string; help: 'multidisk' | 'legacy'; lead: ReactNode; button: string }> = {
+  disks: {
+    title: 'Multi-disk check', help: 'multidisk', button: 'Check disks',
+    lead: <>The kit's <code>vme-disks</code> script. Run it twice: before migration in the source VM, and after migration in the VM on VME. A check changes nothing; fixes run only after you pick them.</>,
+  },
+  legacy: {
+    title: 'Older Linux', help: 'legacy', button: 'Check the VM',
+    lead: <><code>vme-linux-legacy.sh</code> for SLES 10/11, RHEL and CentOS 5 to 7 and similar: the VMware display driver, VMware Tools at boot, NIC names pinned to the VMware MAC, and <code>HWADDR</code> in ifcfg. A check changes nothing; fixes run only after you pick them.</>,
+  },
+};
+
+/** A guest script in two phases: before (source VM, VMware Tools) or after (instance on VME, SSH or WinRM). */
+function GuestForm({ script, status, jobs, onRun }: { script: GuestScript; status: StatusInfo | null; jobs: MigrationJob[]; onRun: (r: ToolkitRun) => void }) {
+  const g = GUEST[script];
+  const [phase, setPhase] = useState<'before' | 'after'>('before');
+  const sources = status?.connections.sources ?? [];
+  const accounts = status?.guestAccounts ?? [];
+  const [sourceId, setSourceId] = useState('');
+  const sid = sources.some((s) => s.id === sourceId) ? sourceId : sources[0]?.id ?? '';
+  const [vms, setVms] = useState<VmSummary[] | null>(null);
+  const [vmErr, setVmErr] = useState('');
+  const [vmId, setVmId] = useState('');
+  const [vm, setVm] = useState<VmDetail | null>(null);
+  const [os, setOs] = useState<'linux' | 'windows'>('linux');
+  const [host, setHost] = useState('');
+  const [port, setPort] = useState('');
+  const [accountId, setAccountId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (phase !== 'before' || !sid) return;
+    setVms(null); setVmErr('');
+    api.get<VmSummary[]>(`/api/sources/${sid}/vms`).then(setVms).catch((e) => setVmErr(e.message));
+  }, [phase, sid]);
+  useEffect(() => {
+    setVm(null);
+    if (!vmId || phase !== 'before') return;
+    api.get<VmDetail>(`/api/sources/${sid}/vms/${vmId}`).then(setVm).catch((e) => setVmErr(e.message));
+  }, [vmId, sid, phase]);
+
+  const vmOs: 'linux' | 'windows' | null = vm ? (/WIN/i.test(vm.guestOS) || /windows/i.test(vm.guestFullName ?? '') ? 'windows' : 'linux') : null;
+  const wantOs = script === 'legacy' ? 'linux' : phase === 'before' ? vmOs : os;
+  const fitting = accounts.filter((a) => !wantOs || a.os === wantOs);
+  const account = fitting.find((a) => a.id === accountId) ?? (fitting.length === 1 ? fitting[0] : undefined);
+  // Instances from finished jobs, so the after check does not need the IP typed.
+  const instances = useMemo(() => jobs.filter((j) => j.status === 'done' && !j.options.dryRun && j.result?.instanceIps?.length)
+    .map((j) => ({ ip: j.result!.instanceIps![0], name: j.result!.instanceName ?? j.vmName, disks: j.snapshot?.disks.length ?? 1 })), [jobs]);
+
+  const missing = phase === 'before'
+    ? (!vm ? 'Pick a VM.' : script === 'legacy' && vmOs === 'windows' ? `${vm.name} runs Windows; this check is for Linux.` : vm.powerState !== 'POWERED_ON' ? `${vm.name} is off: the check runs inside the VM through VMware Tools.` : !account ? `Add or pick a ${wantOs === 'windows' ? 'Windows' : 'Linux'} guest account.` : '')
+    : (!host.trim() ? 'Enter the IP of the VM on VME.' : !account ? `Add or pick a ${wantOs === 'windows' ? 'Windows' : 'Linux'} guest account.` : '');
+
+  const run = async () => {
+    setBusy(true); setErr('');
+    try {
+      const r = phase === 'before'
+        ? await api.post<ToolkitRun>(`/api/toolkit/${script}/before`, { sourceId: sid, vmId, accountId: account!.id })
+        : await api.post<ToolkitRun>(`/api/toolkit/${script}/after`, { os: wantOs, host: host.trim(), port: Number(port) || undefined, accountId: account!.id });
+      onRun(r);
+    } catch (x) { setErr((x as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <section className="panel" aria-labelledby={`tk-${script}`}>
+      <h2 className="panel-title with-help" id={`tk-${script}`}>{g.title} <HelpButton topic={g.help} label={g.title} /></h2>
+      <p className="muted small">{g.lead}</p>
+      <Segmented label="Phase" value={phase} onChange={(v) => { setPhase(v); setErr(''); }}
+        options={[['before', 'Before migration (VMware)'], ['after', 'After migration (VME)']]} />
+      {phase === 'before' ? (
+        <>
+          {sources.length === 0 && <Notice tone="info">Add a vCenter or ESXi host under <a href="#/connections">Connections</a>.</Notice>}
+          {sources.length > 1 && (
+            <Field label="Source">
+              <select value={sid} onChange={(e) => { setSourceId(e.target.value); setVmId(''); }}>
+                {sources.map((s) => <option key={s.id} value={s.id}>{sourceLabel(s)}</option>)}
+              </select>
+            </Field>
+          )}
+          {sid && !vms && !vmErr && <Loading>Loading VMs...</Loading>}
+          {vmErr && <Notice tone="bad" title="Could not load VMs">{vmErr}</Notice>}
+          {vms && (
+            <Field label="Source VM" hint={vm ? `${vm.guestFullName ?? vm.guestOS}, ${vm.disks.length} disk(s): ${vm.disks.map((d) => `${Math.round(d.capacityBytes / 1024 ** 3)} GB`).join(', ')}` : 'Runs inside the VM through VMware Tools; the VM must be on.'}>
+              <select value={vmId} onChange={(e) => setVmId(e.target.value)}>
+                <option value="">Select VM</option>
+                {vms.map((v) => <option key={v.id} value={v.id}>{v.name}{v.powerState === 'POWERED_ON' ? '' : ' (off)'}</option>)}
+              </select>
+            </Field>
+          )}
+        </>
+      ) : (
+        <>
+          {script === 'disks' && <Segmented label="Guest OS" value={os} onChange={(v) => { setOs(v); setAccountId(''); }} options={[['linux', 'Linux (SSH)'], ['windows', 'Windows (WinRM)']]} />}
+          <div className="form-grid two">
+            <Field label="IP of the VM on VME" hint={instances.length ? 'Suggestions come from finished migrations.' : undefined}>
+              <input value={host} onChange={(e) => setHost(e.target.value)} list="tk-ips" placeholder="10.20.40.12" autoComplete="off" />
+              <datalist id="tk-ips">{instances.map((i) => <option key={i.ip} value={i.ip}>{i.name}{i.disks > 1 ? `, ${i.disks} disks` : ''}</option>)}</datalist>
+            </Field>
+            <Field label="Port"><input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" placeholder={wantOs === 'windows' ? '5985' : '22'} /></Field>
+          </div>
+          {wantOs === 'windows' && (
+            <p className="hint">WinRM must be enabled on the VM: as Administrator, <code>Enable-PSRemoting -Force -SkipNetworkProfileCheck</code>, then <code>Set-NetFirewallRule -Name 'WINRM-HTTP-In-TCP*' -RemoteAddress Any</code>.</p>
+          )}
+        </>
+      )}
+      <Field label="Guest account" hint={wantOs === 'windows' ? 'The built-in Administrator (.\\Administrator).' : 'root, or a user with sudo.'}>
+        <select value={account?.id ?? ''} onChange={(e) => setAccountId(e.target.value)}>
+          <option value="">{fitting.length ? 'Select account' : 'No matching account'}</option>
+          {fitting.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.username})</option>)}
+        </select>
+      </Field>
+      {err && <Notice tone="bad">{err}</Notice>}
+      <div className="actions start">
+        <button type="button" className="btn primary" disabled={busy || !!missing} onClick={run}>{busy ? 'Starting...' : g.button}</button>
+        {missing && <span className="muted small" role="status">{missing}</span>}
+      </div>
+    </section>
+  );
+}
+
+/** SLES 11 convert: the kit's host script on an HVM node, plus the switch for VirtIO disks. */
+function SlesForm({ status, view, onRun }: { status: StatusInfo | null; view: ToolkitRun | null; onRun: (r: ToolkitRun) => void }) {
+  const hosts = status?.hvmHosts ?? [];
+  const [hostId, setHostId] = useState('');
+  const hid = hosts.some((h) => h.id === hostId) ? hostId : hosts[0]?.id ?? '';
+  const [doms, setDoms] = useState<Array<{ name: string; state: string }> | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState('');
+  const [vm, setVm] = useState('');
+  const [forceOff, setForceOff] = useState(false);
+  const [startAfter, setStartAfter] = useState(false);
+  const [virtio, setVirtio] = useState(false);
+  const [confirm, setConfirm] = useState<'apply' | 'rollback' | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    setLoading(true); setErr(''); setDoms(null);
+    try { setDoms(await api.get(`/api/toolkit/hvm/${hid}/domains`)); } catch (x) { setErr((x as Error).message); } finally { setLoading(false); }
+  };
+  const run = async (mode: 'preview' | 'apply' | 'rollback') => {
+    setBusy(true); setErr(''); setConfirm(null);
+    try { onRun(await api.post<ToolkitRun>('/api/toolkit/sles', { hostId: hid, vm, mode, forceOff, start: startAfter, virtioDisks: virtio })); }
+    catch (x) { setErr((x as Error).message); }
+    finally { setBusy(false); }
+  };
+  // States change with Apply (power off, start); refresh the list once a run on this page finishes.
+  const finished = view && view.kind === 'sles' && view.status !== 'running' ? view.id : '';
+  const loaded = !!doms;
+  useEffect(() => { if (finished && loaded) void load(); }, [finished]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dom = doms?.find((d) => d.name === vm);
+  // Like the kit app: Apply opens only after a clean preview of the same VM.
+  const previewOk = !!view && view.kind === 'sles' && view.mode === 'preview' && view.target === vm && view.status === 'done' && !view.result?.counts.fail;
+  const running = dom && dom.state !== 'shut off';
+
+  if (!hosts.length) {
+    return (
+      <section className="panel">
+        <Empty title="No HVM host yet" action={<a className="btn primary" href="#/connections">Add an HVM host</a>}>
+          The convert runs on a node of the VME cluster over SSH. Add the node under Connections, HVM hosts.
+        </Empty>
+      </section>
+    );
+  }
+  return (
+    <section className="panel" aria-labelledby="tk-sles">
+      <h2 className="panel-title with-help" id="tk-sles">SLES 11 convert <HelpButton topic="sles" label="SLES 11" /></h2>
+      <p className="muted small">Switches a VM on VME to SATA disks and an e1000 NIC with the kit's <code>hvm-sles11-rhellold-convert.sh</code>. Only the libvirt definition changes, never the disk contents; the original is kept for a rollback.</p>
+      <div className="form-grid two">
+        <Field label="HVM host">
+          <select value={hid} onChange={(e) => { setHostId(e.target.value); setDoms(null); setVm(''); }}>
+            {hosts.map((h) => <option key={h.id} value={h.id}>{h.host} ({h.username})</option>)}
+          </select>
+        </Field>
+        <div className="field field-action"><button type="button" className="btn" onClick={load} disabled={loading}>{loading ? 'Loading...' : doms ? 'Reload VMs' : 'Load VMs'}</button></div>
+      </div>
+      {err && <Notice tone="bad">{err}</Notice>}
+      {doms && doms.length === 0 && <p className="muted">No domains on this host.</p>}
+      {doms && doms.length > 0 && (
+        <div className="table-wrap dom-list">
+          <table className="grid selectable">
+            <caption className="sr-only">Domains on the host</caption>
+            <thead><tr><th className="col-check" aria-label="Select" /><th>VM (libvirt domain)</th><th>State</th></tr></thead>
+            <tbody>
+              {doms.map((d) => (
+                <tr key={d.name} className={vm === d.name ? 'sel' : ''} onClick={() => setVm(d.name)}>
+                  <td className="col-check"><input type="radio" name="tk-dom" checked={vm === d.name} onChange={() => setVm(d.name)} aria-label={`Select ${d.name}`} /></td>
+                  <td className="mono small">{d.name}</td>
+                  <td>{d.state === 'running' ? <Tag tone="live">running</Tag> : <span className="muted">{d.state}</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {vm && (
+        <div className="option-block">
+          <div className="actions start">
+            <button type="button" className="btn" disabled={busy} onClick={() => run('preview')}>Preview</button>
+            <button type="button" className="btn quiet" disabled={busy} onClick={() => setConfirm('rollback')}>Roll back</button>
+          </div>
+          <fieldset className="opts">
+            <legend className="option-title">Apply</legend>
+            <label className="check"><input type="checkbox" checked={virtio} onChange={(e) => setVirtio(e.target.checked)} />
+              <span>Also switch VirtIO disks<span className="muted"> For instances VME created (by this tool or by hand). The kit script changes SCSI disks only, as a Veeam restore creates them.</span></span></label>
+            <label className="check"><input type="checkbox" checked={forceOff} onChange={(e) => setForceOff(e.target.checked)} />
+              <span>Power it off first if it is running<span className="muted"> virsh destroy: a hard power-off, the VM is not deleted.</span></span></label>
+            <label className="check"><input type="checkbox" checked={startAfter} onChange={(e) => setStartAfter(e.target.checked)} />
+              <span>Start it after the change<span className="muted"> Power off the source VM or disconnect its NIC on VMware first.</span></span></label>
+          </fieldset>
+          <div className="actions start">
+            <button type="button" className="btn danger" disabled={busy || (!virtio && !previewOk) || (running && !forceOff)} onClick={() => setConfirm('apply')}>Apply</button>
+            <span className="muted small" role="status">
+              {running && !forceOff ? `${vm} is ${dom!.state}: tick "Power it off first", or stop it in VME.` : !virtio && !previewOk ? 'Run a preview of this VM first; Apply opens when it is clean.' : ''}
+            </span>
+          </div>
+        </div>
+      )}
+      {confirm && (
+        <Dialog title={confirm === 'apply' ? `Change ${vm}?` : `Roll back ${vm}?`} onClose={() => setConfirm(null)}>
+          {confirm === 'apply' ? (
+            <ul className="confirm-list">
+              <li>The definition of <span className="mono">{vm}</span> on {hosts.find((h) => h.id === hid)?.host} changes: {virtio ? 'VirtIO and SCSI disks' : 'SCSI disks'} to SATA, the NIC to e1000.</li>
+              {forceOff && running && <li>The VM is powered off hard first (virsh destroy).</li>}
+              {startAfter && <li>It starts afterwards. The source VM must be off or disconnected.</li>}
+              <li>The original definition stays in <span className="mono">~/vm-xml/{vm}.xml.bak</span> on the host.</li>
+            </ul>
+          ) : (
+            <p>The original definition of <span className="mono">{vm}</span> is defined again from <span className="mono">~/vm-xml/{vm}.xml.bak</span>. The disk contents do not change.</p>
+          )}
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setConfirm(null)}>Cancel</button>
+            <button type="button" className="btn danger" onClick={() => run(confirm)}>{confirm === 'apply' ? 'Apply' : 'Roll back'}</button>
+          </div>
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+const LINE_TONE: Array<[RegExp, Tone, string]> = [[/^\[FAIL\]/, 'bad', 'FAIL'], [/^\[WARN\]/, 'warn', 'WARN'], [/^\[FIXED\]/, 'ok', 'FIXED']];
+
+/** One run: summary, findings, the fixes the kit offers, and the full output. */
+function RunView({ run, onRun }: { run: ToolkitRun; onRun: (r: ToolkitRun) => void }) {
+  const [picked, setPicked] = useState<string[]>([]);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const logRef = useRef<HTMLPreElement>(null);
+  useEffect(() => { setPicked([]); setErr(''); }, [run.id]);
+  useEffect(() => { if (run.status === 'running' && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [run.output, run.status]);
+  const fixable = run.status !== 'running' && run.kind !== 'sles' ? run.result?.fixable ?? [] : [];
+  const c = run.result?.counts;
+
+  const applyFixes = async () => {
+    setBusy(true); setErr(''); setConfirming(false);
+    try {
+      // Same target and account as the check, with the picked fixes.
+      const [script, phase] = run.kind.split('-');
+      const url = `/api/toolkit/${script}/${phase}`;
+      const r = await api.post<ToolkitRun>(url, { ...run.request, fixKeys: picked });
+      onRun(r);
+    } catch (x) { setErr((x as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <section className="panel run-view" aria-labelledby="tk-run-title" aria-busy={run.status === 'running'}>
+      <div className="panel-head">
+        <h2 className="panel-title" id="tk-run-title">{run.target} <span className="muted small">{KIND_LABEL[run.kind]}, {MODE_LABEL[run.mode]}</span></h2>
+        <RunTag run={run} />
+      </div>
+      <p className="muted small">{run.where}{run.fixKeys?.length ? `, fixes: ${run.fixKeys.join(', ')}` : ''}</p>
+      {c && run.status !== 'running' && (
+        <p className="counts">
+          <span>OK <strong>{c.ok}</strong></span><span>FIXED <strong>{c.fixed}</strong></span>
+          <span className={c.warn ? 'warn-text' : ''}>WARN <strong>{c.warn}</strong></span><span className={c.fail ? 'bad-text' : ''}>FAIL <strong>{c.fail}</strong></span>
+        </p>
+      )}
+      {run.status === 'failed' && (
+        <Notice tone="bad" title="The run did not finish">
+          <p>{run.error}</p>
+          {run.hint && <p>{run.hint}</p>}
+          {run.hostKey && <ForgetKey host={run.hostKey.host} port={run.hostKey.port} />}
+        </Notice>
+      )}
+      {run.status === 'done' && run.result && run.result.lines.filter((l) => !l.startsWith('[FIX]')).length > 0 && (
+        <ul className="findings">
+          {run.result.lines.filter((l) => !l.startsWith('[FIX]')).map((l, i) => {
+            const m = LINE_TONE.find(([re]) => re.test(l));
+            return <li key={i}>{m && <Tag tone={m[1]}>{m[2]}</Tag>}<span>{l.replace(/^\[\w+\]\s*/, '')}</span></li>;
+          })}
+        </ul>
+      )}
+      {fixable.length > 0 && (
+        <fieldset className="fix-group">
+          <legend>Fixes offered</legend>
+          {fixable.map((f) => (
+            <label key={f.key} className="check">
+              <input type="checkbox" checked={picked.includes(f.key)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, f.key] : p.filter((k) => k !== f.key)))} />
+              <span>{f.text} <code className="small">{f.key}</code></span>
+            </label>
+          ))}
+          <div className="actions start">
+            <button type="button" className="btn danger" disabled={!picked.length || busy || !run.request} onClick={() => setConfirming(true)}>{busy ? 'Starting...' : picked.length ? `Apply ${picked.length} fix${picked.length === 1 ? '' : 'es'}` : 'Apply fixes'}</button>
+            {!picked.length && <span className="muted small">Tick the fixes to apply.</span>}
+          </div>
+        </fieldset>
+      )}
+      {err && <Notice tone="bad">{err}</Notice>}
+      <details className="advanced" open={run.status === 'running' || run.kind === 'sles'}>
+        <summary>Full output</summary>
+        <pre className="log run-log" ref={logRef} tabIndex={0} aria-label="Script output">{run.output || (run.status === 'running' ? 'Waiting for output...' : 'No output.')}</pre>
+      </details>
+      {confirming && (
+        <Dialog title={`Apply fixes on ${run.target}?`} onClose={() => setConfirming(false)}>
+          {run.kind.startsWith('legacy')
+            ? <p>The script applies: <strong>{picked.join(', ')}</strong>. Files it changes (xorg.conf, udev rules, ifcfg) are copied to <code>/var/lib/vme-precheck/backup</code> first. Services are only stopped from starting at boot; nothing is uninstalled.</p>
+            : <p>The kit applies: <strong>{picked.join(', ')}</strong>. Files it changes (fstab, registry) are backed up first; disk contents are never formatted or resized.</p>}
+          {picked.includes('nofail') && <Notice tone="warn">nofail lets the VM boot without a data disk. Do not use it for database data disks.</Notice>}
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setConfirming(false)}>Cancel</button>
+            <button type="button" className="btn danger" onClick={applyFixes}>Apply fixes</button>
+          </div>
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+function ForgetKey({ host, port }: { host: string; port: number }) {
+  const [done, setDone] = useState(false);
+  return done ? <p>Pinned key removed. Run the check again to pin the new key.</p> : (
+    <button type="button" className="btn small" onClick={async () => { await api.post('/api/known-hosts/forget', { host, port }).catch(() => {}); setDone(true); }}>
+      Forget the pinned key for {host}
+    </button>
+  );
+}
+

@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Filled in by build-ova.sh: @NAME@, @VERSION@, @DISK@, sizes in bytes. -->
+<Envelope xmlns="http://schemas.dmtf.org/ovf/envelope/1"
+          xmlns:ovf="http://schemas.dmtf.org/ovf/envelope/1"
+          xmlns:rasd="http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_ResourceAllocationSettingData"
+          xmlns:vssd="http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_VirtualSystemSettingData"
+          xmlns:vmw="http://www.vmware.com/schema/ovf"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <References>
+    <File ovf:id="file1" ovf:href="@DISK@" ovf:size="@FILE_BYTES@"/>
+  </References>
+  <DiskSection>
+    <Info>Virtual disks</Info>
+    <Disk ovf:diskId="system" ovf:fileRef="file1" ovf:capacity="@OS_BYTES@" ovf:capacityAllocationUnits="byte"
+          ovf:populatedSize="@POP_BYTES@" ovf:format="http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"/>
+    <Disk ovf:diskId="work" ovf:capacity="@WORK_BYTES@" ovf:capacityAllocationUnits="byte"
+          ovf:format="http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"/>
+  </DiskSection>
+  <NetworkSection>
+    <Info>Networks</Info>
+    <Network ovf:name="Management">
+      <Description>The network the appliance reaches vCenter, VME Manager and the HVM hosts on.</Description>
+    </Network>
+  </NetworkSection>
+  <VirtualSystem ovf:id="@NAME@">
+    <Info>Nodelift Migration Tools appliance</Info>
+    <Name>@NAME@</Name>
+    <ProductSection ovf:required="false">
+      <Info>Deployment settings</Info>
+      <Product>Nodelift Migration Tools</Product>
+      <Version>@VERSION@</Version>
+      <FullVersion>@VERSION@</FullVersion>
+      <Category>Network</Category>
+      <Property ovf:key="nodelift.hostname" ovf:type="string" ovf:userConfigurable="true" ovf:value="nodelift">
+        <Label>Host name</Label>
+        <Description>Letters, digits and -. Example: nodelift-01</Description>
+      </Property>
+      <Property ovf:key="nodelift.domain" ovf:type="string" ovf:userConfigurable="true" ovf:value="">
+        <Label>Domain</Label>
+        <Description>Optional. Also used as the DNS search domain. Example: lab.local</Description>
+      </Property>
+      <Property ovf:key="nodelift.ip" ovf:type="string" ovf:userConfigurable="true" ovf:value="">
+        <Label>IP address with prefix length</Label>
+        <Description>Empty for DHCP. Example: 10.20.30.40/24</Description>
+      </Property>
+      <Property ovf:key="nodelift.gateway" ovf:type="string" ovf:userConfigurable="true" ovf:value="">
+        <Label>Gateway</Label>
+        <Description>With a static address. Example: 10.20.30.1</Description>
+      </Property>
+      <Property ovf:key="nodelift.dns" ovf:type="string" ovf:userConfigurable="true" ovf:value="">
+        <Label>DNS servers</Label>
+        <Description>One or two, separated by a comma. Example: 10.20.30.10, 10.20.30.11</Description>
+      </Property>
+      <Property ovf:key="nodelift.vlan" ovf:type="string" ovf:userConfigurable="true" ovf:value="">
+        <Label>VLAN ID</Label>
+        <Description>Empty when the port group already carries the VLAN (the usual case).</Description>
+      </Property>
+      <Property ovf:key="nodelift.ntp" ovf:type="string" ovf:userConfigurable="true" ovf:value="">
+        <Label>NTP servers</Label>
+        <Description>Optional, separated by a comma. vCenter and VME sign-ins fail when the clock is off.</Description>
+      </Property>
+      <Property ovf:key="nodelift.timezone" ovf:type="string" ovf:userConfigurable="true" ovf:value="Asia/Jakarta">
+        <Label>Time zone</Label>
+        <Description>Region/City, for example Asia/Jakarta or UTC.</Description>
+      </Property>
+    </ProductSection>
+    <AnnotationSection>
+      <Info>About</Info>
+      <Annotation>Nodelift Migration Tools @VERSION@. Cold migration of VMs from VMware vSphere to HPE VM Essentials. Open the VM console after power-on: it asks for the password on first start. Tool idea by hfzhakim.</Annotation>
+    </AnnotationSection>
+    <OperatingSystemSection ovf:id="94" vmw:osType="ubuntu64Guest">
+      <Info>Ubuntu 24.04 (64-bit)</Info>
+    </OperatingSystemSection>
+    <VirtualHardwareSection ovf:transport="com.vmware.guestInfo">
+      <Info>2 vCPU, 4 GB memory, EFI</Info>
+      <System>
+        <vssd:ElementName>Virtual Hardware Family</vssd:ElementName>
+        <vssd:InstanceID>0</vssd:InstanceID>
+        <vssd:VirtualSystemIdentifier>@NAME@</vssd:VirtualSystemIdentifier>
+        <vssd:VirtualSystemType>vmx-17</vssd:VirtualSystemType>
+      </System>
+      <Item>
+        <rasd:AllocationUnits>hertz * 10^6</rasd:AllocationUnits>
+        <rasd:Description>Number of virtual CPUs</rasd:Description>
+        <rasd:ElementName>2 virtual CPUs</rasd:ElementName>
+        <rasd:InstanceID>1</rasd:InstanceID>
+        <rasd:ResourceType>3</rasd:ResourceType>
+        <rasd:VirtualQuantity>2</rasd:VirtualQuantity>
+      </Item>
+      <Item>
+        <rasd:AllocationUnits>byte * 2^20</rasd:AllocationUnits>
+        <rasd:Description>Memory size</rasd:Description>
+        <rasd:ElementName>4096 MB of memory</rasd:ElementName>
+        <rasd:InstanceID>2</rasd:InstanceID>
+        <rasd:ResourceType>4</rasd:ResourceType>
+        <rasd:VirtualQuantity>4096</rasd:VirtualQuantity>
+      </Item>
+      <Item>
+        <rasd:Address>0</rasd:Address>
+        <rasd:Description>SCSI controller</rasd:Description>
+        <rasd:ElementName>SCSI controller 0</rasd:ElementName>
+        <rasd:InstanceID>3</rasd:InstanceID>
+        <rasd:ResourceSubType>VirtualSCSI</rasd:ResourceSubType>
+        <rasd:ResourceType>6</rasd:ResourceType>
+      </Item>
+      <Item>
+        <rasd:AddressOnParent>0</rasd:AddressOnParent>
+        <rasd:ElementName>System disk</rasd:ElementName>
+        <rasd:HostResource>ovf:/disk/system</rasd:HostResource>
+        <rasd:InstanceID>4</rasd:InstanceID>
+        <rasd:Parent>3</rasd:Parent>
+        <rasd:ResourceType>17</rasd:ResourceType>
+      </Item>
+      <Item>
+        <rasd:AddressOnParent>1</rasd:AddressOnParent>
+        <rasd:ElementName>Work disk (thin, formatted on first start)</rasd:ElementName>
+        <rasd:HostResource>ovf:/disk/work</rasd:HostResource>
+        <rasd:InstanceID>5</rasd:InstanceID>
+        <rasd:Parent>3</rasd:Parent>
+        <rasd:ResourceType>17</rasd:ResourceType>
+      </Item>
+      <Item>
+        <rasd:AddressOnParent>7</rasd:AddressOnParent>
+        <rasd:AutomaticAllocation>true</rasd:AutomaticAllocation>
+        <rasd:Connection>Management</rasd:Connection>
+        <rasd:Description>VMXNET3 adapter on Management</rasd:Description>
+        <rasd:ElementName>Network adapter 1</rasd:ElementName>
+        <rasd:InstanceID>6</rasd:InstanceID>
+        <rasd:ResourceSubType>VmxNet3</rasd:ResourceSubType>
+        <rasd:ResourceType>10</rasd:ResourceType>
+      </Item>
+      <Item ovf:required="false">
+        <rasd:AutomaticAllocation>false</rasd:AutomaticAllocation>
+        <rasd:ElementName>Video card</rasd:ElementName>
+        <rasd:InstanceID>7</rasd:InstanceID>
+        <rasd:ResourceType>24</rasd:ResourceType>
+      </Item>
+      <vmw:Config ovf:required="false" vmw:key="firmware" vmw:value="efi"/>
+      <vmw:Config ovf:required="false" vmw:key="bootOptions.efiSecureBootEnabled" vmw:value="false"/>
+      <vmw:Config ovf:required="false" vmw:key="tools.syncTimeWithHost" vmw:value="false"/>
+      <vmw:Config ovf:required="false" vmw:key="tools.toolsUpgradePolicy" vmw:value="manual"/>
+      <vmw:Config ovf:required="false" vmw:key="powerOpInfo.powerOffType" vmw:value="soft"/>
+      <vmw:Config ovf:required="false" vmw:key="powerOpInfo.resetType" vmw:value="soft"/>
+      <vmw:ExtraConfig ovf:required="false" vmw:key="disk.EnableUUID" vmw:value="TRUE"/>
+    </VirtualHardwareSection>
+  </VirtualSystem>
+</Envelope>

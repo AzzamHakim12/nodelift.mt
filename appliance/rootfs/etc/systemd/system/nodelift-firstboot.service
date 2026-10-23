@@ -1,0 +1,17 @@
+[Unit]
+Description=Nodelift first boot: deployment settings, work disk, SSH host keys
+DefaultDependencies=no
+After=local-fs.target systemd-remount-fs.service
+Before=network-pre.target systemd-networkd.service vme-migrator.service nodelift-console.service ssh.service sysinit.target
+Wants=network-pre.target
+ConditionPathExists=!/var/lib/nodelift/firstboot.done
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/usr/lib/nodelift/console
+ExecStart=/usr/bin/python3 /usr/sbin/nodelift-firstboot
+RemainAfterExit=yes
+TimeoutSec=900
+
+[Install]
+WantedBy=sysinit.target

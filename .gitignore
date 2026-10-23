@@ -1,0 +1,17 @@
+node_modules/
+dist/
+data/
+work/
+*.tsbuildinfo
+__pycache__/
+*.pyc
+dist-appliance/
+*.ova
+*.tar.gz
+.env
+deploy/vme-migrator.env
+# Shipped as a release asset, not in git (about 30 MB):
+precheck-kit/virtio-win-guest-tools.exe
+# VDDK cannot be redistributed:
+*vddk*
+VMware-vix-disklib*

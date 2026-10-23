@@ -1,0 +1,18 @@
+[Unit]
+Description=Nodelift Migration Tools (VMware to HPE VM Essentials migration)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs as root: the Datastore tab mounts NFS/SMB shares.
+User=root
+WorkingDirectory=/opt/vme-migrator
+EnvironmentFile=/etc/vme-migrator.env
+ExecStart=/usr/bin/node server/dist/index.js
+Restart=on-failure
+# A restart mid-job marks the job failed; the source VM may be left powered off.
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

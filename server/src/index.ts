@@ -1,0 +1,749 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { instanceNameFor, instanceNameProblem } from './naming.js';
+import { Server as IoServer } from 'socket.io';
+import { config } from './config.js';
+import { QemuImgConverter, type Converter } from './convert.js';
+import { Engine } from './engine.js';
+import { MockConverter, MockHvmHost, MockSource, MockVme } from './mock.js';
+import { RealHvmHost, type HvmHostApi } from './hvm.js';
+import { guestAfter, guestBefore, listRuns, removeRuns, setToolkitEmitter, slesConvert, slesSwitchAll } from './toolkit.js';
+import { activate, activeLabels, activeVersion, addUpload, kitUploadLimit, listVersions, removeVersion, uploadDir, type KitKind } from './kit.js';
+import { createPrecheck, kitStatus } from './precheck.js';
+import { jobsToCsv } from './report.js';
+import { DEFAULT_SMB_OPTIONS, mountSmb, normalizeShare, smbFstabLine, validateSmb, type SmbShare } from './smb.js';
+import * as store from './store.js';
+import { EsxiSource, type SourceApi } from './source.js';
+import { RealVCenter } from './vcenter.js';
+import { RealVme, type VmeApi } from './vme.js';
+import { biosUuidCandidates, detectTools } from './worker.js';
+import { DEFAULT_NFS_OPTIONS, DEFAULT_WORK_NFS_OPTIONS, SYSTEM_DIR, fsStats, fstabLine, mountInfo, mountNfs, testAccess, testWorkDir, unmountNfs, validateAccess } from './datastores.js';
+import type { DatastoreAccess, GuestAccount, HvmHost, JobOptions, SourceConnection, TargetSpec, VmDetail, VmeConnection, WorkerRef } from './types.js';
+
+const APP_VERSION = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8')).version as string; } catch { return ''; }
+})();
+
+if (!config.mock && !config.adminPassword) {
+  console.error('VMM_ADMIN_PASSWORD is required outside demo mode (this tool stores vCenter and VME credentials).');
+  process.exit(1);
+}
+
+store.initStore();
+
+// API clients are cached per connection and rebuilt when a connection changes.
+
+const sourceClients = new Map<string, SourceApi>();
+let vmeClient: VmeApi | null = null;
+const mockVme = new MockVme();
+
+if (config.mock && !store.listSources().length) {
+  store.setSource({ id: 'vc', kind: 'vcenter', host: 'vcenter.demo.local', username: 'administrator@vsphere.local', password: 'demo', allowSelfSigned: true });
+}
+
+function makeSource(c: SourceConnection): SourceApi {
+  if (config.mock) return new MockSource(c);
+  return c.kind === 'esxi' ? new EsxiSource(c) : new RealVCenter(c);
+}
+
+function source(id: string): SourceApi {
+  let s = sourceClients.get(id);
+  if (!s) {
+    const c = store.getSource(id);
+    if (!c) throw new Error('Source connection not found. It may have been removed.');
+    s = makeSource(c);
+    sourceClients.set(id, s);
+  }
+  return s;
+}
+
+const firstVcenter = () => store.listSources().find((s) => s.kind === 'vcenter') ?? store.listSources()[0];
+
+function vme(): VmeApi {
+  if (config.mock) return mockVme;
+  if (!vmeClient) {
+    const c = store.getVme();
+    if (!c) throw new Error('The VME Manager connection is not set up');
+    vmeClient = new RealVme(c);
+  }
+  return vmeClient;
+}
+
+const converter: Converter = config.mock ? new MockConverter() : new QemuImgConverter(config.qemuImg);
+const precheck = createPrecheck();
+
+
+const authEnabled = !!config.adminPassword;
+const sessions = new Map<string, number>();
+const SESSION_MS = 12 * 3600_000;
+
+function readCookie(header: string | undefined, name: string) {
+  return header?.split(';').map((c) => c.trim().split('=')).find(([k]) => k === name)?.[1];
+}
+
+function validSession(token: string | undefined) {
+  if (!authEnabled) return true;
+  if (!token) return false;
+  const exp = sessions.get(token);
+  if (!exp || exp < Date.now()) { if (token) sessions.delete(token); return false; }
+  return true;
+}
+
+function requireAuth(req: Request, res: Response, next: NextFunction) {
+  if (validSession(readCookie(req.headers.cookie, 'vmm_session'))) return next();
+  res.status(401).json({ error: 'Not signed in' });
+}
+
+
+const app = express();
+const server = http.createServer(app);
+const io = new IoServer(server, { path: '/socket.io' });
+
+io.use((socket, next) => {
+  if (validSession(readCookie(socket.handshake.headers.cookie, 'vmm_session'))) return next();
+  next(new Error('unauthorized'));
+});
+
+const hvmApi = (h: HvmHost): HvmHostApi => (config.mock ? new MockHvmHost(h) : new RealHvmHost(h));
+const engine = new Engine({ source, sources: store.listSources, vme, converter, precheck, hvm: () => store.hvmHosts.all().map(hvmApi), emit: (job) => io.emit('job', job) });
+setToolkitEmitter((r) => io.emit('toolkit-run', r));
+void engine.recoverLeases();
+
+app.use(express.json({ limit: '1mb' }));
+
+type Handler = (req: Request, res: Response) => Promise<unknown>;
+const h = (fn: Handler) => (req: Request, res: Response) => {
+  fn(req, res).then(
+    (out) => { if (!res.headersSent) res.json(out ?? { ok: true }); },
+    (e: Error) => { if (!res.headersSent) res.status(400).json({ error: e.message }); },
+  );
+};
+
+app.post('/api/login', h(async (req, res) => {
+  const pw = String(req.body?.password ?? '');
+  const ok = !authEnabled || (pw.length === config.adminPassword.length &&
+    crypto.timingSafeEqual(Buffer.from(pw), Buffer.from(config.adminPassword)));
+  if (!ok) {
+    await new Promise((r) => setTimeout(r, 1000));
+    res.status(401).json({ error: 'Wrong password' });
+    return;
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  sessions.set(token, Date.now() + SESSION_MS);
+  res.setHeader('Set-Cookie', `vmm_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
+  return { ok: true };
+}));
+
+app.post('/api/logout', (req, res) => {
+  const t = readCookie(req.headers.cookie, 'vmm_session');
+  if (t) sessions.delete(t);
+  res.setHeader('Set-Cookie', 'vmm_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+  res.json({ ok: true });
+});
+
+app.get('/api/session', (req, res) => {
+  res.json({ authenticated: validSession(readCookie(req.headers.cookie, 'vmm_session')), authEnabled, version: APP_VERSION, mock: config.mock });
+});
+
+app.use('/api', requireAuth);
+
+app.get('/api/status', h(async () => {
+  let qemu = '';
+  try { qemu = await converter.check(); } catch (e) { qemu = `ERROR: ${(e as Error).message}`; }
+  const conns = store.publicConnections();
+  return {
+    mock: config.mock,
+    version: APP_VERSION,
+    qemuImg: qemu,
+    tools: await detectTools(),
+    precheck: process.env.VMM_PRECHECK_CMD ? 'command' : 'not-integrated',
+    workDir: store.getWorkDir(),
+    maxParallel: config.maxParallelJobs,
+    workers: store.worker.all(),
+    tempDiskDatastore: store.worker.tempDiskDatastore(),
+    leases: store.leases.all(),
+    guestAccounts: store.guestAccounts.public(),
+    hvmHosts: store.hvmHosts.public(),
+    precheckKit: { files: kitStatus() },
+    connections: config.mock
+      ? { ...conns, vme: { url: 'https://vme-manager.demo.local', authMode: 'token', allowSelfSigned: true, hasSecret: true } }
+      : conns,
+  };
+}));
+
+app.put('/api/sources/:id', h(async (req) => {
+  const b = req.body as Partial<SourceConnection>;
+  const id = req.params.id === 'new' ? crypto.randomUUID().slice(0, 6) : req.params.id;
+  const prev = store.getSource(id);
+  const conn: SourceConnection = {
+    id,
+    kind: b.kind === 'esxi' ? 'esxi' : 'vcenter',
+    host: String(b.host ?? '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, ''),
+    username: String(b.username ?? '').trim(),
+    password: b.password || prev?.password || '',
+    allowSelfSigned: !!b.allowSelfSigned,
+    hostAlias: b.hostAlias ? String(b.hostAlias).trim() : undefined,
+  };
+  if (!conn.host || !conn.username || !conn.password) throw new Error('Host, username and password are required');
+  const dup = store.listSources().find((s) => s.id !== id && s.host.toLowerCase() === conn.host.toLowerCase());
+  if (dup) throw new Error(`${conn.host} is already registered.`);
+  const msg = await makeSource(conn).test();
+  store.setSource(conn);
+  sourceClients.delete(id);
+  return { ok: true, id, message: msg };
+}));
+
+app.delete('/api/sources/:id', h(async (req) => {
+  const id = req.params.id;
+  if (store.jobs.all().some((j) => (j.sourceId ?? 'vc') === id && (j.status === 'running' || j.status === 'queued'))) throw new Error('Jobs from this connection are still running.');
+  if (store.leases.all().some((l) => l.sourceId === id)) throw new Error('Disks are still attached to the worker through this connection. Detach them on the Worker page first.');
+  store.removeSource(id);
+  sourceClients.delete(id);
+}));
+
+app.put('/api/connections/vme', h(async (req) => {
+  const b = req.body as Partial<VmeConnection>;
+  const prev = store.getVme();
+  const conn: VmeConnection = {
+    url: String(b.url ?? '').replace(/\/+$/, ''),
+    authMode: b.authMode === 'password' ? 'password' : 'token',
+    token: b.token || (b.authMode !== 'password' ? prev?.token : undefined),
+    username: b.username,
+    password: b.password || (b.authMode === 'password' ? prev?.password : undefined),
+    allowSelfSigned: !!b.allowSelfSigned,
+  };
+  if (!/^https:\/\//.test(conn.url)) throw new Error('URL VME harus diawali https://');
+  if (conn.authMode === 'token' && !conn.token) throw new Error('The token is required');
+  if (conn.authMode === 'password' && (!conn.username || !conn.password)) throw new Error('Username and password are required');
+  const msg = config.mock ? await mockVme.test() : await new RealVme(conn).test();
+  store.setVme(conn);
+  vmeClient = null;
+  return { ok: true, message: msg };
+}));
+
+app.get('/api/sources/:id/vms', h(async (req) => source(req.params.id).listVms()));
+app.get('/api/sources/:id/vms/:vmId', h(async (req) => source(req.params.id).getVm(req.params.vmId)));
+
+// Transfer plan per VM for the wizard: what is possible and what "auto" would pick.
+app.post('/api/sources/:id/plan', h(async (req) => {
+  const ids = (req.body?.vmIds ?? []) as string[];
+  const options = { ...(req.body?.options ?? {}) } as JobOptions;
+  const out = [];
+  for (const id of ids.slice(0, 50)) {
+    try {
+      const vm = await source(req.params.id).getVm(id);
+      out.push(await engine.plan(req.params.id, vm, options));
+    } catch (e) {
+      out.push({ vmId: id, error: (e as Error).message });
+    }
+  }
+  return out;
+}));
+
+// Worker VM: find it in every source by BIOS UUID.
+app.get('/api/worker', h(async () => {
+  const tools = await detectTools();
+  const rows = [];
+  for (const c of store.listSources()) {
+    const w = store.worker.get(c.id);
+    if (!w) { rows.push({ sourceId: c.id, endpoint: c.host, kind: c.kind, found: false }); continue; }
+    try {
+      const info = await source(c.id).workerOps().workerInfo(w.moref);
+      rows.push({ sourceId: c.id, endpoint: c.host, kind: c.kind, found: true, moref: w.moref, ...info, freeSlots: info.freeSlots.length });
+    } catch (e) {
+      rows.push({ sourceId: c.id, endpoint: c.host, kind: c.kind, found: true, moref: w.moref, name: w.name, error: (e as Error).message });
+    }
+  }
+  return { uuids: biosUuidCandidates(), tools, sources: rows, tempDiskDatastore: store.worker.tempDiskDatastore(), leases: store.leases.all() };
+}));
+
+app.post('/api/worker/detect', h(async () => {
+  const uuids = biosUuidCandidates();
+  if (!uuids.length) throw new Error('Cannot read the worker BIOS UUID (/sys/class/dmi/id). The server must run as root on a VMware VM.');
+  const found: WorkerRef[] = [];
+  const errors: Record<string, string> = {};
+  for (const c of store.listSources()) {
+    try {
+      const r = await source(c.id).workerOps().findVmByBiosUuid(uuids);
+      if (r) found.push({ sourceId: c.id, moref: r.moref, name: r.name });
+    } catch (e) { errors[c.id] = (e as Error).message; }
+  }
+  store.worker.setAll(found);
+  return { found, errors };
+}));
+
+app.put('/api/worker/tempdisk', h(async (req) => {
+  const ds = req.body?.datastore ? String(req.body.datastore) : null;
+  store.worker.setTempDiskDatastore(ds);
+  return { ok: true };
+}));
+
+app.post('/api/worker/leases/:id/release', h(async (req) => {
+  const l = store.leases.all().find((x) => x.id === req.params.id);
+  if (!l) throw new Error('Disk not found (it may already be detached).');
+  const job = store.jobs.get(l.jobId);
+  if (job && (job.status === 'running' || job.status === 'queued')) throw new Error('The job that owns it is still running.');
+  await engine.releaseLease(l, job);
+  if (job) io.emit('job', job);
+}));
+
+app.get('/api/vme/options', h(async () => vme().targetOptions()));
+app.get('/api/vme/clouds/:id/options', h(async (req) => {
+  const layoutId = req.query.layoutId ? Number(req.query.layoutId) : undefined;
+  return vme().cloudOptions(Number(req.params.id), layoutId);
+}));
+
+app.get('/api/vme/clouds/:id/debug', h(async (req) => {
+  const layoutId = req.query.layoutId ? Number(req.query.layoutId) : undefined;
+  return vme().debugCloud(Number(req.params.id), layoutId);
+}));
+
+// Datastore access settings.
+
+app.get('/api/datastores', h(async (req) => {
+  const sid = req.query.source ? String(req.query.source) : firstVcenter()?.id;
+  if (!sid) throw new Error('No source connection yet.');
+  const vc = await source(sid).listDatastores();
+  const names = new Set(vc.map((d) => d.name));
+  const orphan = store.datastoreAccess.all().filter((a) => !names.has(a.datastore));
+  const describe = (a?: DatastoreAccess) => {
+    if (!a || a.mode !== 'mount') return null;
+    const m = config.mock ? { mounted: true, source: a.nfsSource } : mountInfo(a.mountPath);
+    return { mounted: m.mounted, source: m.source, fstab: a.nfsSource ? fstabLine(a) : null };
+  };
+  return {
+    datastores: [
+      ...vc.map((d) => ({ ...d, access: store.datastoreAccess.get(d.name) ?? null, effectiveMode: store.readModeFor(d.name), mount: describe(store.datastoreAccess.get(d.name)) })),
+      ...orphan.map((a) => ({ id: '', name: a.datastore, type: '?', access: a, mount: describe(a), missing: true })),
+    ],
+    workDir: config.mock ? { ...fsStats(config.workDir), path: store.getWorkDir() } : fsStats(store.getWorkDir()),
+    workNfs: (() => {
+      const n = store.getWorkNfs();
+      if (!n) return null;
+      const a = { datastore: '_work', mode: 'mount' as const, ...n };
+      return { ...n, mounted: config.mock ? true : mountInfo(n.mountPath).mounted, fstab: fstabLine({ ...a, mountOptions: n.mountOptions || DEFAULT_WORK_NFS_OPTIONS }) };
+    })(),
+    defaultWorkNfsOptions: DEFAULT_WORK_NFS_OPTIONS,
+    workSmb: (() => {
+      const m = store.getWorkSmb();
+      if (!m) return null;
+      return {
+        source: m.source, mountPath: m.mountPath, username: m.username, domain: m.domain, mountOptions: m.mountOptions,
+        hasPassword: !!m.password, mounted: config.mock ? true : mountInfo(m.mountPath).mounted, fstab: smbFstabLine(m),
+      };
+    })(),
+    defaultSmbOptions: DEFAULT_SMB_OPTIONS,
+    runningAsRoot: typeof process.getuid === 'function' && process.getuid() === 0,
+    defaultNfsOptions: DEFAULT_NFS_OPTIONS,
+  };
+}));
+
+function accessFromBody(name: string, b: Partial<DatastoreAccess>): DatastoreAccess {
+  const a: DatastoreAccess = {
+    datastore: name,
+    mode: b.mode === 'mount' ? 'mount' : 'vcenter',
+    mountPath: String(b.mountPath ?? '').trim().replace(/\/+$/, ''),
+    nfsSource: b.nfsSource ? String(b.nfsSource).trim() : undefined,
+    mountOptions: b.mountOptions ? String(b.mountOptions).trim() : undefined,
+  };
+  const err = validateAccess(a);
+  if (err) throw new Error(err);
+  return a;
+}
+
+app.put('/api/datastores/:name', h(async (req) => {
+  const a = accessFromBody(req.params.name, req.body);
+  if (a.mode === 'vcenter') store.datastoreAccess.remove(a.datastore);
+  else store.datastoreAccess.set(a);
+  return { ok: true };
+}));
+
+app.post('/api/datastores/:name/mount', h(async (req) => mountNfs(accessFromBody(req.params.name, { ...req.body, mode: 'mount' }))));
+app.post('/api/datastores/:name/unmount', h(async (req) => unmountNfs(accessFromBody(req.params.name, { ...req.body, mode: 'mount' }))));
+
+app.post('/api/datastores/:name/test', h(async (req) => {
+  const a = accessFromBody(req.params.name, { ...req.body, mode: 'mount' });
+  // Match VM folders in the mount root against vCenter VM names, then confirm a few disk paths.
+  let candidates: string[] = [];
+  try { candidates = config.mock ? [] : fs.readdirSync(a.mountPath); } catch { /* reported by testAccess */ }
+  const sid = req.body?.source ? String(req.body.source) : firstVcenter()?.id;
+  if (!sid) throw new Error('No source connection yet.');
+  const vms = await source(sid).listVms();
+  const sample = (config.mock ? vms : vms.filter((v) => candidates.includes(v.name))).slice(0, 5);
+  const details: VmDetail[] = [];
+  for (const v of sample) {
+    try { details.push(await source(sid).getVm(v.id)); } catch { /* skip */ }
+  }
+  return testAccess(a, details.filter((d) => d.disks.some((x) => x.datastore === a.datastore)));
+}));
+
+function workNfsFromBody(b: Record<string, unknown>) {
+  if (!b?.nfsSource) return null;
+  const a: DatastoreAccess = {
+    datastore: '_work', mode: 'mount',
+    mountPath: String(b.mountPath ?? '').trim().replace(/\/+$/, ''),
+    nfsSource: String(b.nfsSource).trim(),
+    mountOptions: b.mountOptions ? String(b.mountOptions).trim() : undefined,
+  };
+  const err = validateAccess(a);
+  if (err) throw new Error(err);
+  return a;
+}
+
+app.post('/api/settings/workdir/mount', h(async (req) => {
+  const a = workNfsFromBody(req.body);
+  if (!a) throw new Error('Fill in the NFS source (server:/export) first.');
+  return mountNfs(a, 'work');
+}));
+
+function smbFromBody(b: Record<string, unknown>): SmbShare | null {
+  if (!b?.source) return null;
+  const saved = store.getWorkSmb();
+  const share: SmbShare = {
+    source: normalizeShare(String(b.source)),
+    mountPath: String(b.mountPath ?? '').trim().replace(/\/+$/, ''),
+    username: String(b.username ?? '').trim(),
+    domain: b.domain ? String(b.domain).trim() : undefined,
+    mountOptions: b.mountOptions ? String(b.mountOptions).trim() : undefined,
+    password: b.password ? String(b.password) : undefined,
+  };
+  // Keep the stored password when the form leaves it empty for the same share and user.
+  if (!share.password && saved && saved.source === share.source && saved.username === share.username) share.password = saved.password;
+  const err = validateSmb(share);
+  if (err) throw new Error(err);
+  return share;
+}
+
+app.post('/api/settings/workdir/mount-smb', h(async (req) => {
+  const s = smbFromBody(req.body);
+  if (!s) throw new Error('Fill in the share address (\\\\server\\share) first.');
+  return mountSmb(s);
+}));
+
+app.post('/api/settings/workdir/unmount', h(async (req) => {
+  const mp = String(req.body?.mountPath ?? '').trim();
+  const known = [store.getWorkNfs()?.mountPath, store.getWorkSmb()?.mountPath, req.body?.mountPath].filter(Boolean);
+  if (!mp || !known.includes(mp)) throw new Error('Unknown mount path.');
+  return unmountNfs({ datastore: '_work', mode: 'mount', mountPath: mp });
+}));
+
+app.post('/api/settings/workdir/test', h(async (req) => {
+  const dir = String(req.body?.path ?? '').trim();
+  if (!dir.startsWith('/')) throw new Error('The path must be absolute.');
+  const mountPath = req.body?.mountPath ? String(req.body.mountPath).trim().replace(/\/+$/, '') : undefined;
+  return testWorkDir(dir, mountPath);
+}));
+
+app.put('/api/settings/workdir', h(async (req) => {
+  const dir = String(req.body?.path ?? '').trim();
+  if (!dir.startsWith('/')) throw new Error('The path must be absolute, for example /mnt/migration-scratch.');
+  if (SYSTEM_DIR.test(path.resolve(dir))) throw new Error('A system folder cannot be the work folder.');
+  if (store.jobs.all().some((j) => j.status === 'running')) throw new Error('Wait for running jobs to finish first.');
+  const nfs = workNfsFromBody(req.body?.nfs ?? {});
+  const smb = smbFromBody(req.body?.smb ?? {});
+  const share = nfs ?? smb;
+  if (share && !config.mock && !mountInfo(share.mountPath).mounted) throw new Error(`${share.mountPath} is not mounted. Click Mount first.`);
+  if (share && !dir.startsWith(share.mountPath)) throw new Error('The work folder must be inside the mount path.');
+  if (!config.mock) fs.mkdirSync(dir, { recursive: true });
+  const st = config.mock ? { ...fsStats(store.getWorkDir()), path: dir } : fsStats(dir);
+  if (!config.mock && !st.writable) throw new Error(`${dir} is not writable by the server process.`);
+  store.setWorkDir(dir, nfs ? { nfsSource: nfs.nfsSource!, mountPath: nfs.mountPath, mountOptions: nfs.mountOptions } : null, smb);
+  return st;
+}));
+
+// Guest accounts for the precheck (passwords never leave the server).
+
+app.put('/api/guest-accounts/:id', h(async (req) => {
+  const b = req.body as Partial<GuestAccount>;
+  const id = req.params.id === 'new' ? crypto.randomUUID().slice(0, 6) : req.params.id;
+  const prev = store.guestAccounts.get(id);
+  const a: GuestAccount = {
+    id,
+    name: String(b.name ?? '').trim(),
+    os: b.os === 'linux' ? 'linux' : 'windows',
+    username: String(b.username ?? '').trim(),
+    password: b.password || prev?.password || '',
+  };
+  if (!a.name || !a.username || !a.password) throw new Error('Name, username and password are required.');
+  store.guestAccounts.set(a);
+  return { ok: true, id };
+}));
+
+app.delete('/api/guest-accounts/:id', h(async (req) => { store.guestAccounts.remove(req.params.id); }));
+
+// HVM hosts (VME nodes over SSH): data disks for multi-disk VMs and the SLES 11 SATA/e1000 switch.
+
+app.put('/api/hvm-hosts/:id', h(async (req) => {
+  const b = req.body as Partial<HvmHost>;
+  const id = req.params.id === 'new' ? crypto.randomUUID().slice(0, 6) : req.params.id;
+  const prev = store.hvmHosts.get(id);
+  const host: HvmHost = {
+    id,
+    host: String(b.host ?? '').trim(),
+    port: Number(b.port) || 22,
+    username: String(b.username ?? '').trim(),
+    password: b.password || prev?.password || '',
+  };
+  if (!host.host || !host.username || !host.password) throw new Error('Host, username and password are required.');
+  if (!/^[A-Za-z0-9.:-]+$/.test(host.host)) throw new Error('Enter an IP address or host name.');
+  if (store.hvmHosts.all().some((x) => x.id !== id && x.host === host.host && x.port === host.port)) throw new Error(`${host.host} is already saved.`);
+  // Test before saving, so a wrong password or a non-HVM machine is never stored.
+  const t = await hvmApi(host).test();
+  store.hvmHosts.set(host);
+  return { ok: true, id, test: t };
+}));
+
+app.post('/api/hvm-hosts/:id/test', h(async (req) => {
+  const host = store.hvmHosts.get(req.params.id);
+  if (!host) throw new Error('HVM host not found.');
+  return hvmApi(host).test();
+}));
+
+app.delete('/api/hvm-hosts/:id', h(async (req) => { store.hvmHosts.remove(req.params.id); }));
+
+app.post('/api/known-hosts/forget', h(async (req) => {
+  const host = String(req.body?.host ?? '');
+  const port = Number(req.body?.port) || 22;
+  if (!host) throw new Error('Host is required.');
+  store.knownHosts.forget(host, port);
+}));
+
+// Toolkit: kit scripts on demand.
+
+const accountFor = (id: unknown, os?: 'windows' | 'linux') => {
+  const a = store.guestAccounts.get(String(id ?? ''));
+  if (!a) throw new Error('Pick a guest account (Connections, Guest accounts).');
+  if (os && a.os !== os) throw new Error(`Account "${a.name}" is for ${a.os}.`);
+  return a;
+};
+
+app.get('/api/toolkit/runs', h(async () => listRuns()));
+// Finished runs only: one by id, or a list (the finished runs of one Toolkit tab).
+app.delete('/api/toolkit/runs/:id', h(async (req) => {
+  const gone = removeRuns([req.params.id]);
+  io.emit('toolkit-runs-removed', gone);
+  return { removed: gone };
+}));
+app.post('/api/toolkit/runs/remove', h(async (req) => {
+  const ids = Array.isArray(req.body?.ids) ? (req.body.ids as unknown[]).map(String) : undefined;
+  const gone = ids?.length === 0 ? [] : removeRuns(ids, true);
+  io.emit('toolkit-runs-removed', gone);
+  return { removed: gone };
+}));
+
+// Kit and virtio-win versions (Worker page).
+const kitKind = (k: string): KitKind => { if (k !== 'kit' && k !== 'virtio') throw new Error('Unknown kind.'); return k; };
+const kitState = () => ({ kit: listVersions('kit'), virtio: listVersions('virtio'), active: activeLabels(), activeIds: { kit: activeVersion('kit').id, virtio: activeVersion('virtio').id }, files: kitStatus() });
+app.get('/api/kit', h(async () => kitState()));
+app.post('/api/kit/:kind/:id/activate', h(async (req) => {
+  // A job reads kit files at several steps; switching under it would mix two versions in one migration.
+  if (store.jobs.all().some((j) => j.status === 'running')) throw new Error('A migration is running. Switch versions after it ends, so one job does not mix two versions.');
+  activate(kitKind(req.params.kind), req.params.id);
+  return kitState();
+}));
+app.delete('/api/kit/:kind/:id', h(async (req) => { removeVersion(kitKind(req.params.kind), req.params.id); return kitState(); }));
+// The file comes as the raw request body (application/octet-stream), so a 30 MB installer is streamed to disk.
+app.post('/api/kit/upload', (req, res) => {
+  const name = String(req.query.name ?? '').slice(0, 200);
+  const label = String(req.query.label ?? '');
+  const fail = (code: number, error: string) => { if (!res.headersSent) res.status(code).json({ error }); };
+  if (!name) return fail(400, 'The file name is missing.');
+  if (Number(req.headers['content-length'] ?? 0) > kitUploadLimit) return fail(413, `The file is larger than ${kitUploadLimit / 1024 / 1024} MB.`);
+  const tmp = path.join(uploadDir(), `.recv-${crypto.randomUUID()}`);
+  const out = fs.createWriteStream(tmp, { mode: 0o600 });
+  let size = 0;
+  let tooBig = false;
+  req.on('data', (c: Buffer) => {
+    size += c.length;
+    if (size > kitUploadLimit && !tooBig) { tooBig = true; req.unpipe(out); out.destroy(); fs.rmSync(tmp, { force: true }); fail(413, `The file is larger than ${kitUploadLimit / 1024 / 1024} MB.`); }
+  });
+  req.on('aborted', () => { out.destroy(); fs.rmSync(tmp, { force: true }); });
+  out.on('error', (e) => { fs.rmSync(tmp, { force: true }); fail(500, `Could not save the upload: ${e.message}`); });
+  out.on('finish', () => {
+    if (tooBig) return;
+    addUpload(tmp, name, label)
+      .then((r) => res.json({ ...r, state: kitState() }), (e: Error) => fail(400, e.message))
+      .finally(() => fs.rmSync(tmp, { force: true }));
+  });
+  req.pipe(out);
+});
+
+// :script is "disks" (multi-disk check) or "legacy" (older Linux).
+const guestScript = (v: string) => {
+  if (v !== 'disks' && v !== 'legacy') throw new Error('Unknown toolkit script.');
+  return v;
+};
+
+app.post('/api/toolkit/:script/before', h(async (req) => {
+  const b = req.body as { sourceId: string; vmId: string; accountId: string; fixKeys?: string[] };
+  return guestBefore({ script: guestScript(req.params.script), source: source(String(b.sourceId)), vmId: String(b.vmId), account: accountFor(b.accountId), fixKeys: b.fixKeys });
+}));
+
+app.post('/api/toolkit/:script/after', h(async (req) => {
+  const b = req.body as { os: 'linux' | 'windows'; host: string; port?: number; accountId: string; fixKeys?: string[] };
+  const script = guestScript(req.params.script);
+  const os = script === 'legacy' || b.os !== 'windows' ? 'linux' : 'windows';
+  return guestAfter({ script, os, host: String(b.host ?? '').trim(), port: Number(b.port) || undefined, account: accountFor(b.accountId, os), fixKeys: b.fixKeys });
+}));
+
+app.get('/api/toolkit/hvm/:id/domains', h(async (req) => {
+  const host = store.hvmHosts.get(req.params.id);
+  if (!host) throw new Error('HVM host not found.');
+  return hvmApi(host).listDomains();
+}));
+
+app.post('/api/toolkit/sles', h(async (req) => {
+  const b = req.body as { hostId: string; vm: string; mode: 'preview' | 'apply' | 'rollback'; forceOff?: boolean; start?: boolean; virtioDisks?: boolean };
+  const host = store.hvmHosts.get(String(b.hostId));
+  if (!host) throw new Error('HVM host not found.');
+  const mode = b.mode === 'apply' || b.mode === 'rollback' ? b.mode : 'preview';
+  if (mode === 'apply' && b.virtioDisks) return slesSwitchAll({ api: hvmApi(host), vm: String(b.vm ?? ''), forceOff: !!b.forceOff, start: !!b.start });
+  return slesConvert({ api: hvmApi(host), vm: String(b.vm ?? ''), mode, forceOff: !!b.forceOff, start: !!b.start });
+}));
+
+// Leftovers: job folders in the work location and virtual images the tool uploaded to VME.
+
+const JOB_DIR = /^[0-9a-f]{8}$/;
+const workRoot = () => (config.mock ? config.workDir : store.getWorkDir());
+const activeJob = (id: string) => store.jobs.all().some((j) => j.id === id && (j.status === 'running' || j.status === 'queued'));
+
+function dirBytes(dir: string): number {
+  let total = 0;
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    try {
+      if (e.isDirectory()) total += dirBytes(p);
+      else if (e.isFile()) total += fs.statSync(p).blocks * 512;
+    } catch { /* vanished while scanning */ }
+  }
+  return total;
+}
+
+function workFolders() {
+  const root = workRoot();
+  let names: string[] = [];
+  try { names = fs.readdirSync(root).filter((n) => JOB_DIR.test(n) && fs.statSync(path.join(root, n)).isDirectory()); } catch { /* unreadable root */ }
+  return names.map((n) => {
+    const job = store.jobs.get(n);
+    const p = path.join(root, n);
+    return {
+      jobId: n, path: p, bytes: dirBytes(p), modified: fs.statSync(p).mtime.toISOString(),
+      job: job ? { vmName: job.vmName, status: job.status, endedAt: job.endedAt } : null,
+      deletable: !activeJob(n),
+    };
+  });
+}
+
+app.get('/api/cleanup', h(async () => {
+  let images: Array<Record<string, unknown>> = [];
+  let imagesError = '';
+  try {
+    images = (await vme().listVirtualImages('-mig-'))
+      .map((i) => ({ ...i, jobId: /-mig-([0-9a-f]{8})$/.exec(i.name)?.[1] }))
+      .filter((i) => i.jobId)
+      .map((i) => {
+        const job = store.jobs.get(i.jobId!);
+        return { ...i, job: job ? { vmName: job.vmName, status: job.status, instanceId: job.result?.instanceId, instanceStatus: job.result?.instanceStatus } : null };
+      });
+  } catch (e) { imagesError = (e as Error).message; }
+  return { workRoot: workRoot(), folders: workFolders(), images, imagesError, leases: store.leases.all() };
+}));
+
+app.delete('/api/cleanup/folders/:jobId', h(async (req) => {
+  const id = req.params.jobId;
+  if (!JOB_DIR.test(id)) throw new Error('Invalid job ID.');
+  if (activeJob(id)) throw new Error('This job is still running.');
+  const p = path.join(workRoot(), id);
+  fs.rmSync(p, { recursive: true, force: true });
+  return { ok: true };
+}));
+
+app.post('/api/cleanup/folders/purge', h(async () => {
+  const done: string[] = [];
+  for (const f of workFolders()) {
+    // Successful jobs already remove their folder unless "keep files" was chosen, so those stay.
+    if (!f.deletable || f.job?.status === 'done') continue;
+    fs.rmSync(f.path, { recursive: true, force: true });
+    done.push(f.jobId);
+  }
+  return { removed: done };
+}));
+
+app.delete('/api/cleanup/images/:id', h(async (req) => {
+  const id = Number(req.params.id);
+  const img = (await vme().listVirtualImages('-mig-')).find((i) => i.id === id);
+  if (!img || !/-mig-[0-9a-f]{8}$/.test(img.name)) throw new Error('Only images this tool created (names ending in -mig-<job id>) can be deleted here.');
+  const jobId = /-mig-([0-9a-f]{8})$/.exec(img.name)![1];
+  if (activeJob(jobId)) throw new Error('The job that owns this image is still running.');
+  await vme().deleteVirtualImage(id);
+  return { ok: true };
+}));
+
+app.get('/api/defaults', h(async () => store.getDefaults()));
+
+app.post('/api/jobs/preview', h(async (req) => engine.preview(String(req.body.sourceId), String(req.body.vmId), req.body.target as TargetSpec, {
+  namePrefix: String(req.body.namePrefix ?? ''), nameSuffix: String(req.body.nameSuffix ?? ''), instanceName: String(req.body.instanceName ?? ''),
+})));
+
+app.post('/api/jobs', h(async (req) => {
+  const sourceId = String(req.body.sourceId ?? '');
+  const vms = req.body.vms as Array<{ id: string; name: string; instanceName?: string }>;
+  const target = req.body.target as TargetSpec;
+  const { instanceNames: _names, instanceName: _one, ...options } = req.body.options as JobOptions;
+  source(sourceId);
+  if (!Array.isArray(vms) || !vms.length) throw new Error('Pick at least one VM');
+  // Checked here as well as in preflight, so a bad name never queues a job.
+  const named = vms.map((v) => ({ v, o: { ...options, instanceName: String(v.instanceName ?? '').trim() || undefined } }));
+  for (const { v, o } of named) {
+    const err = instanceNameProblem(v.name, o);
+    if (err) throw new Error(`${v.name}: ${err}`);
+  }
+  const finals = named.map(({ v, o }) => instanceNameFor(v.name, o).toLowerCase());
+  const dup = finals.find((n, i) => finals.indexOf(n) !== i);
+  if (dup) throw new Error(`Two VMs would get the same instance name "${dup}". Change one of them.`);
+  store.rememberDefaults(target, options);
+  return named.map(({ v, o }) => engine.create(sourceId, v.id, v.name, target, o));
+}));
+
+app.get('/api/jobs', h(async () => store.jobs.all()));
+app.post('/api/jobs/:id/cancel', h(async (req) => engine.cancel(req.params.id)));
+app.post('/api/jobs/:id/retry', h(async (req) => engine.retry(req.params.id)));
+app.post('/api/jobs/:id/resume-host', h(async (req) => engine.resumeHost(req.params.id)));
+app.post('/api/jobs/:id/power-on-source', h(async (req) => engine.powerOnSource(req.params.id)));
+app.delete('/api/jobs/:id', h(async (req) => {
+  const j = store.jobs.get(req.params.id);
+  if (!j) throw new Error('Job not found');
+  if (j.status === 'running' || j.status === 'queued') throw new Error('The job is still running');
+  store.jobs.remove(j.id);
+  io.emit('job-removed', j.id);
+}));
+
+app.get('/api/report.csv', (_req, res) => {
+  const list = store.jobs.all().filter((j) => j.status === 'done' || j.status === 'failed').slice().reverse();
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('content-type', 'text/csv; charset=utf-8');
+  res.setHeader('content-disposition', `attachment; filename="vm-migration-report-${stamp}.csv"`);
+  res.send(jobsToCsv(list));
+});
+
+// Static web UI.
+
+if (fs.existsSync(config.webDist)) {
+  app.use(express.static(config.webDist));
+  app.get(/^(?!\/api|\/socket\.io).*/, (_req, res) => res.sendFile(path.join(config.webDist, 'index.html')));
+}
+
+// Keep the server (and other running jobs) alive if one code path throws outside its promise.
+process.on('uncaughtException', (e) => { console.error('[uncaughtException]', e); store.saveNow(); });
+process.on('unhandledRejection', (e) => { console.error('[unhandledRejection]', e); });
+
+process.on('SIGINT', () => { store.saveNow(); process.exit(0); });
+process.on('SIGTERM', () => { store.saveNow(); process.exit(0); });
+
+server.listen(config.port, config.host, () => {
+  console.log(`Nodelift Migration Tools ${APP_VERSION} ${config.mock ? '(DEMO) ' : ''}on http://${config.host}:${config.port}`);
+  console.log(`Data: ${config.dataDir}  Work: ${store.getWorkDir()}`);
+});

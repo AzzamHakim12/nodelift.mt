@@ -1,0 +1,177 @@
+export type {
+  Compression, DatastoreAccess, DiskLease, GuestPrecheckResult, JobOptions, PrecheckMode, MigrationJob, ResolvedTransfer, SourceKind, StepId, TargetSpec, TransferMode,
+  TransferPlan, VcDatastore, VmDetail, VmSummary, VmeCloudOptions, VmeOption, VmeTargetOptions, WorkTarget, WorkerRef,
+} from '../../server/src/types';
+import type { DiskLease, GuestPrecheckResult, ResolvedTransfer, SourceKind, WorkerRef } from '../../server/src/types';
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new ApiError(0, 'Cannot reach the server. Check the vme-migrator service on the worker.');
+  }
+  const text = await res.text();
+  let data: { error?: string } | undefined;
+  try { data = text ? JSON.parse(text) : undefined; } catch { data = undefined; }
+  if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event('vmm-unauthorized'));
+    throw new ApiError(res.status, data?.error ?? `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+/** Sends a file as the raw request body; the server streams it to disk. */
+async function upload<T>(url: string, file: File): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file, credentials: 'same-origin' });
+  } catch {
+    throw new ApiError(0, 'The upload did not reach the server. Check the connection and try again.');
+  }
+  const text = await res.text();
+  let data: { error?: string } | undefined;
+  try { data = text ? JSON.parse(text) : undefined; } catch { data = undefined; }
+  if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event('vmm-unauthorized'));
+    throw new ApiError(res.status, data?.error ?? (res.status === 413 ? 'The file is too large.' : `HTTP ${res.status}`));
+  }
+  return data as T;
+}
+
+export const api = {
+  get: <T>(url: string) => call<T>('GET', url),
+  post: <T>(url: string, body?: unknown) => call<T>('POST', url, body ?? {}),
+  put: <T>(url: string, body: unknown) => call<T>('PUT', url, body),
+  del: <T>(url: string) => call<T>('DELETE', url),
+  upload,
+};
+
+export interface PublicSource {
+  id: string;
+  kind: SourceKind;
+  host: string;
+  username: string;
+  allowSelfSigned: boolean;
+  hostAlias?: string;
+  hasPassword: boolean;
+}
+
+export interface ToolStatus {
+  qemuImg: string | null;
+  nbdkit: string | null;
+  nbdkitCurl: boolean;
+  nbdkitConnections: boolean;
+  nbdkitRetry: boolean;
+  mkfs: boolean;
+  qemuZstd: boolean;
+  root: boolean;
+  winfix: boolean;
+  winfixReason?: string;
+  qemuNbd?: boolean;
+  winrm?: boolean;
+  v2v: boolean;
+  v2vReason?: string;
+  v2vSource?: string;
+}
+
+export interface PublicGuestAccount { id: string; name: string; os: 'windows' | 'linux'; username: string }
+
+export interface KitFile { file: string; purpose: string; where: string; present: boolean; from: string; bytes: number; modified?: string }
+export type { KitVersion, KitKind } from '../../server/src/kitinfo';
+import type { KitVersion } from '../../server/src/kitinfo';
+export interface KitState {
+  kit: KitVersion[];
+  virtio: KitVersion[];
+  active: { kit: string; virtio: string };
+  activeIds: { kit: string; virtio: string };
+  files: KitFile[];
+}
+
+export interface StatusInfo {
+  mock: boolean;
+  version: string;
+  qemuImg: string;
+  tools: ToolStatus;
+  precheck: 'command' | 'not-integrated';
+  workDir: string;
+  maxParallel: number;
+  workers: WorkerRef[];
+  tempDiskDatastore: string | null;
+  leases: DiskLease[];
+  guestAccounts: PublicGuestAccount[];
+  hvmHosts: PublicHvmHost[];
+  precheckKit: { files: KitFile[] };
+  connections: {
+    sources: PublicSource[];
+    vme: { url: string; authMode: 'token' | 'password'; username?: string; allowSelfSigned: boolean; hasSecret: boolean } | null;
+  };
+}
+
+export interface PublicHvmHost { id: string; host: string; port: number; username: string; fingerprint?: string }
+
+export interface HvmTest {
+  hostname: string; user: string; root: boolean; fingerprint: string;
+  virsh: boolean; qemuImg: string | null; forwarding: boolean; domains: number; problems: string[];
+}
+
+export interface ToolkitRun {
+  id: string;
+  kind: 'disks-before' | 'disks-after' | 'legacy-before' | 'legacy-after' | 'sles';
+  mode: 'check' | 'fix' | 'preview' | 'apply' | 'rollback';
+  target: string;
+  where: string;
+  fixKeys?: string[];
+  status: 'running' | 'done' | 'failed';
+  startedAt: string;
+  endedAt?: string;
+  output: string;
+  result?: GuestPrecheckResult;
+  error?: string;
+  hint?: string;
+  hostKey?: { host: string; port: number };
+  request?: Record<string, unknown>;
+}
+
+export const GiB = 1024 ** 3;
+export const fmtGiB = (b: number) => `${(b / GiB).toFixed(b >= 100 * GiB ? 0 : 1)} GB`;
+
+export function timeShort(iso?: string) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+export function duration(a?: string, b?: string) {
+  if (!a) return '';
+  const ms = (b ? Date.parse(b) : Date.now()) - Date.parse(a);
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  if (h) return `${h} h ${m} min`;
+  if (!m && !s) return '<1 s';
+  return m ? `${m} min ${s} s` : `${s} s`;
+}
+
+export const sourceLabel = (s: Pick<PublicSource, 'kind' | 'host'>) => `${s.host} (${s.kind === 'esxi' ? 'ESXi' : 'vCenter'})`;
+
+export const TRANSFER_LABEL: Record<ResolvedTransfer, string> = {
+  hotadd: 'HotAdd', stream: 'Stream', export: 'Export', mount: 'Mount NFS',
+};
+
+/** Read a per-browser preference; storage can be unavailable (private mode, blocked site data). */
+export function loadPref(key: string): string | null {
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+
+export function savePref(key: string, value: string) {
+  try { window.localStorage.setItem(key, value); } catch { /* preference is not kept */ }
+}

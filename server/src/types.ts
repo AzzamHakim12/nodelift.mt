@@ -1,0 +1,325 @@
+// Shared domain types. The web app keeps a copy of the API-facing ones in web/src/types.ts.
+
+export type SourceKind = 'vcenter' | 'esxi';
+
+/** A VMware endpoint VMs are migrated from: a vCenter, or a standalone/managed ESXi host. */
+export interface SourceConnection {
+  id: string;
+  kind: SourceKind;
+  host: string;           // vcenter.example.local / 10.1.1.21 (no scheme)
+  username: string;
+  password: string;       // stored encrypted at rest
+  allowSelfSigned: boolean;
+  // ESXi only: the name vCenter shows for this host, when it differs from `host`.
+  // Lets a vCenter job read disks straight from this host.
+  hostAlias?: string;
+}
+
+export type VCenterConnection = Omit<SourceConnection, 'id' | 'kind'>;
+
+export interface VmeConnection {
+  url: string;            // https://vme-manager.example.local
+  authMode: 'token' | 'password';
+  token?: string;         // API access token from VME Manager (User Settings > API Access)
+  username?: string;
+  password?: string;
+  allowSelfSigned: boolean;
+}
+
+export interface VmDisk {
+  key: string;
+  label: string;
+  capacityBytes: number;
+  vmdkFile: string;       // "[datastore1] web01/web01.vmdk"
+  datastore: string;      // datastore1
+  path: string;           // web01/web01.vmdk
+  isSnapshotDelta: boolean;
+}
+
+export interface VmNic {
+  key: string;
+  label: string;
+  mac: string;
+  networkId: string;      // vCenter network moref, e.g. network-12 / dvportgroup-34
+  networkName: string;
+}
+
+export interface VmCdrom {
+  key: string;
+  label: string;
+  media: 'iso' | 'host' | 'none'; // none: client device or empty drive
+  iso?: string;                    // "[datastore] path/file.iso", kept in the job log for re-mounting
+  connected: boolean;
+}
+
+export interface VmSummary {
+  id: string;             // vm-123 (vCenter) or 12 (ESXi)
+  sourceId: string;
+  name: string;
+  powerState: 'POWERED_ON' | 'POWERED_OFF' | 'SUSPENDED';
+  cpu: number;
+  memoryMiB: number;
+  datacenter: string;     // datacenter display name (needed for /folder downloads)
+  esxiHost?: string;      // host the VM is registered on
+}
+
+export interface VmDetail extends VmSummary {
+  guestOS: string;        // vCenter guest_OS enum, e.g. WINDOWS_9_SERVER_64
+  guestFullName?: string; // from guest identity (needs VMware Tools)
+  ipAddress?: string;
+  hostName?: string;
+  firmware: 'BIOS' | 'EFI';
+  disks: VmDisk[];
+  nics: VmNic[];
+  cdroms?: VmCdrom[];
+}
+
+export interface VmeOption { id: number | string; name: string; extra?: Record<string, unknown> }
+
+export interface VmeTargetOptions {
+  clouds: VmeOption[];
+  groups: VmeOption[];
+  instanceTypes: Array<VmeOption & { code: string; layouts: Array<VmeOption & { provisionTypeCode?: string }> }>;
+}
+
+export interface VmeCloudOptions {
+  networks: VmeOption[];
+  datastores: VmeOption[];
+  plans: VmeOption[];
+}
+
+/**
+ * How the new instance gets its vCPU/RAM.
+ *  source: copy from the VMware VM (like a Veeam restore)
+ *  custom: one vCPU/RAM value for every VM in the batch
+ *  plan:   use a VME service plan as-is
+ * source/custom need a plan with custom cores/memory enabled; without one the
+ * closest plan that is at least as large is used instead.
+ */
+export interface SizingSpec {
+  mode: 'source' | 'custom' | 'plan';
+  cores?: number;
+  memoryGiB?: number;
+}
+
+export interface ResolvedSizing {
+  planId: number;
+  planName: string;
+  cores?: number;        // set when the plan is overridden through servicePlanOptions
+  memoryMiB?: number;
+  note: string;
+}
+
+export interface TargetSpec {
+  cloudId: number;
+  groupId: number;
+  instanceTypeCode: string;
+  layoutId: number;
+  planId: number;            // 0 = pick automatically (source/custom sizing)
+  sizing: SizingSpec;
+  datastoreId: number | 'auto';
+  // vCenter networkId -> VME network id
+  networkMap: Record<string, number | string>;
+  // Name of the config key that carries the virtual image id in POST /api/instances.
+  // Varies by layout/provision type; see README "Verifikasi payload provisioning".
+  imageConfigKey: string;
+}
+
+/**
+ * How the disk gets from VMware to the worker.
+ *  hotadd: the source VMDK is attached to the worker VM (non-persistent) and read as a local disk
+ *  stream: read over HTTPS with nbdkit and converted on the fly, no raw copy on disk
+ *  export: the flat VMDK is downloaded to the work folder first, then converted
+ *  auto:   best available, in that order (a datastore set to "mount" is always read in place)
+ */
+export type TransferMode = 'auto' | 'hotadd' | 'stream' | 'export';
+export type ResolvedTransfer = 'hotadd' | 'stream' | 'export' | 'mount';
+
+/** Where the qcow2 (and the raw copy for export) is written. */
+export type WorkTarget = 'auto' | 'folder' | 'tempdisk';
+
+export interface JobOptions {
+  allowShutdown: boolean;     // guest shutdown of a running source VM is allowed
+  allowHardStop: boolean;     // power off if graceful shutdown times out
+  ejectCdrom?: boolean;       // remove ISO/host media from the source VM's CD-ROM before shutdown
+  shutdownTimeoutSec: number;
+  keepWorkFiles: boolean;     // keep downloaded vmdk + qcow2 after success
+  dryRun: boolean;            // run preflight only, touch nothing
+  nameSuffix: string;         // appended to the VM name for the new instance, may be ''
+  namePrefix?: string;        // put in front of the name; letters, digits and - only (naming.ts)
+  instanceName?: string;      // per VM: the name typed in the wizard instead of the VM name
+  instanceNames?: Record<string, string>; // wizard only, by VM id; split into instanceName per job
+  transfer?: TransferMode;    // missing on jobs created before 0.3: treated as 'auto'
+  workTarget?: WorkTarget;
+  directHost?: boolean;       // read from the ESXi host itself when its credentials are saved
+  compress?: Compression;     // qcow2 compression; missing = off
+  precheckMode?: PrecheckMode;
+  precheckFix?: boolean;      // apply the kit's fixes, reboot once on VMware, check again
+  precheckFixKeys?: string[]; // which kit fixes may run (fixkeys.ts); absent = all
+  guestAccountWindows?: string;
+  guestAccountLinux?: string;
+  powerAfter?: 'on' | 'off';  // 'off': stop the instance once provisioning reports running
+  offlineFix?: boolean;       // Windows: inject VirtIO drivers into the converted disk with virt-v2v (default on)
+  slesConvert?: boolean;      // SLES 11: switch the instance to SATA disks and an e1000 NIC on the HVM host (default on)
+  disksPrep?: boolean;        // multi-disk VMs: run the kit's vme-disks script (before phase) during precheck (default on)
+  legacyPrep?: boolean;       // Linux VMs: run vme-linux-legacy.sh (before phase) during precheck and apply its fixes (default on)
+}
+
+export type Compression = 'off' | 'zlib' | 'zstd';
+
+/**
+ * Guest precheck with the VME migration kit, run through VMware Tools.
+ *  required: a FAIL (or a precheck that cannot run) stops the job before shutdown
+ *  warn:     results are logged, the job continues
+ *  skip:     not run
+ */
+export type PrecheckMode = 'required' | 'warn' | 'skip';
+
+/** Guest OS login used for the precheck. Password stored encrypted. */
+/**
+ * A VME (HVM) cluster node reached over SSH. Used to write data disks into the volumes VME created
+ * and to switch old guests (SLES 11) to SATA disks and an e1000 NIC.
+ */
+export interface HvmHost {
+  id: string;
+  host: string;               // IP or name of the HVM node
+  port: number;
+  username: string;           // root, or a user with sudo
+  password: string;           // stored encrypted at rest
+}
+
+/** SSH host keys pinned on first use, keyed by "host:port". */
+export type KnownHosts = Record<string, { fingerprint: string; firstSeen: string }>;
+
+export interface GuestAccount {
+  id: string;
+  name: string;
+  os: 'windows' | 'linux';
+  username: string;
+  password: string;
+}
+
+export interface GuestPrecheckResult {
+  status: 'pass' | 'warn' | 'fail';
+  counts: { ok: number; fixed: number; warn: number; fail: number };
+  lines: string[];            // [FAIL] / [WARN] / [FIXED] / [FIX] lines, for the job log
+  output: string;             // raw output, trimmed
+  script: string;
+  fixed?: boolean;            // fixes were applied in this job
+  fixable?: Array<{ key: string; text: string }>; // [FIX] items the kit offered in check mode
+}
+
+export type StepId = 'preflight' | 'precheck' | 'shutdown' | 'download' | 'convert' | 'upload' | 'provision' | 'hvm' | 'cleanup';
+export type StepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed' | 'warning';
+export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export interface JobStep {
+  id: StepId;
+  status: StepStatus;
+  progress?: number;          // 0..100
+  detail?: string;
+  startedAt?: string;
+  endedAt?: string;
+}
+
+export interface LogLine { t: string; level: 'info' | 'warn' | 'error'; msg: string }
+
+export interface MigrationJob {
+  id: string;
+  sourceId?: string;          // missing on jobs created before 0.3: the original vCenter
+  vmId: string;
+  vmName: string;
+  createdAt: string;
+  startedAt?: string;
+  endedAt?: string;
+  status: JobStatus;
+  target: TargetSpec;
+  options: JobOptions;
+  steps: JobStep[];
+  log: LogLine[];
+  snapshot?: VmDetail;        // source VM as seen at preflight, used for the report
+  sizing?: ResolvedSizing;    // plan + vCPU/RAM decided at preflight
+  result?: {
+    virtualImageId?: number;
+    instanceId?: number;
+    instanceName?: string;
+    instanceStatus?: string;
+    instanceIps?: string[];
+    sourcePoweredOff?: boolean;
+    transfer?: ResolvedTransfer;
+    workTarget?: 'folder' | 'tempdisk';
+    readFrom?: string;        // host the disk was read from
+    precheck?: GuestPrecheckResult;
+    powerAfter?: 'on' | 'off';
+    offlineFix?: { status: 'ok' | 'fixed' | 'fail'; method?: 'virt-v2v'; changes: string[]; warnings: string[]; ready?: string[]; error?: string; virtio?: string };
+    disksPrep?: GuestPrecheckResult;  // vme-disks before phase, multi-disk VMs
+    kit?: { kit: string; virtio: string }; // kit and virtio-win versions active when the job ran
+    legacyPrep?: GuestPrecheckResult; // vme-linux-legacy before phase, Linux VMs
+    hvmHost?: string;                 // HVM node the instance was found on
+    domain?: string;                  // libvirt domain name on that node
+    dataDisks?: Array<{ index: number; sizeBytes: number; target?: string; file?: string; written?: boolean }>;
+    slesConverted?: boolean;
+  };
+  error?: string;
+}
+
+export interface PrecheckResult {
+  status: 'pass' | 'fail' | 'warn' | 'not-integrated';
+  detail: string;
+}
+
+/** How the worker reads disks that live on one vCenter datastore. */
+export interface DatastoreAccess {
+  datastore: string;          // vCenter datastore name, e.g. NFS-DS01
+  mode: 'vcenter' | 'mount';  // vcenter = HTTPS download through /folder; mount = read files from mountPath
+  mountPath: string;          // where the datastore root is mounted on the worker, e.g. /mnt/nfs-ds01
+  nfsSource?: string;         // server:/export, used by the "Mount" button
+  mountOptions?: string;      // default "ro,vers=3,nolock"
+}
+
+export interface VcDatastore {
+  id: string;
+  name: string;
+  type: string;               // VMFS, NFS, NFS41, VSAN, VVOL
+  capacityBytes?: number;
+  freeBytes?: number;
+}
+
+/**
+ * A disk the tool attached to the worker VM. Persisted so it can be detached
+ * after a crash: a source disk left attached blocks powering the source VM on.
+ */
+export interface DiskLease {
+  id: string;
+  jobId: string;
+  kind: 'hotadd' | 'tempdisk';
+  sourceId: string;
+  workerMoref: string;
+  deviceKey: number;
+  fileName: string;           // "[ds] folder/file.vmdk"
+  linuxDev?: string;          // sdb
+  scsiAddr?: string;          // H:C:T:L where the disk shows up in Linux; used to drop it even when linuxDev is unknown
+  mountPath?: string;         // tempdisk only
+  bootId?: string;            // linuxDev is only meaningful within the same boot
+  createdAt: string;
+}
+
+/** The VM this tool runs in, as seen from one source connection. */
+export interface WorkerRef {
+  sourceId: string;
+  moref: string;
+  name: string;
+}
+
+export interface TransferPlan {
+  vmId: string;
+  transfer: ResolvedTransfer | null;
+  workTarget: 'folder' | 'tempdisk' | null;
+  readFrom: string;           // host name the data comes from
+  needBytes: number;          // space needed in the work location (upper bound)
+  available: Record<'hotadd' | 'stream' | 'export' | 'mount', { ok: boolean; reason: string }>;
+  tempdisk: { ok: boolean; reason: string };
+  folder: { ok: boolean; reason: string; freeBytes?: number };
+  error?: string;
+  notes: string[];
+}

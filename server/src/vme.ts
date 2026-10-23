@@ -1,0 +1,276 @@
+import fs from 'node:fs';
+import { HttpError, json, request, uploadFile } from './http.js';
+import type { ProgressFn } from './source.js';
+import type { ResolvedSizing, TargetSpec, VmDetail, VmeCloudOptions, VmeConnection, VmeTargetOptions } from './types.js';
+
+// Morpheus REST API as exposed by HPE VME Manager 8.0.x.
+// Reference: https://apidocs.morpheusdata.com  /  https://github.com/HewlettPackard/morpheus-openapi
+// Endpoints marked VERIFY were written from the public API docs and should be
+// confirmed against your VME Manager build before the first production run.
+
+export interface ProvisionRequest {
+  name: string;
+  vm: VmDetail;
+  target: TargetSpec;
+  virtualImageId: number;
+  rootSizeGB: number;
+  /** Extra volumes for the source VM's data disks, in source order. Filled through the HVM host after provisioning. */
+  dataVolumes?: Array<{ name: string; sizeGB: number }>;
+  sizing: ResolvedSizing;
+}
+
+export interface VmeApi {
+  test(): Promise<string>;
+  targetOptions(): Promise<VmeTargetOptions>;
+  cloudOptions(cloudId: number, layoutId?: number): Promise<VmeCloudOptions>;
+  debugCloud(cloudId: number, layoutId?: number): Promise<Record<string, unknown>>;
+  createVirtualImage(name: string, vm: VmDetail): Promise<number>;
+  uploadVirtualImage(id: number, file: string, onProgress: ProgressFn, signal: AbortSignal): Promise<void>;
+  deleteVirtualImage(id: number): Promise<void>;
+  provision(req: ProvisionRequest): Promise<{ id: number; name: string }>;
+  getInstance(id: number): Promise<{ status: string; ips: string[] }>;
+  stopInstance(id: number): Promise<void>;
+  startInstance(id: number): Promise<void>;
+  /** Virtual images whose name contains `phrase` (the tool names its images "<vm>-mig-<job id>"). */
+  listVirtualImages(phrase: string): Promise<Array<{ id: number; name: string; sizeBytes?: number; createdAt?: string }>>;
+}
+
+/** Body for POST /api/instances. Exported so the UI can show it before anything runs. */
+export function buildProvisionPayload(req: ProvisionRequest) {
+  const { target, vm } = req;
+  const nics = vm.nics.map((n, i) => ({
+    primaryInterface: i === 0,
+    network: { id: `network-${target.networkMap[n.networkId]}` },
+  }));
+  return {
+    zoneId: target.cloudId,
+    instance: {
+      name: req.name,
+      site: { id: target.groupId },
+      instanceType: { code: target.instanceTypeCode },
+      layout: { id: target.layoutId },
+      plan: { id: req.sizing.planId },
+    },
+    config: {
+      [target.imageConfigKey]: req.virtualImageId,
+    },
+    // Overrides the plan's vCPU/RAM. Only honoured for plans with custom cores/memory enabled.
+    ...(req.sizing.cores && req.sizing.memoryMiB
+      ? { servicePlanOptions: { maxCores: req.sizing.cores, coresPerSocket: 1, maxMemory: req.sizing.memoryMiB * 1024 * 1024 } }
+      : {}),
+    volumes: [
+      // 'auto' lets VME place the volume (same as "Auto - Cluster" in the UI). VERIFY on 8.0.x.
+      { rootVolume: true, name: 'root', size: req.rootSizeGB, datastoreId: target.datastoreId },
+      // Data volumes start empty; the job writes the converted data disks into them on the HVM node. VERIFY on 8.0.x:
+      // some builds also want storageType here, compare with the payload of an instance with two disks made in the UI.
+      ...(req.dataVolumes ?? []).map((v) => ({ rootVolume: false, name: v.name, size: v.sizeGB, datastoreId: target.datastoreId })),
+    ],
+    networkInterfaces: nics,
+  };
+}
+
+/** Virtual image body. Guest-OS flags tell VME how to boot the imported disk. */
+export function buildVirtualImagePayload(name: string, vm: VmDetail) {
+  const isWindows = /windows/i.test(vm.guestOS) || /windows/i.test(vm.guestFullName ?? '');
+  return {
+    virtualImage: {
+      name,
+      imageType: 'qcow2',
+      visibility: 'private',
+      platform: isWindows ? 'windows' : 'linux',      // VERIFY: field name on 8.0.x
+      isCloudInit: false,
+      installAgent: false,
+      isForceCustomization: false,
+      virtioSupported: true,
+      vmToolsInstalled: false,
+      uefi: vm.firmware === 'EFI',                     // VERIFY: field name on 8.0.x
+    },
+  };
+}
+
+type Named = { id: number; name: string };
+type PlanRaw = Named & { maxCores?: number; maxMemory?: number; customCores?: boolean; customMaxMemory?: boolean };
+
+export class RealVme implements VmeApi {
+  private accessToken: string | null;
+
+  constructor(private conn: VmeConnection) {
+    this.accessToken = conn.authMode === 'token' ? conn.token ?? null : null;
+  }
+
+  private get base() { return this.conn.url.replace(/\/+$/, ''); }
+
+  private async login() {
+    if (this.conn.authMode === 'token') {
+      if (!this.conn.token) throw new Error('The VME token is empty');
+      this.accessToken = this.conn.token;
+      return;
+    }
+    const body = new URLSearchParams({ username: this.conn.username ?? '', password: this.conn.password ?? '' });
+    const r = await json<{ access_token: string }>(
+      `${this.base}/oauth/token?grant_type=password&scope=write&client_id=morph-api`,
+      { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body, allowSelfSigned: this.conn.allowSelfSigned },
+    );
+    this.accessToken = r.access_token;
+  }
+
+  private async api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    if (!this.accessToken) await this.login();
+    const call = () => json<T>(`${this.base}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${this.accessToken}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      allowSelfSigned: this.conn.allowSelfSigned,
+    });
+    try {
+      return await call();
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 401 && this.conn.authMode === 'password') {
+        await this.login();
+        return call();
+      }
+      throw e;
+    }
+  }
+
+  async test() {
+    const r = await this.api<{ user?: { username?: string } }>('/api/whoami');
+    return `Login OK as ${r.user?.username ?? '(unknown)'}`;
+  }
+
+  async targetOptions(): Promise<VmeTargetOptions> {
+    const [zones, groups, types] = await Promise.all([
+      this.api<{ zones: Array<Named & { zoneType?: { code?: string; name?: string } }> }>('/api/zones?max=500'),
+      this.api<{ groups: Named[] }>('/api/groups?max=500'),
+      this.api<{ instanceTypes: Array<Named & { code: string; instanceTypeLayouts?: Array<Named & { provisionTypeCode?: string; provisionType?: { code?: string } }> }> }>(
+        '/api/instance-types?max=1000',
+      ),
+    ]);
+    return {
+      clouds: zones.zones.map((z) => ({ id: z.id, name: z.name, extra: { type: z.zoneType?.name ?? z.zoneType?.code } })),
+      groups: groups.groups.map((g) => ({ id: g.id, name: g.name })),
+      instanceTypes: types.instanceTypes.map((t) => ({
+        id: t.id,
+        name: t.name,
+        code: t.code,
+        layouts: (t.instanceTypeLayouts ?? []).map((l) => ({
+          id: l.id,
+          name: l.name,
+          provisionTypeCode: l.provisionTypeCode ?? l.provisionType?.code,
+        })),
+      })),
+    };
+  }
+
+  async cloudOptions(cloudId: number, layoutId?: number): Promise<VmeCloudOptions> {
+    const [nets, datastores, plans] = await Promise.all([
+      this.api<{ networks: Named[] }>(`/api/networks?zoneId=${cloudId}&max=1000`),
+      this.datastoresForCloud(cloudId),
+      layoutId
+        ? this.api<{ plans: PlanRaw[] }>(`/api/instances/service-plans?zoneId=${cloudId}&layoutId=${layoutId}`)
+        : Promise.resolve({ plans: [] as PlanRaw[] }),
+    ]);
+    return {
+      networks: nets.networks.map((n) => ({ id: n.id, name: n.name })),
+      datastores,
+      plans: plans.plans.map((p) => ({
+        id: p.id,
+        name: p.name,
+        extra: { cores: p.maxCores, memoryBytes: p.maxMemory, customCores: !!p.customCores, customMemory: !!p.customMaxMemory },
+      })),
+    };
+  }
+
+  /**
+   * HVM datastores are usually defined on the cluster, not the cloud, so the
+   * cloud-level list can be empty. Collect from both and de-duplicate.
+   */
+  private async datastoresForCloud(cloudId: number) {
+    type Ds = Named & { freeSpace?: number; storageSize?: number; active?: boolean; type?: { name?: string } | string };
+    const found = new Map<number, Ds>();
+    const add = (list?: Ds[]) => list?.forEach((d) => { if (d?.id && !found.has(d.id)) found.set(d.id, d); });
+
+    const zone = await this.api<{ datastores?: Ds[] }>(`/api/zones/${cloudId}/data-stores?max=500`).catch(() => null);
+    add(zone?.datastores);
+
+    const clusters = await this.api<{ clusters?: Named[] }>(`/api/clusters?zoneId=${cloudId}&max=200`).catch(() => null);
+    for (const c of clusters?.clusters ?? []) {
+      const r = await this.api<{ datastores?: Ds[] }>(`/api/clusters/${c.id}/datastores?max=500`).catch(() => null);
+      add(r?.datastores);
+    }
+
+    return [...found.values()]
+      .filter((d) => d.active !== false)
+      .map((d) => ({
+        id: d.id,
+        name: d.name,
+        extra: { freeBytes: d.freeSpace, sizeBytes: d.storageSize, type: typeof d.type === 'string' ? d.type : d.type?.name },
+      }));
+  }
+
+  /** Raw responses of the endpoints used for target options, for troubleshooting from the UI. */
+  async debugCloud(cloudId: number, layoutId?: number) {
+    const paths = [
+      `/api/zones/${cloudId}`,
+      `/api/zones/${cloudId}/data-stores?max=50`,
+      `/api/clusters?zoneId=${cloudId}&max=20`,
+      `/api/networks?zoneId=${cloudId}&max=20`,
+      ...(layoutId ? [`/api/instances/service-plans?zoneId=${cloudId}&layoutId=${layoutId}`] : []),
+    ];
+    const clusters = await this.api<{ clusters?: Named[] }>(`/api/clusters?zoneId=${cloudId}&max=20`).catch(() => null);
+    for (const c of clusters?.clusters ?? []) paths.push(`/api/clusters/${c.id}/datastores?max=50`);
+    const out: Record<string, unknown> = {};
+    for (const p of paths) {
+      try { out[p] = await this.api(p); } catch (e) { out[p] = { error: (e as Error).message }; }
+    }
+    return out;
+  }
+
+  async createVirtualImage(name: string, vm: VmDetail) {
+    const r = await this.api<{ virtualImage: { id: number } }>('/api/virtual-images', 'POST', buildVirtualImagePayload(name, vm));
+    return r.virtualImage.id;
+  }
+
+  async uploadVirtualImage(id: number, file: string, onProgress: ProgressFn, signal: AbortSignal) {
+    if (!this.accessToken) await this.login();
+    const filename = encodeURIComponent(file.split('/').pop() ?? 'disk.qcow2');
+    await uploadFile(`${this.base}/api/virtual-images/${id}/upload?filename=${filename}`, file, {
+      headers: { authorization: `Bearer ${this.accessToken}`, 'content-type': 'application/octet-stream' },
+      allowSelfSigned: this.conn.allowSelfSigned,
+      signal,
+      onProgress,
+    });
+  }
+
+  async deleteVirtualImage(id: number) {
+    await this.api(`/api/virtual-images/${id}`, 'DELETE');
+  }
+
+  async provision(req: ProvisionRequest) {
+    const r = await this.api<{ instance: { id: number; name: string } }>('/api/instances', 'POST', buildProvisionPayload(req));
+    return { id: r.instance.id, name: r.instance.name };
+  }
+
+  async stopInstance(id: number) {
+    await this.api(`/api/instances/${id}/stop`, 'PUT');
+  }
+
+  async startInstance(id: number) {
+    await this.api(`/api/instances/${id}/start`, 'PUT');
+  }
+
+  async listVirtualImages(phrase: string) {
+    const r = await this.api<{ virtualImages?: Array<{ id: number; name: string; rawSize?: number; dateCreated?: string }> }>(
+      `/api/virtual-images?phrase=${encodeURIComponent(phrase)}&max=500&filterType=User`,
+    );
+    return (r.virtualImages ?? []).map((v) => ({ id: v.id, name: v.name, sizeBytes: v.rawSize, createdAt: v.dateCreated }));
+  }
+
+  async getInstance(id: number) {
+    const r = await this.api<{ instance: { status: string; connectionInfo?: Array<{ ip?: string }> } }>(`/api/instances/${id}`);
+    return {
+      status: r.instance.status,
+      ips: (r.instance.connectionInfo ?? []).map((c) => c.ip).filter((x): x is string => !!x),
+    };
+  }
+}

@@ -1,0 +1,66 @@
+# Working on Nodelift Migration Tools
+
+Read this first in every new session. Then read `docs/ROADMAP.md` (what is next) and
+`docs/DECISIONS.md` (why things are the way they are) before proposing changes.
+
+## The owner and how he works
+
+- Owner: Azzam (Hafizulhaq Azzamul Hakim), HPE infrastructure engineer. Credit line in the app and
+  docs: "Tool idea by hfzhakim". Keep it.
+- He writes in casual Indonesian. Answer in Indonesian. Code, UI text, logs and docs stay in English.
+- **Ask before executing.** Standing rule: never change code, build, package or push without his
+  explicit go-ahead. Propose first (what, why, which files), then wait.
+- A message that starts with **"ask"** or **"just ask"** wants an explanation only. Do not edit
+  anything, even if the message also describes a change.
+- No em dashes anywhere (UI, docs, replies). Use a colon, a comma or two sentences.
+- antislop: mode **during** (session override he set). Load the antislop core plus the ui,
+  copywriting and human skills for UI work, and end UI work with the Delivery Gate report.
+- Weekly usage limits are tight. Work in batches (see ROADMAP), finish each batch with a usable
+  package, and keep replies short.
+
+## Naming
+
+- Product name: **Nodelift Migration Tools** (short: Nodelift, NMT). Internal names stay
+  `vme-migrator`: package name, service name, `/opt/vme-migrator`, `/var/lib/vme-migrator`, env vars.
+- Instance names: letters, digits and `-` only (see `server/src/naming.ts`, shared with web).
+
+## Layout
+
+```
+server/          Node 22, Express, TypeScript, socket.io, ssh2 (see README "Code layout")
+web/             React + Vite, styles in web/src/styles.css, follows DESIGN.md
+precheck-kit/    guest scripts (bash 3.2 safe for old Linux), Windows PowerShell precheck
+appliance/       OVA build (debootstrap Ubuntu 24.04) and the urwid console (DESIGN.md colours)
+deploy/          systemd unit and env example
+install.sh       installer and upgrader (--appliance for the OVA build)
+DESIGN.md        design rules: paper and ink, one accent, Source Serif 4 + IBM Plex
+```
+
+`precheck-kit/virtio-win-guest-tools.exe` (about 30 MB) is **not in git**. It is attached to the
+GitHub release of each version. Download it into `precheck-kit/` before building a package.
+VDDK is never shipped (licence).
+
+## Build, run, test
+
+```bash
+npm ci
+npm run build                  # web then server
+npm run mock                   # demo mode with simulated vCenter, VME and HVM (VMM_MOCK=1)
+npm run typecheck -w server
+# console preview without an appliance (needs python3-urwid):
+PYTHONPATH=appliance/rootfs/usr/lib/nodelift/console python3 -m nodelift_console --demo [--fresh]
+bash -n precheck-kit/*.sh      # and keep the legacy script bash 3.2 compatible
+```
+
+There is no automated test suite in the repo yet (earlier regression scripts lived in a scratch
+folder). Test in mock mode through the API and the UI, and say plainly what could only be tested
+with mocks. Anything that talks to a real vCenter, VME or HVM host needs Azzam's lab.
+
+## Release
+
+1. Bump the version in `package.json`, `server/package.json`, `web/package.json` and the README
+   top line, add a `CHANGELOG.md` entry, update `docs/ROADMAP.md`.
+2. Build and test as above.
+3. Package: `git archive --prefix=vme-migrator/ HEAD` plus `precheck-kit/virtio-win-guest-tools.exe`,
+   gzipped as `vme-migrator-<version>.tar.gz`. Send it to Azzam.
+4. Commit, tag `v<version>`, push (only after he agrees).

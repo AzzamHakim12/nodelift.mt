@@ -37,7 +37,8 @@ DESIGN.md        design rules: paper and ink, one accent, Source Serif 4 + IBM P
 ```
 
 `precheck-kit/virtio-win-guest-tools.exe` (about 30 MB) is **not in git**. It is attached to the
-GitHub release of each version. Download it into `precheck-kit/` before building a package.
+GitHub release of each version (Azzam uploads it). Before building a package, ask him for it or
+for the previous `vme-migrator-<version>.tar.gz`, and put it in `precheck-kit/`.
 VDDK is never shipped (licence).
 
 ## Build, run, test
@@ -63,4 +64,6 @@ with mocks. Anything that talks to a real vCenter, VME or HVM host needs Azzam's
 2. Build and test as above.
 3. Package: `git archive --prefix=vme-migrator/ HEAD` plus `precheck-kit/virtio-win-guest-tools.exe`,
    gzipped as `vme-migrator-<version>.tar.gz`. Send it to Azzam.
-4. Commit, tag `v<version>`, push (only after he agrees).
+4. Commit and push to `main` (only after he agrees). Claude sessions cannot push tags or create
+   GitHub releases (refused by the session's GitHub access); Azzam creates the tag and release on
+   GitHub and attaches the package.

@@ -64,6 +64,8 @@ export function Connections({ status, onSaved }: { status: StatusInfo | null; on
 
       {status && <HvmHosts hosts={status.hvmHosts ?? []} onSaved={onSaved} />}
 
+      {status && <ForgetCredentials onDone={onSaved} />}
+
       {editing && <SourceDialog editing={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onSaved(); }} />}
       {removing && <RemoveDialog source={removing} onClose={() => setRemoving(null)} onDone={() => { setRemoving(null); onSaved(); }} />}
     </>
@@ -429,5 +431,44 @@ function HvmHostDialog({ host, onClose, onChanged }: { host: PublicHvmHost | nul
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/** End of a project: nothing that can sign in to the customer's systems stays on the worker. */
+function ForgetCredentials({ onDone }: { onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [done, setDone] = useState('');
+  const go = async () => {
+    setBusy(true); setErr('');
+    try {
+      const n = await api.post<{ sources: number; guest: number; hvm: number; vme: boolean }>('/api/credentials/forget', { confirm: typed });
+      setDone(`Removed: ${n.sources} source password(s), ${n.vme ? 'the VME token or password, ' : ''}${n.guest} guest account(s), ${n.hvm} HVM host(s).`);
+      setOpen(false); setTyped(''); onDone();
+    } catch (x) { setErr((x as Error).message); }
+    finally { setBusy(false); }
+  };
+  return (
+    <section className="panel" aria-labelledby="forget-title">
+      <h2 className="panel-title" id="forget-title">End of the project</h2>
+      <p className="small">Removes every saved password and token: vCenter and ESXi passwords, the VME token or password, guest accounts and HVM hosts. Host names and the job history stay. Do this before the worker is handed over or archived.</p>
+      {done && <Notice tone="ok" role="status">{done}</Notice>}
+      <button type="button" className="btn small danger" onClick={() => { setOpen(true); setErr(''); }}>Remove all saved credentials</button>
+      {open && (
+        <Dialog title="Remove all saved credentials?" onClose={() => setOpen(false)}>
+          <p>Migrations cannot run until the connections are entered again. This cannot be undone.</p>
+          <Field label="Type FORGET to confirm">
+            <input value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false} />
+          </Field>
+          {err && <Notice tone="bad">{err}</Notice>}
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setOpen(false)}>Keep them</button>
+            <button type="button" className="btn danger" disabled={busy || typed !== 'FORGET'} onClick={go}>{busy ? 'Removing...' : 'Remove credentials'}</button>
+          </div>
+        </Dialog>
+      )}
+    </section>
   );
 }

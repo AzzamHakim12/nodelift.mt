@@ -83,3 +83,20 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   ("Object reference not set"), then PowerShell 2.0 rejected `#Requires -RunAsAdministrator`. The
   tool wrongly said to use .\Administrator. Agreed: J1 (clear stop and correct message) in Batch 1,
   J2 (Windows legacy mode, SATA + e1000) in Batch 2.
+- Asked how to add the static IP and Windows 2008 R2 fixes to the plan: ROADMAP J1, J2, K, L listed
+  with the earlier batches. Linux loses the static IP too (new interface name), covered by B.
+- Azzam sent his logo SVGs (asterisk kept) and said "execute batch 1, batch 2, batch 3, K, L".
+  Batch 4 (H) not requested.
+
+## 2026-10-24 (later): 0.9.0 built
+
+- Done: A, C, D, E, J1 (Batch 1), B, J2 (Batch 2), F, G, I (Batch 3), K, L. See CHANGELOG 0.9.0.
+- Decisions taken while building: `nodelift` keeps sudo (break-glass account); G2 credential lock
+  skipped (an unattended service restart would need the password); G4 credential removal added;
+  logo badge on paper and login, letters only in the rail, asterisk kept as Azzam's choice.
+- Tested in demo mode and with mocks only: API flows (shared-disk block, 2008 R2 legacy, AD/Entra,
+  9 TB space block, orphan detach, resume after provisioning failure, power-on guard), UI click-through,
+  console demo. vme-guestnet.py tested on Linux images (RHEL-like ifcfg, Ubuntu netplan).
+- Needs the lab: Windows first-boot network step on a real disk, legacy mode on the 2008 R2 clone,
+  real VME image status values and Finalizing timing, `diskUsers` and NIC disconnect on real vCenter,
+  Entra pause on a real server, OVA build, Configuration page in vCenter, GRUB lock at boot.

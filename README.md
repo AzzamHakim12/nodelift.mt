@@ -1,10 +1,21 @@
 # Nodelift Migration Tools
 
-Version 0.8.0. Tool idea by hfzhakim.
+Version 0.9.0. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
 The app has a built-in **Guide** (the "?" in the sidebar, and next to the settings it explains) that covers the pipeline, the read methods, the work location, compression, which method to use when, multi-disk VMs, Windows drivers, SLES 11, the Toolkit and worker sizing.
+
+New in 0.9.0:
+
+- **Static IPs carry over.** The guest IP settings are read from VMware Tools before shutdown and written for the new NIC: on Linux the MAC bindings go and the old interface name is kept, on Windows a first-boot step sets the address on the new adapter. See [Static IP addresses](#static-ip-addresses).
+- **Windows Server 2008 R2 and older** run in legacy mode (SATA disk, e1000 NIC, no VirtIO). The kit precheck, which needs PowerShell 3, is skipped for them with a clear message.
+- **Long jobs no longer time out on a fixed clock.** Provisioning waits as long as VME shows progress, with an upper bound that grows with the disk size, and continues when the instance is already running on the HVM host while VME still says Finalizing. Limits are set under Worker, **Job limits**.
+- **Resume** a job that failed at upload, provisioning or the host step, without reading and converting the disks again.
+- **Space checks** before the run (temp disk datastore, VME datastore) and a watch during the copy that stops the job before the datastore fills. The wizard shows an estimated duration.
+- **Shared disks and clusters** (multi-writer disks, Pacemaker, SBD) are blocked with the partner VM named. **Domain controllers, DNS and Entra Connect** are detected; Entra sync can be paused before shutdown, and a DC's source NICs are disconnected so the old copy cannot come back on the network.
+- **Disks left on the worker** that this tool does not track are listed under Worker and can be detached.
+- **Admin password stored as a hash**, saved credentials can be removed in one step (Connections), and the appliance gets per-person accounts, a GRUB lock, SSH that turns itself off and a lab or production size at deployment.
 
 New in 0.8.0: an **appliance OVA** with a console on the VM screen (network, host name, password, network test, time, SSH), built with `appliance/build-ova.sh`. See [appliance/README.md](appliance/README.md).
 
@@ -133,7 +144,7 @@ File locations:
 | `/opt/vme-migrator` | The app (replaced on update) |
 | `/var/lib/vme-migrator/data` | Job history and encrypted vCenter/VME credentials |
 | `/var/lib/vme-migrator/work` | Default work folder (temporary VMDK/qcow2) |
-| `/etc/vme-migrator.env` | Configuration, including the admin password (root only) |
+| `/etc/vme-migrator.env` | Configuration, including the admin password hash (root only) |
 | `/var/log/vme-migrator-install.log` | Install, update and repair log |
 
 App log: `journalctl -u vme-migrator -f`.
@@ -142,7 +153,8 @@ Configuration lives in `/etc/vme-migrator.env` (created by `install.sh`; example
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `VMM_ADMIN_PASSWORD` | (required) | UI login password. |
+| `VMM_ADMIN_PASSWORD_HASH` | (required) | UI login password as a scrypt hash (`scrypt:16384:8:1:<salt>:<hash>`). `install.sh` writes it and converts an older plain `VMM_ADMIN_PASSWORD` on update. |
+| `VMM_ADMIN_PASSWORD` | | Plain password, still read when no hash is set (demo, development). |
 | `VMM_PORT` / `VMM_HOST` | `8080` / `0.0.0.0` | Listen address. |
 | `VMM_DATA_DIR` | `./data` | Job state and encrypted credentials (AES-256-GCM). |
 | `VMM_WORK_DIR` | `./work` | Work folder for VMDK/qcow2. Point it at a large disk. |
@@ -378,6 +390,15 @@ Storage, **Migration leftovers** shows:
 
 Test in a lab before deleting production images: delete one image, then power its instance off and on from VME. If VME uses the image as the base of the instance disk (linked clone), the instance can break once the image is gone.
 
+## Static IP addresses
+
+**Keep static IP** (stage 3, on by default) reads the addresses VMware Tools reports for each NIC before shutdown: IPv4 address and prefix, gateway, DNS servers and suffix. VMware Tools must be running. During conversion the disk is changed offline:
+
+- **Linux**: `HWADDR`/`MACADDR` lines in ifcfg, `mac-address` in NetworkManager profiles and `macaddress` matches in netplan are removed, old udev persistent-net rules go, and for a single NIC a systemd `.link` file keeps the old interface name (`eth0`, `ens192`) on the new MAC. When no config file exists for the interface, one is written from the captured values. Every changed file keeps a `.nodelift-bak` copy.
+- **Windows**: the old adapter's address is released in the registry (so the new adapter can take it without the "already assigned" warning), and a one-time service (`NodeliftFirstboot`, rhsrvany) runs a PowerShell 2 compatible script on first boot that sets the address, gateway and DNS on the new adapter, then removes itself. The log is `C:\Windows\Temp\nodelift-network.log`.
+
+DHCP NICs are left alone. When the new instance comes up on the same network as the source, power the source on only after the source VM's NICs are disconnected or its IP is changed; **Power on source** asks for that.
+
 ## Limits of this version
 
 - **Multi-disk VMs need an HVM host.** The data disks are written through SSH to the VME node. Untested against a real VME build: the data volumes in the provisioning payload (`volumes[]`), and the volume file naming the pairing relies on (taken from a real `virsh dumpxml`; when a name has no `disk-<n>`, the target order is used). Try one multi-disk VM in a lab first and check the payload with View payload.
@@ -385,7 +406,10 @@ Test in a lab before deleting production images: delete one image, then power it
 - **VMs with snapshots are blocked.** Delete or consolidate them in vCenter first.
 - **VMFS/NFS datastores** (`VMFS`/`FLAT` extents) for Stream and Export. vSAN and vVol cannot be pulled through `/folder`; HotAdd can read them as long as the worker host sees the datastore (untested).
 - **Cold only.** Downtime = shutdown + transfer + convert + upload + boot. A warm mode (snapshot + CBT) needs VDDK and does not exist yet.
-- The MAC address changes (HVM cannot set a custom MAC at provisioning). Check static IPs in the guest after boot. On older Linux, "Prepare older Linux for VME" handles the udev and `HWADDR` side.
+- The MAC address changes (HVM cannot set a custom MAC at provisioning). **Keep static IP** carries the addresses over (see [Static IP addresses](#static-ip-addresses)); with more than one NIC on Linux, check the interface names after boot. The Windows first-boot step is untested on real guests so far.
+- **Windows Server 2008 R2 and older** run on SATA and e1000 (legacy mode, no VirtIO). The kit precheck needs PowerShell 3 and is skipped for them; VirtIO drivers can be installed later by hand. Legacy mode can be forced on or off per job (stage 3).
+- **Shared disks** (multi-writer, SCSI bus sharing) and **cluster nodes** (Pacemaker, Corosync, SBD, fence_vmware) are blocked. Migrate a cluster by rebuilding it on VME, not one node at a time.
+- **Domain controllers** need Keep static IP. Migrate one DC at a time, check replication (`repadmin /replsummary`) before the next, and never power the old copy on after the new one is up.
 - **Older Linux**: `vme-linux-legacy.sh` was tested on built file trees (SLES 11 SysV, RHEL 6 SysV, RHEL 7 systemd) with stubbed `chkconfig`/`systemctl`, not yet on real guests. On Ubuntu releases where GDM is an upstart job, the first-boot step can race the display manager on that one boot; restart the display or reboot once.
 - VirtIO drivers must be in the guest before migration, and for Windows the storage driver (`viostor`/`vioscsi`) must be boot-start (`Start = 0` in the registry). The precheck checks this, auto-fix can install it while the VM is still on VMware, and the virt-v2v step completes it on the converted disk.
 - Precheck needs the VM powered on. Power on a VM that is off, or use Warn only or Skip.
@@ -397,6 +421,18 @@ Jobs page, **Download CSV report**: a list of VMs (OS, sizing, source IP and net
 ## Fonts and licenses
 
 The UI uses Source Serif 4 (Adobe) and IBM Plex Sans and Mono (IBM), self-hosted, all under the SIL Open Font License 1.1. License texts are in `licenses/`.
+
+## Least-privilege accounts (verify in lab)
+
+The tool does not need administrator accounts. These lists are a starting point and still have to be checked in a lab; missing privileges show up as a clear error in the job log.
+
+vCenter role, assigned on the source VMs (or their folder) and on the worker VM:
+
+- Virtual machine: Interaction: Power off, Power on, Connect devices (NIC disconnect for domain controllers); Guest operations: Program execution, Modification, Queries (precheck); Configuration: Add existing disk, Remove disk, Add new disk, Change settings (HotAdd and temp disk, on the worker); Provisioning: Allow disk access, Allow read-only disk access.
+- Datastore: Browse datastore, Low level file operations (Stream, Export, temp disk), Allocate space (temp disk).
+- System: View, Read (inventory).
+
+VME: a user whose role allows reading clouds, groups, networks, plans and datastores, creating and deleting virtual images, and creating, starting and stopping instances in the target group. The HVM host step uses an SSH account with `sudo` for `virsh`, `qemu-img` and `qemu-nbd`.
 
 ## Code layout
 
@@ -413,6 +449,7 @@ server/src/
   precheck.ts   precheck kit through Guest Operations, legacy hook, OS warnings
   v2v.ts        virt-v2v-in-place and the virtio-win driver source (scripts/virtio-tree.py)
   winfix.ts     Windows boot registry alignment (scripts/vme-winfix.py)
+  netfix.ts     static IP carry-over and Windows legacy drivers (scripts/vme-guestnet.py)
   ssh.ts        SSH sessions: pinned host keys, sudo, script runs with nohup, reverse port forwarding
   hvm.ts        HVM node: domains, volumes, data disk writes (qemu-nbd + tunnel), SATA/e1000 switch
   toolkit.ts    Toolkit runs: vme-disks before/after, SLES 11 convert (WinRM: scripts/winrm-run.py)
@@ -421,5 +458,6 @@ server/src/
   report.ts     CSV export
 precheck-kit/   precheck scripts and the VirtIO installer uploaded to guests
 web/src/        React UI: pages/ (New migration, Jobs, Toolkit, Connections, Storage, Worker), help.tsx (Guide)
+scripts/        package.sh: builds the release package (git HEAD + virtio-win installer + MANIFEST)
 licenses/       font licenses
 ```

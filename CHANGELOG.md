@@ -2,6 +2,30 @@
 
 Versions before 0.6.0 were not recorded here.
 
+## 0.9.0
+- Provisioning wait fails only on no progress, with an upper bound scaled by the OS disk, and
+  continues when the instance already runs on the HVM host while VME says Finalizing. The image
+  status is polled after the upload. Limits under Worker, Job limits.
+- Resume a job that failed at upload, provisioning or the host step; the temp disk is kept for it.
+- Space checks before the run (temp disk datastore, VME datastore), a datastore watch that stops the
+  copy at 5% free, and an estimated duration in the wizard. Compression advice for disks of 1 TiB+.
+- Shared disks (multi-writer, bus sharing) and cluster nodes (Pacemaker, Corosync, SBD) blocked,
+  with the partner VM named.
+- Disks on the worker that the tool does not track are listed and can be detached (files kept).
+- Static IP carry-over for Linux (ifcfg, NetworkManager, netplan, udev, interface name kept) and
+  Windows (first-boot service, old adapter IP released).
+- Windows Server 2008 R2 and older: legacy mode (SATA, e1000, no VirtIO); the kit precheck is
+  skipped with a PowerShell 2 explanation instead of the wrong UAC hint.
+- Domain controller, DNS and Entra Connect detection; Entra sync pause before shutdown; DC source
+  NICs disconnected; Power on source asks for confirmations.
+- Admin password stored as a scrypt hash; Connections, Remove saved credentials.
+- Appliance: Lab or Production size at deployment, 40 GB system disk, nested virtualization, built
+  files only, console Users (operator, admin), shell via login, Shell access option, SSH for listed
+  users only and off after 30 minutes, GRUB edit lock, no extra VTs, SysRq off, idle shell timeout.
+- Packaging: `scripts/package.sh` with a MANIFEST; install.sh and build-ova.sh copy by MANIFEST; Node
+  downloaded with checksum; installer log shown when the OVA build fails.
+- New logo (wordmark and mark) in the sidebar, login page and favicon.
+
 ## 0.8.0
 - Appliance OVA (`appliance/build-ova.sh`): Ubuntu 24.04, EFI, PVSCSI, VMXNET3, a thin work disk,
   vApp properties for the vCenter Customize template page.

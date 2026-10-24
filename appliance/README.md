@@ -5,8 +5,9 @@ screen for the first settings, the way an ESXi host has one. No commands are nee
 
 ## Build the OVA
 
-On an Ubuntu 22.04 or 24.04 machine (a VM is fine) with root, about 20 GB free, and access to the Ubuntu
-package mirror, `deb.nodesource.com` and `registry.npmjs.org`:
+On an Ubuntu 22.04 or 24.04 machine (a VM is fine) with root, about 25 GB free, and access to the Ubuntu
+package mirror, `nodejs.org` and `registry.npmjs.org`. Build from a release package (it carries a MANIFEST,
+so exactly its files go into the image):
 
 ```bash
 tar xzf vme-migrator-<version>.tar.gz
@@ -19,20 +20,28 @@ package downloads. Options (`--help` lists them all):
 | Option | Default | |
 |---|---|---|
 | `--out DIR` | `./dist-appliance` | where the OVA goes |
-| `--os-gb N` | 24 | system disk |
+| `--os-gb N` | 40 | system disk (24 or more) |
 | `--work-gb N` | 200 | empty work disk, thin; formatted on first start |
 | `--mirror URL` | `http://archive.ubuntu.com/ubuntu` | a local mirror if the machine has one |
-| `--node-tar FILE` | | an official `node-v22.x-linux-x64.tar.xz` when NodeSource is not reachable |
+| `--node-tar FILE` | | an official `node-v22.x-linux-x64.tar.xz` when nodejs.org is not reachable |
 | `--keep` | | keep the build folder for inspection |
 
 The build changes nothing on the machine except installing `debootstrap`, `qemu-utils`, `gdisk`,
 `dosfstools` and `mtools`. VDDK is not in the image (its licence does not allow redistribution); upload it
 on the Worker page after deployment, like on any worker.
 
+Node.js is downloaded on the build machine (checksum checked against `SHASUMS256.txt`), not from inside the
+image. When the app install fails, the last lines of the installer log are printed.
+
 ## What is in the OVA
 
-- VM hardware version 17 (ESXi 7.0 and later), EFI firmware, 2 vCPU, 4 GB memory, PVSCSI, VMXNET3.
-- Disk 1: the system. Disk 2: the work disk, thin and empty.
+- VM hardware version 17 (ESXi 7.0 and later), EFI firmware, PVSCSI, VMXNET3, nested virtualization on
+  (virt-v2v runs a small VM).
+- Size picked on the deployment wizard's **Configuration** page: **Lab** (4 vCPU, 8 GB) or **Production**
+  (8 vCPU, 16 GB, the default).
+- Disk 1: the system (40 GB). Disk 2: the work disk, thin and empty.
+- Built files only: no TypeScript sources and no build tools. Updates come from a release package
+  (`install.sh --update vme-migrator-<version>.tar.gz`); **Repair** without a package is refused.
 - Network adapter on the network you map to "Management" during deployment.
 - vApp properties for the vCenter **Customize template** page: host name, domain, IP address with prefix,
   gateway, DNS servers, VLAN ID, NTP servers, time zone. Empty means DHCP on the first adapter.
@@ -43,7 +52,8 @@ on the Worker page after deployment, like on any worker.
 2. Map the network, then fill in **Customize template** (or leave it empty for DHCP).
 3. Power on and open the VM console.
 4. The console asks for the **password**. There is no default password. It becomes the password for the
-   console (F2), the web interface, and user `nodelift` over SSH. The web interface starts only after this.
+   console (F2), the web interface (stored as a hash), user `nodelift`, and the GRUB lock. The web interface
+   starts only after this.
 5. Open the address the console shows, in a browser.
 
 The first start also gives the appliance its own SSH host keys, formats the work disk and mounts it on
@@ -64,14 +74,26 @@ DHCP, and the network is set from the console.
 
 Settings: Configure network (adapter, DHCP or static, gateway, DNS, search domain, VLAN), Host name and
 domain, Test network, Time and NTP, Change password, View the service log, Restart the web service,
-SSH access, Open a shell, Console colours.
+Users, SSH access, Open a shell, Shell access, Console colours.
 
 - **Configure network** applies the change right away and asks to keep it. Without an answer within 60
   seconds the previous settings come back, so a wrong address cannot lock the appliance out.
 - **Test network** checks the link, the address, the gateway, DNS, the clock, and the ports of every
   connection saved in the web interface (443 to vCenter, ESXi and VME Manager, 22 to HVM hosts), and any
   host you type.
-- **SSH** is off until you turn it on here. Root cannot sign in over SSH; use `nodelift` and `sudo`.
+- **Users**: one account per person instead of a shared login, so the auth log shows who did what.
+  **Operator** has no sudo and cannot read the saved credentials; **Admin** has sudo. `nodelift` stays as
+  the appliance account.
+- **SSH** is off until you turn it on here, and turns itself off again after 30 minutes. Only the accounts
+  under Users can sign in (group `nodelift-ops`); root cannot.
+- **Open a shell** shows a normal login prompt: sign in with your own account, root is locked. **Shell
+  access** turns the option off for sites where nobody should work on the appliance locally.
+- Idle shells close after 30 minutes. There are no logins on tty2 to tty6 and SysRq is off, so the
+  console on tty1 is the only local way in.
+- **GRUB** boots without a password, but editing a boot entry (for example `init=/bin/bash` from the
+  vCenter console) asks for user `nodelift` and the appliance password. `update-grub` is replaced by a
+  no-op because the fixed `grub.cfg` follows kernel updates through `/boot/vmlinuz`.
+- Console actions (password, users, SSH, shell) are logged to the journal with the tag `nodelift-console`.
 - Three wrong passwords in a row lock the sign-in for 30 seconds. The console signs out after five
   minutes without a key press.
 - Colours follow DESIGN.md: ink (dark, the default) or paper (light), the same tokens as the web app.

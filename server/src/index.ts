@@ -28,8 +28,8 @@ const APP_VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8')).version as string; } catch { return ''; }
 })();
 
-if (!config.mock && !config.adminPassword) {
-  console.error('VMM_ADMIN_PASSWORD is required outside demo mode (this tool stores vCenter and VME credentials).');
+if (!config.mock && !config.adminPassword && !config.adminPasswordHash) {
+  console.error('VMM_ADMIN_PASSWORD_HASH (or VMM_ADMIN_PASSWORD) is required outside demo mode: this tool stores vCenter and VME credentials.');
   process.exit(1);
 }
 
@@ -77,7 +77,18 @@ const converter: Converter = config.mock ? new MockConverter() : new QemuImgConv
 const precheck = createPrecheck();
 
 
-const authEnabled = !!config.adminPassword;
+const authEnabled = !!(config.adminPassword || config.adminPasswordHash);
+
+function passwordMatches(pw: string) {
+  if (config.adminPasswordHash) {
+    const m = /^scrypt:(\d+):(\d+):(\d+):([0-9a-f]+):([0-9a-f]+)$/.exec(config.adminPasswordHash);
+    if (!m) return false;
+    const want = Buffer.from(m[5], 'hex');
+    const got = crypto.scryptSync(pw, Buffer.from(m[4], 'hex'), want.length, { N: +m[1], r: +m[2], p: +m[3], maxmem: 256 * 1024 * 1024 });
+    return crypto.timingSafeEqual(got, want);
+  }
+  return pw.length === config.adminPassword.length && crypto.timingSafeEqual(Buffer.from(pw), Buffer.from(config.adminPassword));
+}
 const sessions = new Map<string, number>();
 const SESSION_MS = 12 * 3600_000;
 
@@ -125,8 +136,7 @@ const h = (fn: Handler) => (req: Request, res: Response) => {
 
 app.post('/api/login', h(async (req, res) => {
   const pw = String(req.body?.password ?? '');
-  const ok = !authEnabled || (pw.length === config.adminPassword.length &&
-    crypto.timingSafeEqual(Buffer.from(pw), Buffer.from(config.adminPassword)));
+  const ok = !authEnabled || passwordMatches(pw);
   if (!ok) {
     await new Promise((r) => setTimeout(r, 1000));
     res.status(401).json({ error: 'Wrong password' });
@@ -736,6 +746,17 @@ app.post('/api/jobs/:id/resume', h(async (req) => engine.resume(req.params.id)))
 app.post('/api/jobs/:id/power-on-source', h(async (req) => engine.powerOnSource(req.params.id, {
   ipConflict: req.body?.ipConflict === true, dcCopyGone: req.body?.dcCopyGone === true,
 })));
+
+// End of project: remove every saved password and token (Connections page).
+app.post('/api/credentials/forget', h(async (req) => {
+  if (req.body?.confirm !== 'FORGET') throw new Error('Type FORGET to confirm.');
+  if (store.jobs.all().some((j) => j.status === 'running' || j.status === 'queued')) throw new Error('A job is running. Remove the credentials after it finishes.');
+  const n = store.forgetSecrets();
+  sourceClients.clear();
+  vmeClient = null;
+  console.log(`[credentials] removed: ${n.sources} source password(s), VME secret ${n.vme ? 'yes' : 'no'}, ${n.guest} guest account(s), ${n.hvm} HVM host(s), SMB password ${n.smb ? 'yes' : 'no'}`);
+  return n;
+}));
 
 // Limits the engine works with (Worker page, Job limits).
 app.get('/api/settings/engine', h(async () => ({ settings: store.engineSettings.get(), defaults: DEFAULT_ENGINE_SETTINGS })));

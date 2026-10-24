@@ -145,6 +145,28 @@ ask_password() {  # sets NEW_PW
   NEW_PW="$p1"
 }
 
+env_del() { [[ -f "$ENV_FILE" ]] && sed -i "/^$1=/d" "$ENV_FILE" || true; }
+
+has_password() { [[ -n "$(env_get VMM_ADMIN_PASSWORD_HASH)" || -n "$(env_get VMM_ADMIN_PASSWORD)" ]]; }
+
+# The env file keeps an scrypt hash (scrypt:N:r:p:salt:hash), never the password itself. Node reads the
+# password from stdin, so it does not show up in the process list.
+set_admin_password() {  # set_admin_password PASSWORD
+  local h
+  h="$(printf '%s' "$1" | node -e 'const c=require("crypto");let p="";process.stdin.on("data",(d)=>p+=d).on("end",()=>{const s=c.randomBytes(16);const k=c.scryptSync(p,s,32,{N:16384,r:8,p:1});process.stdout.write(`scrypt:16384:8:1:${s.toString("hex")}:${k.toString("hex")}`)})')" \
+    || die "Could not hash the password (node missing?)."
+  [[ "$h" == scrypt:* ]] || die "Could not hash the password."
+  env_set VMM_ADMIN_PASSWORD_HASH "$h"
+  env_del VMM_ADMIN_PASSWORD
+}
+
+# Older installs kept the plain password; it is replaced by its hash on update and repair.
+migrate_password() {
+  local pw; pw="$(env_get VMM_ADMIN_PASSWORD)"
+  [[ -n "$pw" && -z "$(env_get VMM_ADMIN_PASSWORD_HASH)" ]] || return 0
+  set_admin_password "$pw" && ok "Admin password now stored as a hash in $ENV_FILE."
+}
+
 env_set() {  # env_set KEY VALUE  (creates or replaces one line)
   local key="$1" val="$2" tmp
   tmp="$(mktemp)"
@@ -195,9 +217,18 @@ sync_app_from() {  # sync_app_from <source dir>
   local src="$1"
   [[ "$(cd "$src" && pwd)" == "$APP_DIR" ]] && return 0
   mkdir -p "$APP_DIR"
-  run_logged "Copy app" rsync -a --delete \
-    --exclude node_modules --exclude 'server/dist' --exclude 'web/dist' --exclude '/data' --exclude '/work' \
-    "$src/" "$APP_DIR/"
+  if [[ -f "$src/MANIFEST" ]]; then
+    # Only the files of this release: a package extracted over an older folder can hold files that no longer exist.
+    run_logged "Copy app (MANIFEST)" rsync -a --files-from="$src/MANIFEST" "$src/" "$APP_DIR/"
+    ( cd "$APP_DIR" && find . -type f -not -path './node_modules/*' -not -path './*/node_modules/*' -not -path './server/dist/*' \
+        -not -path './web/dist/*' -not -path './data/*' -not -path './work/*' | sed 's|^\./||' | LC_ALL=C sort ) > "$APP_DIR/.files-now"
+    LC_ALL=C sort "$src/MANIFEST" | LC_ALL=C comm -23 "$APP_DIR/.files-now" - | grep -v '^\.files-now$' | while IFS= read -r f; do rm -f "$APP_DIR/$f"; done
+    rm -f "$APP_DIR/.files-now"
+  else
+    run_logged "Copy app" rsync -a --delete \
+      --exclude node_modules --exclude 'server/dist' --exclude 'web/dist' --exclude '/data' --exclude '/work' \
+      "$src/" "$APP_DIR/"
+  fi
 }
 
 build_app() {
@@ -323,12 +354,13 @@ do_install() {
     return 0
   fi
   say "Admin password"
-  if [[ -n "$(env_get VMM_ADMIN_PASSWORD)" ]]; then
+  if has_password; then
+    migrate_password
     ok "Already set in $ENV_FILE (use the 'Change admin password' menu to change it)."
   else
     ask_password
-    env_set VMM_ADMIN_PASSWORD "$NEW_PW"
-    ok "Saved in $ENV_FILE (readable by root only)."
+    set_admin_password "$NEW_PW"
+    ok "Saved as a hash in $ENV_FILE (readable by root only)."
   fi
   write_env_defaults
   write_unit
@@ -429,12 +461,19 @@ do_repair() {
     [[ -f "$PKG_DIR/package.json" && "$PKG_DIR" != "$APP_DIR" ]] || die "$APP_DIR is damaged and no source package is available. Extract vme-migrator.tar.gz and run install.sh from there."
     sync_app_from "$PKG_DIR"
   fi
+  # The appliance ships built files only; it is rebuilt from a release package, not from itself.
+  if [[ ! -d "$APP_DIR/server/src" ]]; then
+    [[ -f "$PKG_DIR/package.json" && -d "$PKG_DIR/server/src" && "$PKG_DIR" != "$APP_DIR" ]] \
+      || die "This install has no sources to rebuild from (appliance). Run: sudo ./vme-migrator/install.sh --update vme-migrator-<version>.tar.gz"
+    sync_app_from "$PKG_DIR"
+  fi
   rm -rf "$APP_DIR/node_modules" "$APP_DIR/server/node_modules" "$APP_DIR/web/node_modules" "$APP_DIR/server/dist" "$APP_DIR/web/dist"
   build_app || die "Build failed during repair."
-  if [[ -z "$(env_get VMM_ADMIN_PASSWORD)" ]]; then
+  if ! has_password; then
     warn "No admin password in $ENV_FILE yet."
-    ask_password; env_set VMM_ADMIN_PASSWORD "$NEW_PW"
+    ask_password; set_admin_password "$NEW_PW"
   fi
+  migrate_password
   write_env_defaults
   chmod 600 "$ENV_FILE"; chown root:root "$ENV_FILE"
   write_unit
@@ -446,8 +485,8 @@ do_password() {
   say "Change admin password"
   running_jobs_guard
   ask_password
-  env_set VMM_ADMIN_PASSWORD "$NEW_PW"
-  ok "Password saved."
+  set_admin_password "$NEW_PW"
+  ok "Password saved (as a hash)."
   if service_active; then
     systemctl restart "$APP_NAME"
     ok "Service restarted; sign in again in the browser with the new password."

@@ -15,3 +15,4 @@ precheck-kit/virtio-win-guest-tools.exe
 # VDDK cannot be redistributed:
 *vddk*
 VMware-vix-disklib*
+dist-package/

@@ -16,6 +16,17 @@
     <Disk ovf:diskId="work" ovf:capacity="@WORK_BYTES@" ovf:capacityAllocationUnits="byte"
           ovf:format="http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"/>
   </DiskSection>
+  <DeploymentOptionSection>
+    <Info>Appliance size</Info>
+    <Configuration ovf:id="lab" ovf:default="true">
+      <Label>Lab (4 vCPU, 8 GB)</Label>
+      <Description>One migration at a time, test runs and small VMs.</Description>
+    </Configuration>
+    <Configuration ovf:id="production">
+      <Label>Production (8 vCPU, 16 GB)</Label>
+      <Description>Two or three migrations in parallel, compression, multi-TB disks.</Description>
+    </Configuration>
+  </DeploymentOptionSection>
   <NetworkSection>
     <Info>Networks</Info>
     <Network ovf:name="Management">
@@ -72,28 +83,44 @@
       <Info>Ubuntu 24.04 (64-bit)</Info>
     </OperatingSystemSection>
     <VirtualHardwareSection ovf:transport="com.vmware.guestInfo">
-      <Info>2 vCPU, 4 GB memory, EFI</Info>
+      <Info>4 or 8 vCPU, 8 or 16 GB memory (by deployment option), EFI</Info>
       <System>
         <vssd:ElementName>Virtual Hardware Family</vssd:ElementName>
         <vssd:InstanceID>0</vssd:InstanceID>
         <vssd:VirtualSystemIdentifier>@NAME@</vssd:VirtualSystemIdentifier>
         <vssd:VirtualSystemType>vmx-17</vssd:VirtualSystemType>
       </System>
-      <Item>
+      <Item ovf:configuration="lab">
         <rasd:AllocationUnits>hertz * 10^6</rasd:AllocationUnits>
         <rasd:Description>Number of virtual CPUs</rasd:Description>
-        <rasd:ElementName>2 virtual CPUs</rasd:ElementName>
+        <rasd:ElementName>4 virtual CPUs</rasd:ElementName>
         <rasd:InstanceID>1</rasd:InstanceID>
         <rasd:ResourceType>3</rasd:ResourceType>
-        <rasd:VirtualQuantity>2</rasd:VirtualQuantity>
+        <rasd:VirtualQuantity>4</rasd:VirtualQuantity>
       </Item>
-      <Item>
+      <Item ovf:configuration="production">
+        <rasd:AllocationUnits>hertz * 10^6</rasd:AllocationUnits>
+        <rasd:Description>Number of virtual CPUs</rasd:Description>
+        <rasd:ElementName>8 virtual CPUs</rasd:ElementName>
+        <rasd:InstanceID>1</rasd:InstanceID>
+        <rasd:ResourceType>3</rasd:ResourceType>
+        <rasd:VirtualQuantity>8</rasd:VirtualQuantity>
+      </Item>
+      <Item ovf:configuration="lab">
         <rasd:AllocationUnits>byte * 2^20</rasd:AllocationUnits>
         <rasd:Description>Memory size</rasd:Description>
-        <rasd:ElementName>4096 MB of memory</rasd:ElementName>
+        <rasd:ElementName>8192 MB of memory</rasd:ElementName>
         <rasd:InstanceID>2</rasd:InstanceID>
         <rasd:ResourceType>4</rasd:ResourceType>
-        <rasd:VirtualQuantity>4096</rasd:VirtualQuantity>
+        <rasd:VirtualQuantity>8192</rasd:VirtualQuantity>
+      </Item>
+      <Item ovf:configuration="production">
+        <rasd:AllocationUnits>byte * 2^20</rasd:AllocationUnits>
+        <rasd:Description>Memory size</rasd:Description>
+        <rasd:ElementName>16384 MB of memory</rasd:ElementName>
+        <rasd:InstanceID>2</rasd:InstanceID>
+        <rasd:ResourceType>4</rasd:ResourceType>
+        <rasd:VirtualQuantity>16384</rasd:VirtualQuantity>
       </Item>
       <Item>
         <rasd:Address>0</rasd:Address>
@@ -136,6 +163,8 @@
         <rasd:ResourceType>24</rasd:ResourceType>
       </Item>
       <vmw:Config ovf:required="false" vmw:key="firmware" vmw:value="efi"/>
+      <!-- libguestfs (virt-v2v, the offline fixes) runs a small VM; with nested virtualization it uses KVM instead of slow emulation. -->
+      <vmw:Config ovf:required="false" vmw:key="nestedHVEnabled" vmw:value="true"/>
       <vmw:Config ovf:required="false" vmw:key="bootOptions.efiSecureBootEnabled" vmw:value="false"/>
       <vmw:Config ovf:required="false" vmw:key="tools.syncTimeWithHost" vmw:value="false"/>
       <vmw:Config ovf:required="false" vmw:key="tools.toolsUpgradePolicy" vmw:value="manual"/>

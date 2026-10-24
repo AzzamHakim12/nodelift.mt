@@ -403,9 +403,6 @@ export class Engine {
       plan.workTarget = 'tempdisk';
       notes.push('The work folder is too small, using the temporary vdisk.');
     }
-    if (plan.workTarget === 'folder' && wantWork !== 'folder' && !plan.folder.ok && !plan.tempdisk.ok && plan.space.some((c) => c.verdict === 'blocked')) {
-      notes.push(`The temporary vdisk is not an option: ${plan.tempdisk.reason}`);
-    }
     return plan;
   }
 
@@ -661,7 +658,8 @@ export class Engine {
       job.result!.readFrom = plan.readFrom;
       const where = plan.workTarget === 'tempdisk' ? 'the temporary vdisk' : `work folder ${getWorkDir()}`;
       this.log(job, 'info', `Transfer: ${TRANSFER_LABEL[plan.transfer!]} from ${plan.readFrom}, staged in ${where}.`);
-      plan.notes.forEach((n) => (/^The qcow2 files can grow|compression costs CPU|temporary vdisk is not an option/.test(n) ? warns.push(n) : this.log(job, 'info', n)));
+      plan.notes.forEach((n) => (/^The qcow2 files can grow|compression costs CPU/.test(n) ? warns.push(n) : this.log(job, 'info', n)));
+      for (const c of plan.space ?? []) if (c.verdict === 'blocked') this.log(job, 'warn', `${c.where}: ${c.note}`);
     }
 
     const osWarn = guestOsWarning(vm);
@@ -1345,7 +1343,11 @@ export class Engine {
       await this.offlineWinFix(job, out, signal, vm.disks.length > 1);
       this.setStep(job, 'convert', { detail: `${tag}qcow2 ${fmtGiB(info.actualSize)} used of ${fmtGiB(info.virtualSize)}, VirtIO drivers injected` });
     }
-    if (idx === 0) await this.prepareGuest(job, vm, out, legacy, signal);
+    if (idx === 0) {
+      await this.prepareGuest(job, vm, out, legacy, signal);
+      const extra = [job.result?.offlineFix ? 'VirtIO drivers injected' : '', job.result?.legacyBus ? 'SATA drivers boot-start' : '', job.result?.networkApplied && job.result.networkApplied !== 'Nothing needed changing' ? 'static IP prepared' : ''].filter(Boolean);
+      this.setStep(job, 'convert', { detail: `${tag}qcow2 ${fmtGiB(info.actualSize)} used of ${fmtGiB(info.virtualSize)}${extra.length ? `, ${extra.join(', ')}` : ''}` });
+    }
     // Raw extents are no longer needed and can be as big as the disk.
     if (!job.options.keepWorkFiles) {
       for (const f of fs.readdirSync(ctx.workDir)) if (f.endsWith('.vmdk')) fs.rmSync(path.join(ctx.workDir, f), { force: true });

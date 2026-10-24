@@ -15,7 +15,7 @@ import time
 import urwid
 
 from . import theme as th
-from .system import CONF_DIR, CONSOLE_CONF, STEP_LABEL, Check, NetConfig, hostname_problem, is_ip, password_problem
+from .system import OS_USER, SSH_MINUTES, STEP_LABEL, Check, NetConfig, hostname_problem, is_ip, password_problem, username_problem
 
 IDLE_SIGN_OUT = 300
 REVERT_AFTER = 60
@@ -130,20 +130,16 @@ class Console:
 
     # theme
     def _load_theme(self) -> str:
-        try:
-            t = json.loads(CONSOLE_CONF.read_text()).get('theme', 'ink')
-            return t if t in th.TOKENS else 'ink'
-        except (OSError, ValueError):
-            return 'ink'
+        t = self.sys.console_conf().get('theme', 'ink')
+        return t if t in th.TOKENS else 'ink'
 
     def apply_theme(self, name: str, save: bool = False):
         self.theme = name
         if self.vt:
             sys.stdout.write(th.vt_palette(name))
             sys.stdout.flush()
-        if save and not self.sys.demo:
-            CONF_DIR.mkdir(mode=0o700, exist_ok=True)
-            CONSOLE_CONF.write_text(json.dumps({'theme': name}))
+        if save:
+            self.sys.set_console_conf(theme=name)
         try:
             self.loop.screen.clear()
         except AttributeError:
@@ -364,8 +360,10 @@ class Console:
         ('pw', 'Change password'),
         ('log', 'View the service log'),
         ('restart', 'Restart the web service'),
+        ('users', 'Users'),
         ('ssh', 'SSH access'),
         ('shell', 'Open a shell'),
+        ('shellopt', 'Shell access'),
         ('colors', 'Console colours'),
     ]
 
@@ -426,12 +424,26 @@ class Console:
             jobs = s.running_jobs()
             return [urwid.Text('Stops and starts the web service. Jobs that are running fail and their source VMs can stay powered off.'), gap(),
                     row('Running now', f'{len(jobs)} migration(s)' if jobs else 'none', 'warn' if jobs else 'body')]
+        if key == 'users':
+            us = s.users()
+            return [urwid.Text(f'Accounts for the shell and SSH. {OS_USER} is the appliance account (sudo); add one account per person, '
+                               'so the logs show who signed in. Operators have no sudo and cannot read the saved credentials.'), gap()] + \
+                [row(u.name, 'admin (sudo)' if u.admin else 'operator') for u in us]
         if key == 'ssh':
             on = s.ssh_enabled()
-            return [urwid.Text('Sign-in over SSH as user nodelift, with the appliance password. Off by default.'), gap(),
-                    row('SSH', 'on' if on else 'off', 'warn' if on else 'body')]
+            off = s.ssh_off_at()
+            return [urwid.Text(f'Sign-in over SSH for the accounts under Users. Off by default; when turned on it turns itself off '
+                               f'after {SSH_MINUTES} minutes. Root cannot sign in.'), gap(),
+                    row('SSH', f'on, off at {off}' if on and off else 'on' if on else 'off', 'warn' if on else 'body')]
         if key == 'shell':
-            return [urwid.Text('A root shell on this console, for troubleshooting. Type exit to come back here.')]
+            if not s.shell_allowed():
+                return [urwid.Text('Turned off under Shell access.')]
+            return [urwid.Text('A login prompt on this console: sign in with an account from Users (not root). Idle shells close after '
+                               '30 minutes. Type exit to come back here.')]
+        if key == 'shellopt':
+            on = s.shell_allowed()
+            return [urwid.Text('Whether "Open a shell" is offered on this console. SSH is set separately.'), gap(),
+                    row('Shell', 'allowed' if on else 'turned off', 'body' if on else 'warn')]
         if key == 'colors':
             return [urwid.Text('Ink (dark) or paper (light), the same colours as the web interface.'), gap(), row('Now', th.THEME_LABEL[self.theme])]
         return []
@@ -439,7 +451,7 @@ class Console:
     def open(self, key: str):
         {'net': self.network, 'host': self.host_screen, 'test': self.test_screen, 'time': self.time_screen, 'pw': self.password_screen,
          'log': self.log_screen, 'restart': self.restart_dialog, 'ssh': self.ssh_dialog, 'shell': self.shell_dialog,
-         'colors': self.colors_dialog}[key]()
+         'colors': self.colors_dialog, 'users': self.users_screen, 'shellopt': self.shell_access_dialog}[key]()
 
     def back(self, focus: str):
         return lambda: self.menu(focus)
@@ -723,10 +735,15 @@ class Console:
         if on:
             self.confirm('Turn SSH off?', [urwid.Text('Open SSH sessions end now.')], 'Turn off', lambda: self.sys.set_ssh(False), 'ssh')
         else:
-            self.confirm('Turn SSH on?', [urwid.Text('User nodelift can sign in over SSH with the appliance password. '
-                                                     'Turn it off again when the troubleshooting is done.')], 'Turn on', lambda: self.sys.set_ssh(True), 'ssh')
+            self.confirm('Turn SSH on?', [urwid.Text(f'The accounts under Users can sign in over SSH. SSH turns itself off after {SSH_MINUTES} minutes.')],
+                         'Turn on', lambda: self.sys.set_ssh(True), 'ssh')
 
     def shell_dialog(self):
+        if not self.sys.shell_allowed():
+            self.overlay('Shell turned off', [gap(), urwid.Text('"Open a shell" is turned off under Shell access.'), gap(),
+                                              buttons(button('Close', self.close_overlay)), gap()], width=52)
+            return
+
         def go():
             if self.sys.demo:
                 return 'The demo does not open a shell.'
@@ -734,13 +751,91 @@ class Console:
             if self.vt:
                 sys.stdout.write(th.VT_RESET)
             sys.stdout.write('\x1b[0m\x1b[2J\x1b[H')
-            print('Root shell on the Nodelift console. Type exit to return.\n', flush=True)
-            subprocess.call(['/bin/bash', '-l'])
+            print('Nodelift console shell. Sign in with an account from Users. Type exit to return.\n', flush=True)
+            self.sys.open_shell()
+            sys.stdout.write('\x1b[0m\x1b[2J\x1b[H')
             self.loop.screen.start()
             self.apply_theme(self.theme)
             return ''
-        self.confirm('Open a root shell?', [urwid.Text('Commands run as root on this appliance. Type exit to come back to this console.')],
+        self.confirm('Open a shell?', [urwid.Text('A login prompt appears: sign in with your own account (root is locked). '
+                                                  'Use sudo for admin work. Type exit to come back to this console.')],
                      'Open shell', go, 'shell')
+
+    def shell_access_dialog(self):
+        on = self.sys.shell_allowed()
+        if on:
+            self.confirm('Turn off "Open a shell"?', [urwid.Text('The console no longer offers a shell. Use this when the appliance runs at a customer '
+                                                                   'site and nobody should work on it locally.')],
+                         'Turn off', lambda: self.sys.set_shell_allowed(False), 'shellopt')
+        else:
+            self.confirm('Allow "Open a shell"?', [urwid.Text('The console offers a login prompt again.')], 'Allow',
+                         lambda: self.sys.set_shell_allowed(True), 'shellopt')
+
+    # ---- users -------------------------------------------------------------------------------------
+    def users_screen(self, msg: str = ''):
+        us = self.sys.users()
+        lines: list[urwid.Widget] = []
+        for u in us:
+            label = f'{u.name:<20} {"admin (sudo)" if u.admin else "operator"}'
+            lines.append(urwid.Columns([('fixed', 36, urwid.Text(label)), ('pack', buttons(
+                *([] if u.name == OS_USER else [button('Reset password', lambda n=u.name: self.user_password(n)),
+                                                 button('Remove', lambda n=u.name: self.user_remove(n))]))), urwid.Text('')], dividechars=2))
+        content = [urwid.Text(f'{OS_USER} is the appliance account; its password is the console and web password (Change password).'), gap()] + lines + [
+            gap(), buttons(button('Add user', self.user_add), button('Back', self.back('users'))), gap(), urwid.Text(('ok', msg) if msg else '')]
+        self.form_screen('Users', 'users', content)
+
+    def user_add(self):
+        name = Field('User name', hint='lowercase, digits and -')
+        pw = Field('Password', mask='•')
+        again = Field('Repeat it', mask='•')
+        group: list = []
+        op = urwid.RadioButton(group, 'Operator: no sudo, cannot read the saved credentials', state=True)
+        urwid.RadioButton(group, 'Admin: sudo, full access', state=False)
+        err = urwid.Text('')
+
+        def save():
+            problem = username_problem(name.value, [u.name for u in self.sys.users()]) or password_problem(pw.raw, again.raw)
+            if problem:
+                return err.set_text(('bad', problem))
+            failure = self.sys.add_user(name.value, pw.raw, not op.get_state())
+            if failure:
+                return err.set_text(('bad', failure))
+            self.users_screen(f'User {name.value} added.')
+        self.form_screen('Add user', 'users', [name, pw, again, gap()] + [urwid.AttrMap(r, 'body', 'focus') for r in group] + [gap(),
+                         urwid.Columns([('fixed', LABEL_W + 1, urwid.Text('')), buttons(button('Add', save), button('Cancel', self.users_screen))]), gap(), err])
+
+    def user_password(self, user: str):
+        pw = Field('New password', mask='•')
+        again = Field('Repeat it', mask='•')
+        err = urwid.Text('')
+
+        def save():
+            problem = password_problem(pw.raw, again.raw)
+            if problem:
+                return err.set_text(('bad', problem))
+            failure = self.sys.reset_user_password(user, pw.raw)
+            if failure:
+                return err.set_text(('bad', failure))
+            self.users_screen(f'Password of {user} changed.')
+        self.form_screen(f'New password for {user}', 'users', [pw, again, gap(),
+                         urwid.Columns([('fixed', LABEL_W + 1, urwid.Text('')), buttons(button('Save', save), button('Cancel', self.users_screen))]), gap(), err])
+
+    def user_remove(self, user: str):
+        def go():
+            failure = self.sys.remove_user(user)
+            if failure:
+                return failure
+            self.close_overlay()
+            self.users_screen(f'User {user} removed.')
+            return ''
+        msg = urwid.Text('')
+
+        def run_go():
+            failure = go()
+            if failure:
+                msg.set_text(('bad', failure))
+        self.overlay(f'Remove {user}?', [gap(), urwid.Text(f'The account, its home folder and its open sessions go.'), gap(),
+                                         buttons(button('Remove', run_go), button('Cancel', self.close_overlay)), gap(), msg], width=56)
 
     def colors_dialog(self):
         group: list = []

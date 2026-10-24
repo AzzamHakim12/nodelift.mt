@@ -68,8 +68,9 @@ with mocks. Anything that talks to a real vCenter, VME or HVM host needs Azzam's
 1. Bump the version in `package.json`, `server/package.json`, `web/package.json` and the README
    top line, add a `CHANGELOG.md` entry, update `docs/ROADMAP.md`.
 2. Build and test as above.
-3. Package: `git archive --prefix=vme-migrator/ HEAD` plus `precheck-kit/virtio-win-guest-tools.exe`,
-   gzipped as `vme-migrator-<version>.tar.gz`. Send it to Azzam.
+3. Commit, then package with `scripts/package.sh` (git HEAD plus
+   `precheck-kit/virtio-win-guest-tools.exe` plus a MANIFEST, into `dist-package/vme-migrator-<version>.tar.gz`).
+   Send it to Azzam.
 4. Commit and push to `main` (only after he agrees). Claude sessions cannot push tags or create
    GitHub releases (refused by the session's GitHub access); Azzam creates the tag and release on
    GitHub and attaches the package.

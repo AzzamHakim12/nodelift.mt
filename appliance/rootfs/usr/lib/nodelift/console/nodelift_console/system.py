@@ -30,7 +30,15 @@ NETPLAN_DIR = Path('/etc/netplan')
 NETPLAN_FILE = NETPLAN_DIR / '60-nodelift.yaml'
 TIMESYNC_FILE = Path('/etc/systemd/timesyncd.conf.d/60-nodelift.conf')
 OS_USER = 'nodelift'
+OPS_GROUP = 'nodelift-ops'
 SERVICE = 'vme-migrator'
+GRUB_PASSWORD = Path('/boot/grub/nodelift-password.cfg')
+SSH_OFF_UNIT = 'nodelift-ssh-off'
+SSH_OFF_FILE = Path('/run/nodelift/ssh-off-at')
+SSH_MINUTES = 30
+USER_NAME = re.compile(r'^[a-z][a-z0-9-]{1,30}$')
+RESERVED_USERS = {'root', OS_USER, 'daemon', 'bin', 'sys', 'sync', 'games', 'man', 'lp', 'mail', 'news', 'uucp', 'proxy',
+                  'www-data', 'backup', 'list', 'irc', 'nobody', 'systemd-network', 'systemd-resolve', 'messagebus', 'sshd', 'admin'}
 
 STEP_LABEL = {
     'preflight': 'Preflight', 'precheck': 'Precheck', 'shutdown': 'Shut down source', 'download': 'Read disk',
@@ -55,6 +63,36 @@ def password_problem(pw: str, again: str) -> str:
     if pw != again:
         return 'The two passwords do not match.'
     return ''
+
+
+def username_problem(name: str, existing: list[str]) -> str:
+    if not USER_NAME.match(name):
+        return 'Lowercase letters, digits and -, 2 to 31 characters, starting with a letter.'
+    if name in RESERVED_USERS:
+        return 'That name is reserved.'
+    if name in existing:
+        return 'A user with that name exists.'
+    return ''
+
+
+def web_password_hash(pw: str) -> str:
+    """The format the web service reads from VMM_ADMIN_PASSWORD_HASH (scrypt:N:r:p:salt:hash)."""
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(pw.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+    return f'scrypt:16384:8:1:{salt.hex()}:{dk.hex()}'
+
+
+def grub_password_hash(pw: str) -> str:
+    """Same output as grub-mkpasswd-pbkdf2."""
+    salt = secrets.token_bytes(64)
+    dk = hashlib.pbkdf2_hmac('sha512', pw.encode(), salt, 10000, 64)
+    return f'grub.pbkdf2.sha512.10000.{salt.hex().upper()}.{dk.hex().upper()}'
+
+
+@dataclass
+class User:
+    name: str
+    admin: bool
 
 
 def hostname_problem(name: str, domain: str) -> str:
@@ -258,6 +296,102 @@ class RealSystem:
         os.chmod(tmp, 0o600)
         os.replace(tmp, ENV_FILE)
 
+    def env_del(self, key: str) -> None:
+        if not ENV_FILE.exists():
+            return
+        lines = [l for l in ENV_FILE.read_text().splitlines() if not l.startswith(f'{key}=')]
+        tmp = ENV_FILE.with_suffix('.tmp')
+        tmp.write_text('\n'.join(lines) + '\n')
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, ENV_FILE)
+
+    def audit(self, msg: str) -> None:
+        """Into the journal and auth log, tagged nodelift-console."""
+        run(['logger', '-p', 'authpriv.notice', '-t', 'nodelift-console', msg], timeout=5)
+
+    def set_grub_password(self, pw: str) -> None:
+        """Editing a boot entry or opening the GRUB shell asks for user nodelift and this password."""
+        try:
+            tmp = GRUB_PASSWORD.with_suffix('.tmp')
+            tmp.write_text(f'password_pbkdf2 {OS_USER} {grub_password_hash(pw)}\n')
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, GRUB_PASSWORD)
+        except OSError:
+            pass
+
+    # console settings
+    def console_conf(self) -> dict:
+        try:
+            return json.loads(CONSOLE_CONF.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def set_console_conf(self, **kw) -> None:
+        conf = {**self.console_conf(), **kw}
+        CONF_DIR.mkdir(mode=0o700, exist_ok=True)
+        CONSOLE_CONF.write_text(json.dumps(conf))
+
+    def shell_allowed(self) -> bool:
+        return self.console_conf().get('shell', True) is not False
+
+    def set_shell_allowed(self, on: bool) -> str:
+        self.set_console_conf(shell=on)
+        self.audit(f'console shell {"allowed" if on else "turned off"}')
+        return ''
+
+    # users
+    def users(self) -> list[User]:
+        members = set()
+        sudo = set()
+        try:
+            for line in Path('/etc/group').read_text().splitlines():
+                parts = line.split(':')
+                if len(parts) == 4 and parts[0] == OPS_GROUP:
+                    members |= {m for m in parts[3].split(',') if m}
+                if len(parts) == 4 and parts[0] == 'sudo':
+                    sudo |= {m for m in parts[3].split(',') if m}
+        except OSError:
+            pass
+        members.add(OS_USER)
+        return sorted((User(n, n in sudo) for n in members), key=lambda u: (u.name != OS_USER, u.name))
+
+    def add_user(self, name: str, pw: str, admin: bool) -> str:
+        groups = f'{OPS_GROUP},sudo' if admin else OPS_GROUP
+        r = run(['useradd', '-m', '-s', '/bin/bash', '-G', groups, '-c', 'Nodelift ' + ('admin' if admin else 'operator'), name], timeout=30)
+        if r.returncode != 0:
+            return f'useradd: {r.stderr.strip()}'
+        r = run(['chpasswd'], input=f'{name}:{pw}\n', timeout=20)
+        if r.returncode != 0:
+            run(['userdel', '-r', name], timeout=30)
+            return f'Could not set the password: {r.stderr.strip()}'
+        self.audit(f'user {name} added ({"admin, sudo" if admin else "operator, no sudo"})')
+        return ''
+
+    def remove_user(self, name: str) -> str:
+        if name == OS_USER:
+            return f'{OS_USER} is the appliance account and stays.'
+        run(['pkill', '-KILL', '-u', name], timeout=10)
+        r = run(['userdel', '-r', name], timeout=30)
+        if r.returncode not in (0, 12):  # 12: home folder already gone
+            return f'userdel: {r.stderr.strip()}'
+        self.audit(f'user {name} removed')
+        return ''
+
+    def reset_user_password(self, name: str, pw: str) -> str:
+        if name == OS_USER:
+            return f'Use Change password for {OS_USER}: it is also the console and web password.'
+        r = run(['chpasswd'], input=f'{name}:{pw}\n', timeout=20)
+        if r.returncode != 0:
+            return f'chpasswd: {r.stderr.strip()}'
+        self.audit(f'password of user {name} reset')
+        return ''
+
+    def open_shell(self) -> None:
+        """A normal login on this terminal: the user's own account, never root."""
+        self.audit('console shell opened (login prompt)')
+        subprocess.call(['/bin/login'])
+        self.audit('console shell closed')
+
     def web_url(self) -> str:
         port = self.env_get('VMM_PORT') or '8080'
         ip = self.primary_ip()
@@ -288,7 +422,11 @@ class RealSystem:
         tmp.write_text(json.dumps(hash_password(pw)))
         os.chmod(tmp, 0o600)
         os.replace(tmp, AUTH_FILE)
-        self.env_set('VMM_ADMIN_PASSWORD', pw)
+        # The web service gets a hash; the plain password is never written to disk.
+        self.env_set('VMM_ADMIN_PASSWORD_HASH', web_password_hash(pw))
+        self.env_del('VMM_ADMIN_PASSWORD')
+        self.set_grub_password(pw)
+        self.audit('appliance password set')
         # The web service stays off until the first password exists, so it is never reachable without a login.
         r = run(['systemctl', 'enable', SERVICE], timeout=30)
         r = run(['systemctl', 'restart', SERVICE], timeout=60)
@@ -433,15 +571,30 @@ class RealSystem:
         return any(run(['systemctl', 'is-enabled', u], timeout=10).stdout.strip() == 'enabled' for u in ('ssh.socket', 'ssh.service'))
 
     def set_ssh(self, on: bool) -> str:
+        run(['systemctl', 'stop', f'{SSH_OFF_UNIT}.timer'], timeout=15)
+        SSH_OFF_FILE.unlink(missing_ok=True)
         if on:
             run(['ssh-keygen', '-A'], timeout=60)
             r = run(['systemctl', 'enable', '--now', 'ssh.socket'], timeout=30)
             if r.returncode != 0:
                 r = run(['systemctl', 'enable', '--now', 'ssh.service'], timeout=30)
+            # SSH turns itself off again; a forgotten open port is the usual way in.
+            run(['systemd-run', f'--unit={SSH_OFF_UNIT}', f'--on-active={SSH_MINUTES}min', '--timer-property=AccuracySec=15s',
+                 '/bin/sh', '-c', 'systemctl disable --now ssh.socket ssh.service; rm -f ' + str(SSH_OFF_FILE)
+                 + '; logger -p authpriv.notice -t nodelift-console "SSH turned off after ' + str(SSH_MINUTES) + ' minutes"'], timeout=15)
+            SSH_OFF_FILE.parent.mkdir(parents=True, exist_ok=True)
+            SSH_OFF_FILE.write_text(str(int(time.time()) + SSH_MINUTES * 60))
         else:
             run(['systemctl', 'disable', '--now', 'ssh.socket'], timeout=30)
             r = run(['systemctl', 'disable', '--now', 'ssh.service'], timeout=30)
+        self.audit(f'SSH turned {"on for " + str(SSH_MINUTES) + " minutes" if on else "off"}')
         return '' if self.ssh_enabled() == on else (r.stderr.strip() or 'systemctl failed.')
+
+    def ssh_off_at(self) -> str:
+        try:
+            return datetime.fromtimestamp(int(SSH_OFF_FILE.read_text())).strftime('%H:%M')
+        except (OSError, ValueError):
+            return ''
 
     def power(self, action: str) -> None:
         run(['systemctl', 'poweroff' if action == 'off' else 'reboot'], timeout=30)
@@ -582,6 +735,32 @@ class DemoSystem(RealSystem):
         return ''
 
     def power(self, action): pass
+
+    def audit(self, msg): pass
+    def set_grub_password(self, pw): pass
+    def env_del(self, key): pass
+
+    def console_conf(self): return getattr(self, '_conf', {})
+
+    def set_console_conf(self, **kw): self._conf = {**self.console_conf(), **kw}
+
+    def users(self):
+        return [User(OS_USER, True)] + [User(n, a) for n, a in sorted(getattr(self, '_users', {'budi': False}).items())]
+
+    def add_user(self, name, pw, admin):
+        self._users = {**getattr(self, '_users', {'budi': False}), name: admin}
+        return ''
+
+    def remove_user(self, name):
+        if name == OS_USER:
+            return f'{OS_USER} is the appliance account and stays.'
+        self._users = {k: v for k, v in getattr(self, '_users', {'budi': False}).items() if k != name}
+        return ''
+
+    def reset_user_password(self, name, pw):
+        return f'Use Change password for {OS_USER}: it is also the console and web password.' if name == OS_USER else ''
+
+    def ssh_off_at(self): return '11:11' if self._ssh else ''
 
     def running_jobs(self):
         return [RunningJob('MIR-SAP11', [('preflight', 'done'), ('precheck', 'warning'), ('shutdown', 'done'), ('download', 'done'),

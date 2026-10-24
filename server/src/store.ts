@@ -171,6 +171,21 @@ export const kitActive = {
   set: (kind: 'kit' | 'virtio', id: string | undefined) => { state.kitActive = { ...(state.kitActive ?? {}), [kind]: id }; saveNow(); },
 };
 
+/**
+ * End of a project: every saved secret goes. Connections keep their host names (job history refers to them)
+ * but lose their passwords; guest accounts and HVM hosts are removed.
+ */
+export function forgetSecrets() {
+  const n = { sources: 0, guest: (state.guestAccounts ?? []).length, hvm: (state.hvmHosts ?? []).length, vme: !!state.vme, smb: !!state.workSmb?.password };
+  for (const s of state.sources ?? []) { if (s.password) n.sources++; s.password = encrypt(''); }
+  if (state.vme) state.vme = { ...state.vme, token: undefined, password: undefined };
+  state.guestAccounts = [];
+  state.hvmHosts = [];
+  if (state.workSmb) state.workSmb = { ...state.workSmb, password: undefined };
+  saveNow();
+  return n;
+}
+
 export const engineSettings = {
   get: (): EngineSettings => ({ ...DEFAULT_ENGINE_SETTINGS, ...(state.engine ?? {}) }),
   set: (patch: Partial<EngineSettings>) => { state.engine = { ...(state.engine ?? {}), ...patch }; saveNow(); },

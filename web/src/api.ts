@@ -1,5 +1,5 @@
 export type {
-  Compression, DatastoreAccess, DiskLease, GuestPrecheckResult, JobOptions, PrecheckMode, MigrationJob, ResolvedTransfer, SourceKind, StepId, TargetSpec, TransferMode,
+  Compression, DatastoreAccess, DiskLease, EngineSettings, GuestNic, GuestPrecheckResult, SpaceCheck, JobOptions, PrecheckMode, MigrationJob, ResolvedTransfer, SourceKind, StepId, TargetSpec, TransferMode,
   TransferPlan, VcDatastore, VmDetail, VmSummary, VmeCloudOptions, VmeOption, VmeTargetOptions, WorkTarget, WorkerRef,
 } from '../../server/src/types';
 import type { DiskLease, GuestPrecheckResult, ResolvedTransfer, SourceKind, WorkerRef } from '../../server/src/types';

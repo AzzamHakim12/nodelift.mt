@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Dialog } from './ui';
 
-export type HelpTopic = 'flow' | 'read' | 'work' | 'compress' | 'choose' | 'multidisk' | 'windows' | 'sles' | 'legacy' | 'toolkit' | 'worker' | 'about';
+export type HelpTopic = 'flow' | 'read' | 'work' | 'compress' | 'choose' | 'multidisk' | 'windows' | 'legacywin' | 'staticip' | 'sles' | 'legacy'
+  | 'clusters' | 'limits' | 'toolkit' | 'worker' | 'about';
 
 const EVENT = 'vmm-help';
 
@@ -35,8 +36,12 @@ const TOPICS: Array<{ id: HelpTopic; title: string }> = [
   { id: 'choose', title: 'Which method when' },
   { id: 'multidisk', title: 'Multi-disk VMs' },
   { id: 'windows', title: 'Windows drivers' },
+  { id: 'legacywin', title: 'Windows legacy mode' },
+  { id: 'staticip', title: 'Static IP and server roles' },
   { id: 'sles', title: 'SLES 11' },
   { id: 'legacy', title: 'Older Linux' },
+  { id: 'clusters', title: 'Clusters and shared disks' },
+  { id: 'limits', title: 'Large VMs: waits, space, resume' },
   { id: 'toolkit', title: 'Toolkit' },
   { id: 'worker', title: 'Sizing the worker' },
   { id: 'about', title: 'About' },
@@ -293,6 +298,105 @@ const CONTENT: Record<HelpTopic, (p: { version: string; demo: boolean }) => Reac
     </>
   ),
 
+  legacywin: () => (
+    <>
+      <H>Windows legacy mode</H>
+      <p>
+        Windows Server 2008 and 2008 R2 (and Windows 7) cannot use the current VirtIO drivers: virtio-win no longer ships them, and drivers
+        signed with SHA-2 need SP1 and KB4474419. The precheck kit needs PowerShell 3.0 or later, which these versions only get with SP1 and WMF.
+      </p>
+      <p>
+        Legacy mode avoids VirtIO. The instance gets SATA disks and an e1000 NIC, which Windows supports with its own drivers. On the
+        converted disk the job makes the inbox SATA and IDE drivers start at boot (<code>msahci</code>, <code>storahci</code>, <code>intelide</code>,
+        <code>pciide</code>, <code>atapi</code>); after provisioning it switches the instance to SATA and e1000 on the HVM host, like SLES 11.
+      </p>
+      <h4>When it applies</h4>
+      <ul>
+        <li>Automatic: Windows older than Server 2012. The kit precheck is not run for these; a short role check still runs.</li>
+        <li>Always: every Windows VM in the batch, for example a 2012 VM whose drivers you do not want to touch.</li>
+        <li>Never: VirtIO for all. Only sensible after SP1, KB4474419 and an older virtio-win version that still has drivers for this Windows.</li>
+      </ul>
+      <p>SATA and e1000 are slower than VirtIO. For a busy server, plan an upgrade of the guest OS later. Try a clone of the VM first.</p>
+    </>
+  ),
+  staticip: () => (
+    <>
+      <H>Static IP and server roles</H>
+      <p>
+        On VME the NIC is new hardware with a new MAC. Windows then treats it as a new adapter with DHCP, and the old VMXNET3 adapter stays
+        hidden, still holding the old address. Linux configuration bound to the old name or MAC does not apply to the new NIC.
+      </p>
+      <h4>What "Keep the static IP" does</h4>
+      <ul>
+        <li>Before the shutdown, the job reads address, prefix, gateway and DNS of each NIC from VMware Tools. The VM must be running.</li>
+        <li>Windows: on the converted disk the hidden adapter gives up the address, and a first-boot service sets it on the new adapter, in NIC order, then removes itself. Its log is <code>C:\Windows\Temp\nodelift-network.log</code>.</li>
+        <li>Linux: MAC bindings are removed from ifcfg, NetworkManager and netplan files and from the udev rules. With one NIC, a systemd <code>.link</code> file gives the new NIC its old name, so the existing configuration applies as it was. Every changed file keeps a <code>.nodelift-bak</code> copy.</li>
+      </ul>
+      <p>With more than one NIC, check names and addresses after the first boot. Never run the source VM next to the copy: both have the same address.</p>
+      <h4>Domain controllers</h4>
+      <p>
+        The role check finds a domain controller, DNS server or Entra Connect server. For a domain controller the static IP is mandatory, the
+        source VM's NICs are disconnected in vSphere after the shutdown, and powering the source on again asks you to confirm the VME copy is
+        deleted: a DC that ran in both places causes a USN rollback. For production, adding a new DC on VME, moving the FSMO roles and demoting
+        the old one is the safer path.
+      </p>
+      <h4>Entra Connect</h4>
+      <p>
+        Only one sync server may run per tenant. The job pauses the sync scheduler in the source before the shutdown. After checking the new
+        VM, turn it back on there: <code>Set-ADSyncScheduler -SyncCycleEnabled $true</code>, then <code>Start-ADSyncSyncCycle -PolicyType Delta</code>.
+      </p>
+    </>
+  ),
+  clusters: () => (
+    <>
+      <H>Clusters and shared disks</H>
+      <p>
+        SAP on SUSE HA, Windows failover clusters and similar setups share disks between VMs: a multi-writer VMDK, an RDM, or a SCSI controller
+        with bus sharing. They also fence each other, often through the vCenter API. Moving one node breaks all of this: the partner keeps
+        writing to the shared disk while it is copied, and VME gets two private copies of what must be one disk.
+      </p>
+      <p>
+        The tool refuses these VMs: shared disks in preflight (with the partner VM named), and Pacemaker, Corosync or SBD found by the role
+        check in a Linux guest.
+      </p>
+      <h4>Moving a cluster</h4>
+      <ol className="help-steps">
+        <li>Plan it as a project with the application owner. Put the cluster in maintenance mode and stop it on all nodes.</li>
+        <li>Detach the shared disks from the nodes in vCenter, then migrate each node's own disks.</li>
+        <li>Move the shared disk once, and attach it to the nodes on VME as a shared volume. Whether VME supports a disk shared by two instances must be checked for your version first.</li>
+        <li>Reconfigure fencing for KVM (for example <code>fence_virsh</code> or SBD on the shared volume) before the cluster starts.</li>
+      </ol>
+    </>
+  ),
+  limits: () => (
+    <>
+      <H>Large VMs: waits, space, resume</H>
+      <p>Limits are on the Worker page, Job limits.</p>
+      <h4>Waits</h4>
+      <p>
+        A wait fails when nothing changes for 30 minutes, not after a fixed time. Provisioning also has an upper bound that grows with the OS
+        disk, because VME copies the image first: 30 minutes plus 10 per 100 GB by default. When VME stays in "Finalizing" while the VM already
+        runs on the HVM host, the job goes on after 5 minutes. After the upload, the job asks VME for the image status instead of holding the
+        request open.
+      </p>
+      <h4>Space</h4>
+      <p>
+        The temporary vdisk is thin, but fills with the converted data. A VMFS datastore that reaches 100% pauses every VM on it that writes.
+        Before the job starts, the free space is compared with what the VM uses; the job is blocked if the datastore would drop below 10% free.
+        During the convert it stops at 5% free and removes the temporary vdisk. The free space of the VME datastore is shown where VME reports it.
+      </p>
+      <h4>Resume</h4>
+      <p>
+        A job that fails at the upload, provisioning or HVM host step keeps its converted files: in the work folder, or on the temporary vdisk,
+        which then stays attached (Worker page). Resume continues from that step without reading the source VM again, and reuses the image or
+        instance that already exists. Data disks are written with a 48-hour limit per disk; a 9 TB disk at 50 MB/s needs about 50 hours.
+      </p>
+      <p>
+        Downtime is the whole job, because the source is off from the shutdown. For multi-TB file servers, moving the system disk with this tool
+        and the data at file level while the source still runs (robocopy, rsync) usually means hours of downtime instead of days.
+      </p>
+    </>
+  ),
   toolkit: () => (
     <>
       <H>Toolkit</H>

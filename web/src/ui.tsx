@@ -171,7 +171,7 @@ export function stepLabel(id: StepId, job?: MigrationJob): string {
     case 'provision': return 'Provision';
     case 'hvm': {
       const many = (job?.snapshot?.disks.length ?? 1) > 1;
-      const sles = !!job?.snapshot && /^SLES_?11/i.test(job.snapshot.guestOS) && job.options.slesConvert !== false;
+      const sles = (!!job?.snapshot && /^SLES_?11/i.test(job.snapshot.guestOS) && job.options.slesConvert !== false) || !!job?.result?.legacyBus;
       return many && sles ? 'Data disks + SATA' : many ? 'Write data disks' : sles ? 'SATA + e1000' : 'HVM host';
     }
     case 'cleanup': return 'Clean up';

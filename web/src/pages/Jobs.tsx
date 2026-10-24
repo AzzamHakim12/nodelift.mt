@@ -93,9 +93,14 @@ function JobDetail({ job, status }: { job: MigrationJob; status: StatusInfo | nu
   const [showPrecheck, setShowPrecheck] = useState(false);
   const pc = job.result?.precheck;
   const live = job.status === 'running' || job.status === 'queued';
+  const [powerAsk, setPowerAsk] = useState(false);
   const failedStep = job.steps.find((s) => s.status === 'failed');
-  const hostFailed = job.status === 'failed' && failedStep?.id === 'hvm' && !!job.result?.instanceId;
-  const heldDisks = (status?.leases ?? []).filter((l) => l.jobId === job.id);
+  // The server checks again; the button only shows where a resume can work.
+  const canResume = job.status === 'failed' && !!failedStep && ['upload', 'provision', 'hvm'].includes(failedStep.id);
+  const heldDisks = (status?.leases ?? []).filter((l) => l.jobId === job.id && !l.keep);
+  const keptDisk = (status?.leases ?? []).find((l) => l.jobId === job.id && l.keep);
+  const r = job.result;
+  const roles = [r?.roles?.dc && 'domain controller', r?.roles?.dns && 'DNS server', r?.roles?.adsync && 'Entra Connect'].filter(Boolean).join(', ');
   const source = status?.connections.sources.find((s) => s.id === (job.sourceId ?? 'vc'));
 
   const act = async (name: string, fn: () => Promise<unknown>) => {
@@ -122,13 +127,13 @@ function JobDetail({ job, status }: { job: MigrationJob; status: StatusInfo | nu
         <div className="actions">
           {live && <button className="btn small" disabled={!!busy} onClick={() => act('cancel', () => api.post(`/api/jobs/${job.id}/cancel`))}>{busy === 'cancel' ? 'Cancelling...' : 'Cancel'}</button>}
           {!live && job.result?.sourcePoweredOff && (
-            <button className="btn small warn" disabled={!!busy} onClick={() => act('power', () => api.post(`/api/jobs/${job.id}/power-on-source`))}>
+            <button className="btn small warn" disabled={!!busy} onClick={() => (job.result?.instanceId ? setPowerAsk(true) : act('power', () => api.post(`/api/jobs/${job.id}/power-on-source`)))}>
               {busy === 'power' ? 'Powering on...' : 'Power on source VM'}
             </button>
           )}
-          {hostFailed && (
-            <button className="btn small primary" disabled={!!busy} onClick={() => act('resume', () => api.post(`/api/jobs/${job.id}/resume-host`))}>
-              {busy === 'resume' ? 'Resuming...' : 'Retry host step'}
+          {canResume && (
+            <button className="btn small primary" disabled={!!busy} onClick={() => act('resume', () => api.post(`/api/jobs/${job.id}/resume`))}>
+              {busy === 'resume' ? 'Resuming...' : 'Resume'}
             </button>
           )}
           {!live && <button className="btn small" disabled={!!busy} onClick={() => act('retry', () => api.post(`/api/jobs/${job.id}/retry`))}>Retry</button>}
@@ -141,9 +146,14 @@ function JobDetail({ job, status }: { job: MigrationJob; status: StatusInfo | nu
       {job.status === 'failed' && (
         <Notice tone="bad" title={`Failed at ${failedStep ? stepLabel(failedStep.id, job) : 'start'}`}>
           {job.error}
-          {hostFailed
-            ? <p>Instance #{job.result?.instanceId} is already in VME. Fix the cause, then click "Retry host step": it repeats only this step and reuses that instance. "Retry" starts the whole migration again and creates a second instance.</p>
+          {canResume
+            ? <p>{job.result?.instanceId ? `Instance #${job.result.instanceId} is already in VME. ` : ''}Fix the cause, then click Resume: it continues from this step with the converted files{job.result?.instanceId ? ' and that instance' : ''}, without reading the source VM again. Retry starts the whole migration again{job.result?.instanceId ? ' and creates a second instance' : ''}.</p>
             : job.result?.sourcePoweredOff && <p>The source VM is still powered off. Click "Power on source VM" to roll back, or fix the cause and Retry.</p>}
+        </Notice>
+      )}
+      {keptDisk && !live && (
+        <Notice tone="info" title="Converted files kept for Resume">
+          They are on the temporary vdisk {keptDisk.fileName}. If you will not resume this job, detach it on the <a href="#/worker">Worker</a> page to free the datastore.
         </Notice>
       )}
       {job.status === 'cancelled' && <Notice tone="warn" title="Cancelled">{job.result?.sourcePoweredOff ? 'The source VM is still powered off.' : 'The source VM was not changed.'}</Notice>}
@@ -163,6 +173,15 @@ function JobDetail({ job, status }: { job: MigrationJob; status: StatusInfo | nu
       )}
 
       <Pipeline job={job} labels />
+
+      {(r?.network?.length || roles || r?.estimate || r?.legacyBus) ? (
+        <dl className="job-facts">
+          {r?.network?.length ? <><dt>Static IP</dt><dd>{r.network.map((n) => `${n.ipv4.map((a) => `${a.address}/${a.prefix}`).join(', ')}${n.gateway ? ` via ${n.gateway}` : ''}`).join('; ')}{r.networkApplied ? `. ${r.networkApplied}.` : ''}</dd></> : null}
+          {roles ? <><dt>Roles</dt><dd>{roles}{r?.sourceNicsDisconnected ? '. Source NICs disconnected in vSphere.' : ''}{r?.entraPaused ? ' Sync scheduler paused in the source.' : ''}</dd></> : null}
+          {r?.legacyBus ? <><dt>Bus</dt><dd>SATA disks and e1000 NIC (Windows legacy mode)</dd></> : null}
+          {r?.estimate ? <><dt>Estimate</dt><dd>about {r.estimate.seconds < 3600 ? `${Math.max(1, Math.round(r.estimate.seconds / 60))} min` : `${(r.estimate.seconds / 3600).toFixed(1)} h`} ({r.estimate.basis})</dd></> : null}
+        </dl>
+      ) : null}
 
       <div className="table-wrap">
       <table className="grid steps">
@@ -184,6 +203,11 @@ function JobDetail({ job, status }: { job: MigrationJob; status: StatusInfo | nu
         </tbody>
       </table>
       </div>
+
+      {powerAsk && (
+        <PowerOnDialog job={job} onClose={() => setPowerAsk(false)}
+          onConfirm={(flags) => { setPowerAsk(false); void act('power', () => api.post(`/api/jobs/${job.id}/power-on-source`, flags)); }} />
+      )}
 
       {showPrecheck && pc && (
         <Dialog title={`Precheck output for ${job.vmName}`} onClose={() => setShowPrecheck(false)} wide>
@@ -211,5 +235,30 @@ function JobDetail({ job, status }: { job: MigrationJob; status: StatusInfo | nu
         ))}
       </div>
     </section>
+  );
+}
+
+/** Rollback once a copy exists in VME: the two share an IP, and a domain controller must never run twice. */
+function PowerOnDialog({ job, onClose, onConfirm }: { job: MigrationJob; onClose: () => void; onConfirm: (f: { ipConflict: boolean; dcCopyGone: boolean }) => void }) {
+  const [ip, setIp] = useState(false);
+  const [dc, setDc] = useState(false);
+  const isDc = !!job.result?.roles?.dc;
+  const ready = ip && (!isDc || dc);
+  return (
+    <Dialog title={`Power on ${job.vmName} in VMware?`} onClose={onClose}>
+      <p>Instance #{job.result?.instanceId} ({job.result?.instanceName}) exists in VME with the same IP address{job.result?.network?.length ? ` (${job.result.network.map((n) => n.ipv4.map((a) => a.address).join(', ')).join('; ')})` : ''}. With both running, the network sees two machines with one address.</p>
+      <label className="check"><input type="checkbox" checked={ip} onChange={(e) => setIp(e.target.checked)} /> The instance in VME is stopped or deleted</label>
+      {isDc && (
+        <>
+          <Notice tone="bad" title="Domain controller">If the copy in VME ever ran and replicated, starting the source again causes a USN rollback in Active Directory. Delete the VME instance first; do not just stop it.</Notice>
+          <label className="check"><input type="checkbox" checked={dc} onChange={(e) => setDc(e.target.checked)} /> The VME copy is deleted, or it never started</label>
+        </>
+      )}
+      {job.result?.sourceNicsDisconnected && <p className="small muted">The source VM's NICs are connected again before it starts.</p>}
+      <div className="actions">
+        <button type="button" className="btn" onClick={onClose}>Keep it off</button>
+        <button type="button" className="btn warn" disabled={!ready} onClick={() => onConfirm({ ipConflict: ip, dcCopyGone: dc })}>Power on source VM</button>
+      </div>
+    </Dialog>
   );
 }

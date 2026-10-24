@@ -164,11 +164,12 @@ pre { font-family: var(--mono); }
 }
 .rail :focus-visible { outline-color: var(--rail-focus); }
 .rail-head { padding: 0 10px 18px; border-bottom: 1px solid var(--rail-line); margin-bottom: 12px; }
-/* Wordmark: name in the serif, version under it in mono so it is always in view. */
-.wordmark { display: grid; gap: 4px; margin: 0; }
-.wordmark-name { font: 600 19px/1.15 var(--serif); color: #F7F4EC; }
+/* Wordmark: the logo, version under it in mono so it is always in view. */
+.wordmark { display: grid; gap: 6px; margin: 0; }
+.wordmark-logo { display: block; height: 26px; width: auto; }
+.wordmark.on-paper .wordmark-logo { height: 52px; }
 .wordmark-ver { font: 400 12px/1.2 var(--mono); color: var(--rail-muted); }
-.login .wordmark-name { color: var(--ink); font-size: 26px; }
+.login .wordmark { justify-items: center; }
 .login .wordmark-ver { color: var(--muted); }
 .credit { margin: 0; font: italic 400 13px/1.4 var(--serif); color: var(--rail-muted); }
 .login .credit { color: var(--muted); text-align: center; }
@@ -440,6 +441,13 @@ input::placeholder { color: var(--muted); opacity: .85; }
 .detail-head p { margin: 4px 0 0; }
 .grid.steps td:first-child { white-space: nowrap; font-weight: 500; }
 .grid.steps td:nth-child(3) { overflow-wrap: anywhere; }
+/* Space and time checks under the plan notes, one per line so the verdict word leads. */
+.space-line { display: block; margin-top: 4px; }
+/* What the job learned about the guest, as label and value pairs under the pipeline. */
+.job-facts { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; font-size: 14px; }
+.job-facts dt { color: var(--muted); }
+.job-facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .job-facts { grid-template-columns: 1fr; } .job-facts dd { margin-bottom: 6px; } }
 .log-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .log { background: var(--log-bg); border: 1px solid var(--line); border-radius: 4px; padding: 10px 12px; max-height: 420px; overflow: auto; font: 12.5px/1.55 var(--mono); }
 .log-line { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); gap: 10px; margin: 0; overflow-wrap: anywhere; }
@@ -484,7 +492,7 @@ input::placeholder { color: var(--muted); opacity: .85; }
   .rail { position: fixed; left: 0; top: 0; bottom: 0; width: min(280px, 85vw); z-index: 35; transform: translateX(-100%); visibility: hidden; transition: transform .18s ease, visibility .18s; height: auto; }
   .rail.open { transform: none; visibility: visible; }
   .rail-scrim { display: block; position: fixed; inset: 0; background: var(--backdrop); z-index: 34; }
-  .mobilebar .wordmark-name { font-size: 16px; }
+  .mobilebar .wordmark-logo { height: 20px; }
   .mobilebar .wordmark { gap: 2px; min-width: 0; }
   .rail-help { margin-top: 0; }
   .rail-foot { margin-top: auto; }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, timeShort, type DiskLease, type KitKind, type KitState, type KitVersion, type SourceKind, type ToolStatus } from '../api';
+import { api, fmtGiB, timeShort, type DiskLease, type EngineSettings, type KitKind, type KitState, type KitVersion, type SourceKind, type ToolStatus } from '../api';
 import { Dialog, Empty, Field, Loading, Notice, Tag } from '../ui';
 import { PageHead } from './Wizard';
 
@@ -15,6 +15,7 @@ export interface WorkerSourceRow {
   freeSlots?: number;
   powerState?: string;
   error?: string;
+  orphans?: Array<{ fileName: string; capacityBytes: number; diskMode?: string; unit: string }>;
 }
 
 export interface WorkerInfo {
@@ -56,6 +57,14 @@ export function WorkerPage({ onChanged }: { onChanged: () => void }) {
     catch (x) { setMsg({ ok: false, text: (x as Error).message }); }
     finally { setBusy(''); }
   };
+
+  const detachOrphan = async (sourceId: string, fileName: string) => {
+    setBusy(fileName); setMsg(null);
+    try { const r = await api.post<{ note: string }>('/api/worker/orphans/detach', { sourceId, fileName }); setMsg({ ok: true, text: r.note }); load(); onChanged(); }
+    catch (x) { setMsg({ ok: false, text: (x as Error).message }); }
+    finally { setBusy(''); }
+  };
+  const orphans = (info?.sources ?? []).flatMap((s) => (s.orphans ?? []).map((o) => ({ ...o, sourceId: s.sourceId })));
 
   const t = info?.tools;
   const toolRows: Array<[string, boolean, string]> = t ? [
@@ -126,7 +135,7 @@ export function WorkerPage({ onChanged }: { onChanged: () => void }) {
 
           <section className="panel span-all" aria-labelledby="w-leases">
             <h2 className="panel-title" id="w-leases">Disks attached to the worker</h2>
-            <p className="muted small">Detached automatically when a job finishes, fails or is cancelled. They show up here only while a job runs or when the automatic detach failed.</p>
+            <p className="muted small">Detached automatically when a job finishes, fails or is cancelled. They show up here while a job runs, when the automatic detach failed, or when a failed job keeps its converted files for Resume.</p>
             {info.leases.length === 0 ? <p className="muted">No disks attached by this tool.</p> : (
               <div className="table-wrap">
                 <table className="grid">
@@ -134,7 +143,7 @@ export function WorkerPage({ onChanged }: { onChanged: () => void }) {
                   <tbody>
                     {info.leases.map((l) => (
                       <tr key={l.id}>
-                        <td>{l.kind === 'hotadd' ? 'Source disk (HotAdd)' : 'Temporary vdisk'}</td>
+                        <td>{l.kind === 'hotadd' ? 'Source disk (HotAdd)' : l.keep ? <>Temporary vdisk <Tag tone="info">kept for Resume</Tag></> : 'Temporary vdisk'}</td>
                         <td className="mono small">{l.fileName}</td>
                         <td><a href={`#/jobs/${l.jobId}`} className="mono">{l.jobId}</a></td>
                         <td className="mono small">{l.linuxDev ? `/dev/${l.linuxDev}` : ''}</td>
@@ -148,10 +157,91 @@ export function WorkerPage({ onChanged }: { onChanged: () => void }) {
                 </table>
               </div>
             )}
+            {orphans.length > 0 && (
+              <>
+                <h3 className="option-title spaced">Not tracked by this tool</h3>
+                <p className="small">Independent disks on the worker VM with no job behind them, usually left by a job that crashed before 0.9. A source disk (non-persistent) keeps its VM locked. Detach removes the disk from the worker only; no file is deleted.</p>
+                <div className="table-wrap">
+                  <table className="grid">
+                    <thead><tr><th>File</th><th>Mode</th><th className="num">Size</th><th aria-label="Actions" /></tr></thead>
+                    <tbody>
+                      {orphans.map((o) => (
+                        <tr key={`${o.sourceId}${o.fileName}`}>
+                          <td className="mono small">{o.fileName}</td>
+                          <td className="small">{o.diskMode === 'independent_nonpersistent' ? 'Source disk of another VM' : 'Temporary vdisk (file stays)'}</td>
+                          <td className="num">{o.capacityBytes ? fmtGiB(o.capacityBytes) : ''}</td>
+                          <td className="row-actions">
+                            <button type="button" className="btn small" disabled={!!busy} onClick={() => detachOrphan(o.sourceId, o.fileName)}>{busy === o.fileName ? 'Detaching...' : 'Detach'}</button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </section>
+
+          <LimitsSection />
         </div>
       )}
     </>
+  );
+}
+
+const LIMITS: Array<{ key: keyof EngineSettings; label: string; unit: string; hint: string }> = [
+  { key: 'stallMinutes', label: 'Fail a wait after no change for', unit: 'min', hint: 'Provisioning and start waits fail only when VME and the HVM host show no progress for this long.' },
+  { key: 'provisionBaseMinutes', label: 'Provisioning limit, base', unit: 'min', hint: 'Upper bound for a provisioning wait, plus the value below per 100 GB of OS disk.' },
+  { key: 'provisionPer100GBMinutes', label: 'Provisioning limit, per 100 GB of OS disk', unit: 'min', hint: 'VME copies the image before the instance starts. Calibrate with a lab run.' },
+  { key: 'hostRunningGraceMinutes', label: 'Continue when the VM runs on the host for', unit: 'min', hint: 'VME can stay in "Finalizing" while the VM already runs. Must be shorter than the base limit.' },
+  { key: 'dataCopyHours', label: 'Limit for writing one data disk', unit: 'h', hint: 'A 9 TB disk at 50 MB/s needs about 50 h.' },
+  { key: 'datastoreFloorPercent', label: 'Temp disk must leave free on its datastore', unit: '%', hint: 'The job is blocked before it starts when the estimate would go below this.' },
+  { key: 'datastoreStopPercent', label: 'Stop the convert when free space drops below', unit: '%', hint: 'Checked every minute while the temp disk fills. Lower than the floor above.' },
+];
+
+/** Engine limits: waits fail on no progress, not after a fixed time; space floors protect the other VMs on a datastore. */
+function LimitsSection() {
+  const [data, setData] = useState<{ settings: EngineSettings; defaults: EngineSettings } | null>(null);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [keep, setKeep] = useState(true);
+  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState('');
+  const [saving, setSaving] = useState(false);
+  const fill = (d: { settings: EngineSettings; defaults: EngineSettings }) => {
+    setData(d);
+    setForm(Object.fromEntries(LIMITS.map((l) => [l.key, String(d.settings[l.key])])));
+    setKeep(d.settings.keepTempDiskOnFailure);
+  };
+  useEffect(() => { api.get<{ settings: EngineSettings; defaults: EngineSettings }>('/api/settings/engine').then(fill).catch((e) => setErr(e.message)); }, []);
+  const save = async (body: Record<string, unknown>) => {
+    setSaving(true); setErr(''); setMsg('');
+    try { fill(await api.put('/api/settings/engine', body)); setMsg('Saved. New limits apply to the next wait or job.'); }
+    catch (x) { setErr((x as Error).message); }
+    finally { setSaving(false); }
+  };
+  return (
+    <section className="panel span-all" aria-labelledby="w-limits">
+      <h2 className="panel-title" id="w-limits">Job limits</h2>
+      {!data && !err && <Loading>Loading limits...</Loading>}
+      {err && <Notice tone="bad">{err}</Notice>}
+      {msg && <Notice tone="ok" role="status">{msg}</Notice>}
+      {data && (
+        <form onSubmit={(e) => { e.preventDefault(); void save({ ...Object.fromEntries(Object.entries(form).map(([k, v]) => [k, Number(v)])), keepTempDiskOnFailure: keep }); }}>
+          <div className="form-grid two">
+            {LIMITS.map((l) => (
+              <Field key={l.key} label={`${l.label} (${l.unit})`} hint={`${l.hint} Default ${data.defaults[l.key]}.`}>
+                <input type="number" inputMode="numeric" min={0} value={form[l.key] ?? ''} onChange={(e) => setForm({ ...form, [l.key]: e.target.value })} required />
+              </Field>
+            ))}
+          </div>
+          <label className="check"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Keep the converted files when a job fails after the convert, so it can resume</label>
+          <div className="actions start">
+            <button type="submit" className="btn primary small" disabled={saving}>{saving ? 'Saving...' : 'Save limits'}</button>
+            <button type="button" className="btn small quiet" disabled={saving} onClick={() => void save({ ...data.defaults })}>Back to defaults</button>
+          </div>
+        </form>
+      )}
+    </section>
   );
 }
 

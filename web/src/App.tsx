@@ -39,12 +39,15 @@ function applyTheme(t: Theme) {
 
 interface Session { authenticated: boolean; authEnabled: boolean; version?: string; mock?: boolean }
 
-/** The wordmark: product name in the serif, version right under it so it is always visible. */
-function Wordmark({ version, demo, as: Tag = 'span' }: { version?: string; demo?: boolean; as?: 'span' | 'h1' }) {
+/**
+ * The wordmark: Azzam's logo, then the version so it is always visible. On paper (login) it keeps its ink badge;
+ * on the rail, which already is the ink field, only the letters are drawn.
+ */
+function Wordmark({ version, demo, as: Tag = 'span', onPaper }: { version?: string; demo?: boolean; as?: 'span' | 'h1'; onPaper?: boolean }) {
   return (
-    <Tag className="wordmark">
-      <span className="wordmark-name">{PRODUCT}</span>
-      {version !== undefined && <span className="wordmark-ver">v{version || 'dev'}{demo ? ' · demo' : ''}</span>}
+    <Tag className={`wordmark${onPaper ? ' on-paper' : ''}`}>
+      <img className="wordmark-logo" src={onPaper ? '/nodelift-wordmark.svg' : '/nodelift-wordmark-ink.svg'} alt={PRODUCT} />
+      <span className="wordmark-ver">Migration Tools{version !== undefined ? ` · v${version || 'dev'}${demo ? ' · demo' : ''}` : ''}</span>
     </Tag>
   );
 }
@@ -70,7 +73,7 @@ export function App() {
     return (
       <main className="login">
         <div className="login-box">
-          <Wordmark as="h1" />
+          <Wordmark as="h1" onPaper />
           <Notice tone="bad" title="Cannot reach the server">{sessionErr}</Notice>
           <button className="btn primary" onClick={refreshSession}>Try again</button>
         </div>
@@ -99,7 +102,7 @@ function Login({ session, onDone }: { session: Session; onDone: () => void }) {
           finally { setBusy(false); }
         }}
       >
-        <Wordmark as="h1" version={session.version} demo={session.mock} />
+        <Wordmark as="h1" version={session.version} demo={session.mock} onPaper />
         <p className="muted">Cold migration of VMs from VMware vSphere to HPE VM Essentials.</p>
         <Field label="Admin password">
           <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus required autoComplete="current-password" />

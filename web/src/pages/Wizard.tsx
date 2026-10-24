@@ -7,7 +7,7 @@ import {
   type TransferPlan, type VmDetail, type VmSummary, type VmeCloudOptions, type VmeTargetOptions,
 } from '../api';
 import { cleanName, instanceNameFor, instanceNameProblem, namePartProblem } from '../../../server/src/naming';
-import { isBlocked, isSles11, vmFlags } from '../vmFlags';
+import { isBlocked, isOldWindows, isSles11, isWindowsVm, usesLegacyBus, vmFlags } from '../vmFlags';
 import { HelpButton, openHelp } from '../help';
 import { ChoiceList, Dialog, Empty, Field, Loading, Notice, Segmented, Tag } from '../ui';
 
@@ -27,9 +27,10 @@ const DEFAULT_OPTIONS: JobOptions = {
   precheckFix: false,
   powerAfter: 'on',
   offlineFix: true,
+  keepStaticIp: true,
+  windowsLegacy: 'auto',
+  pauseEntraSync: true,
 };
-
-const isWindowsVm = (d: VmDetail) => /WIN/i.test(d.guestOS) || /windows/i.test(d.guestFullName ?? '');
 
 const EMPTY_TARGET: TargetSpec = {
   cloudId: 0, groupId: 0, instanceTypeCode: '', layoutId: 0, planId: 0, datastoreId: 0, networkMap: {}, imageConfigKey: 'imageId',
@@ -614,7 +615,17 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
                         <td className="mono small">{(p as TransferPlan).readFrom}</td>
                         <td>{(p as TransferPlan).workTarget === 'tempdisk' ? 'Temporary vdisk' : 'Work folder'}</td>
                         <td className="num">{fmtGiB((p as TransferPlan).needBytes)}</td>
-                        <td className="small">{(p as TransferPlan).notes.join(' ') || (p as TransferPlan).available[p.transfer].reason}</td>
+                        <td className="small">
+                          {(p as TransferPlan).notes.join(' ') || (p as TransferPlan).available[p.transfer].reason}
+                          {((p as TransferPlan).space ?? []).map((c) => (
+                            <span key={c.where} className="space-line">
+                              <Tag tone={c.verdict === 'ok' ? 'ok' : c.verdict === 'tight' ? 'warn' : c.verdict === 'blocked' ? 'bad' : 'neutral'}>{SPACE_WORD[c.verdict]}</Tag> {c.where}: {c.note}
+                            </span>
+                          ))}
+                          {(p as TransferPlan).estimate && (
+                            <span className="space-line">Estimate: about {fmtDur((p as TransferPlan).estimate!.seconds)}, from the {(p as TransferPlan).estimate!.basis}.</span>
+                          )}
+                        </td>
                       </>
                     ) : (
                       <td colSpan={5}><Tag tone="bad">Not possible</Tag> <span className="small">{p.error}</span></td>
@@ -630,6 +641,9 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
     </div>
   );
 }
+
+const SPACE_WORD = { ok: 'Room', tight: 'Tight', blocked: 'Too full', 'not-checked': 'Not checked' } as const;
+const fmtDur = (s: number) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${(s / 3600).toFixed(1)} h`);
 
 function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target, setTarget, opts, cloudOpts, portGroups, options, setOptions, onSubmitted, status, onRefresh, refreshing, footerSlot, problemSlot }: {
   sourceLabelText: string;
@@ -670,7 +684,9 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
   const withMedia = toRun.filter((d) => d.cdroms?.some((c) => c.media !== 'none'));
   const multiVms = toRun.filter((d) => d.disks.length > 1);
   const slesVms = toRun.filter(isSles11);
-  const hostVms = toRun.filter((d) => d.disks.length > 1 || (isSles11(d) && options.slesConvert !== false));
+  const legacyVms = winVms.filter((d) => usesLegacyBus(d, options.windowsLegacy));
+  const oldWinVms = winVms.filter(isOldWindows);
+  const hostVms = toRun.filter((d) => d.disks.length > 1 || (isSles11(d) && options.slesConvert !== false) || usesLegacyBus(d, options.windowsLegacy));
   const hvmCount = status?.hvmHosts?.length ?? 0;
   const fixKeys = options.precheckFixKeys ?? ALL_FIX_KEYS;
   const fixLabel = fixKeys.length === ALL_FIX_KEYS.length ? 'all items' : fixKeys.join(', ') || 'no items';
@@ -728,7 +744,7 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
               {accounts.length === 0 && <Notice tone="info">No guest accounts yet. Add one under <a href="#/connections">Connections</a>, Guest accounts.</Notice>}
               <div className="form-grid two">
                 {winVms.length > 0 && (
-                  <Field label={`Windows account (${winVms.length} VM${winVms.length === 1 ? '' : 's'})`} hint="The built-in Administrator (.\Administrator); other admins are limited by UAC.">
+                  <Field label={`Windows account (${winVms.length} VM${winVms.length === 1 ? '' : 's'})`} hint="The built-in Administrator (.\Administrator); other admins are limited by UAC. Also used for the role check and the Entra Connect pause.">
                     <select value={options.guestAccountWindows ?? ''} onChange={(e) => setOpt('guestAccountWindows', e.target.value || undefined)}>
                       <option value="">Select account</option>
                       {accounts.filter((a) => a.os === 'windows').map((a) => <option key={a.id} value={a.id}>{a.name} ({a.username})</option>)}
@@ -821,8 +837,25 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
                   <Notice tone="warn">The worker is not ready: {status?.tools.v2vReason ?? 'virt-v2v is missing'}. Run install.sh again. Until then, Windows migrations stop at preflight.</Notice>
                 )}
                 {options.offlineFix === false && <Notice tone="warn">Without this, Windows can stop with INACCESSIBLE_BOOT_DEVICE on VME even when the precheck passed.</Notice>}
+                <div className="option-block">
+                  <p className="option-title with-help">Windows legacy mode <HelpButton topic="legacywin" label="Windows legacy mode" /></p>
+                  <Segmented label="Windows legacy mode" value={options.windowsLegacy ?? 'auto'} onChange={(v) => setOpt('windowsLegacy', v)}
+                    options={[['auto', 'Automatic'], ['on', 'Always'], ['off', 'Never']]} />
+                  <p className="hint">SATA disks and an e1000 NIC instead of VirtIO, with the inbox Windows drivers. Automatic uses it for Windows older than Server 2012{oldWinVms.length ? `: ${oldWinVms.map((d) => d.name).join(', ')}` : ' (none selected)'}. Slower than VirtIO; needs an HVM host.</p>
+                  {options.windowsLegacy === 'off' && oldWinVms.length > 0 && <Notice tone="warn">{oldWinVms.map((d) => d.name).join(', ')}: current virtio-win has no drivers for this Windows. Expect a boot failure on VME.</Notice>}
+                </div>
+                <label className="check">
+                  <input type="checkbox" checked={options.pauseEntraSync !== false} onChange={(e) => setOpt('pauseEntraSync', e.target.checked)} disabled={pcMode === 'skip'} />
+                  <span>Pause Entra Connect sync before the shutdown, on VMs where the role check finds it
+                    <span className="muted"> {pcMode === 'skip' ? 'Needs the precheck, which is skipped.' : 'Only one sync server may run per tenant. Turn it back on in the new VM once it is checked.'}</span></span>
+                </label>
               </>
             )}
+            <label className="check">
+              <input type="checkbox" checked={options.keepStaticIp !== false} onChange={(e) => setOpt('keepStaticIp', e.target.checked)} />
+              <span>Keep the static IP <HelpButton topic="staticip" label="Static IP" />
+                <span className="muted"> Read from VMware Tools before the shutdown and set on the new NIC: Windows by a first-boot service, Linux by adjusting its network files on the converted disk. The VM must be on when the job starts.</span></span>
+            </label>
             {multiVms.length > 0 && (
               <div className="option-block">
                 <p className="option-title with-help">Data disks ({vmCount(multiVms.length)}) <HelpButton topic="multidisk" label="Multi-disk VMs" /></p>
@@ -940,7 +973,8 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
             <dt>Network</dt><dd>{portGroups.map(([id, n]) => `${n} to ${name(cloudOpts?.networks, target.networkMap[id])}`).join('; ') || 'No NICs'}</dd>
             <dt>Transfer</dt><dd>{modes}{options.compress && options.compress !== 'off' ? `, qcow2 ${options.compress}` : ''}</dd>
             <dt>Precheck</dt><dd>{PC_LABEL[pcMode]}{pcMode !== 'skip' && options.precheckFix ? `, fix: ${fixLabel}${options.dryRun ? ' (listed only)' : ''}` : ''}{pcMode !== 'skip' && linVms.length > 0 && options.legacyPrep !== false ? ', older Linux prepared' : ''}</dd>
-            {winVms.length > 0 && <><dt>Windows drivers</dt><dd>{options.offlineFix !== false ? 'Installed into the converted disk (virt-v2v)' : 'Not installed'}</dd></>}
+            {winVms.length > 0 && <><dt>Windows drivers</dt><dd>{options.offlineFix !== false ? 'Installed into the converted disk (virt-v2v)' : 'Not installed'}{legacyVms.length ? `; legacy mode (SATA + e1000) for ${legacyVms.map((d) => d.name).join(', ')}` : ''}</dd></>}
+            <dt>Static IP</dt><dd>{options.keepStaticIp !== false ? 'Kept on the new NIC' : 'Not carried over (DHCP or set by hand)'}</dd>
             {multiVms.length > 0 && <><dt>Data disks</dt><dd>Written through the HVM host ({vmCount(multiVms.length)}, {multiVms.reduce((t, d) => t + d.disks.length - 1, 0)} disks)</dd></>}
             {slesVms.length > 0 && <><dt>SLES 11</dt><dd>{options.slesConvert !== false ? 'SATA disks and e1000 NIC on the HVM host' : 'Left on VirtIO (will most likely not boot)'}</dd></>}
             {withMedia.length > 0 && <><dt>CD-ROM</dt><dd>{options.ejectCdrom && !options.dryRun ? `Ejected before shutdown (${vmCount(withMedia.length)})` : `Media in ${vmCount(withMedia.length)}, left as is`}</dd></>}
@@ -975,7 +1009,8 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
             {pcMode !== 'skip' && options.precheckFix && <li><strong>Automatic fixes on ({fixLabel}):</strong> the items the kit offers are applied. Linux VMs reboot once in VMware when something changed; Windows VMs are shut down directly.</li>}
             {options.ejectCdrom && withMedia.length > 0 && <li>CD-ROM media is ejected in VMware for: {withMedia.map((d) => d.name).join(', ')}.</li>}
             {winVms.length > 0 && options.offlineFix !== false && <li>VirtIO drivers are installed into the converted disk of {winVms.length} Windows VM{winVms.length === 1 ? '' : 's'} before upload (virt-v2v). The first boot in VME can restart a few times.</li>}
-            {hostVms.length > 0 && <li><strong>{vmCount(hostVms.length)} finish on the HVM host:</strong> VME starts each new instance once; the job stops it, {multiVms.length ? 'writes the data disks' : ''}{multiVms.length && slesVms.length ? ' and ' : ''}{slesVms.length && options.slesConvert !== false ? 'switches SLES 11 to SATA and e1000' : ''}, then {options.powerAfter === 'off' ? 'leaves it stopped' : 'starts it again'}.</li>}
+            {hostVms.length > 0 && <li><strong>{vmCount(hostVms.length)} finish on the HVM host:</strong> VME starts each new instance once; the job stops it, {[multiVms.length ? 'writes the data disks' : '', (slesVms.length && options.slesConvert !== false) || legacyVms.length ? 'switches disks to SATA and the NIC to e1000' : ''].filter(Boolean).join(' and ')}, then {options.powerAfter === 'off' ? 'leaves it stopped' : 'starts it again'}.</li>}
+            {options.keepStaticIp !== false && <li>Static IP settings are read before the shutdown and set on the new NIC. Do not power the source VM on while the VME copy runs: both would use the same address.</li>}
             {options.powerAfter === 'off' && <li>Instances are stopped after provisioning.</li>}
             <li>Source VMs are not deleted and are not powered on again automatically. Roll back with the button on the Jobs page.</li>
           </ul>

@@ -44,6 +44,12 @@ function vm(
       networkId: n === 'VLAN-110-APP' ? 'dvportgroup-110' : n === 'VLAN-120-DB' ? 'dvportgroup-120' : 'dvportgroup-130', networkName: n,
     })),
     cdroms: [{ key: '3002', label: 'CD/DVD drive 1', media: 'none', connected: false }],
+    committedBytes: Math.round(disks.reduce((t, [gb]) => t + gb, 0) * 0.55 * GiB),
+    guestNet: power === 'POWERED_ON' ? nets.map((_n, i) => ({
+      mac: `00:50:56:aa:bb:${(10 + i).toString(16)}`, dhcp: false,
+      ipv4: [{ address: `10.20.${30 + i}.${Number(id.split('-')[1]) % 250}`, prefix: 24 }],
+      gateway: i === 0 ? '10.20.30.1' : undefined, dns: ['10.20.30.10', '10.20.30.11'], dnsSuffix: 'mir.local',
+    })) : undefined,
     ...opts,
   };
 }
@@ -64,7 +70,18 @@ const VMS: VmDetail[] = [
   vm('vm-111', 'MIR-APP03', 'RHEL_8_64', 'Red Hat Enterprise Linux 8 (64-bit)', 'POWERED_ON', [[40], [100], [100]], ['VLAN-110-APP']),
   // A name with spaces and _ as people type them in vCenter; the instance name gets cleaned.
   vm('vm-112', 'HA-SUSE11-TEST- NMT_Test', 'SLES_11_64', 'SUSE Linux Enterprise 11 (64-bit)', 'POWERED_OFF', [[40]], ['VLAN-120-DB']),
+  // SAP on SUSE HA: both nodes see the SBD disk through multi-writer.
+  vm('vm-113', 'SAP-HA-NODE1', 'SLES_15_64', 'SUSE Linux Enterprise 15 (64-bit)', 'POWERED_ON', [[60], [1]], ['VLAN-120-DB'], {}),
+  vm('vm-114', 'SAP-HA-NODE2', 'SLES_15_64', 'SUSE Linux Enterprise 15 (64-bit)', 'POWERED_ON', [[60], [1]], ['VLAN-120-DB'], {}),
+  vm('vm-115', 'MIR-FS2008R2', 'WINDOWS_7_SERVER_64', 'Microsoft Windows Server 2008 R2 (64-bit)', 'POWERED_ON', [[80]], ['VLAN-130-MGMT']),
+  vm('vm-116', 'MIR-ADSYNC01', 'WINDOWS_9_SERVER_64', 'Microsoft Windows Server 2019 (64-bit)', 'POWERED_ON', [[90]], ['VLAN-130-MGMT']),
+  // A 9 TB file server: 120 GB system disk and a 9 TB data disk.
+  vm('vm-117', 'MIR-FILE9T', 'WINDOWS_9_SERVER_64', 'Microsoft Windows Server 2019 (64-bit)', 'POWERED_OFF', [[120], [9216]], ['VLAN-110-APP']),
 ];
+for (const id of ['vm-113', 'vm-114']) {
+  const v = VMS.find((x) => x.id === id)!;
+  Object.assign(v.disks[1], { vmdkFile: '[DS-PROD-01] SAP-HA-SBD/SAP-HA-SBD.vmdk', path: 'SAP-HA-SBD/SAP-HA-SBD.vmdk', sharing: 'multiwriter' });
+}
 
 const ESXI_VMS: VmDetail[] = [
   vm('vm-201', 'LAB-WEB01', 'UBUNTU_64', 'Ubuntu Linux (64-bit)', 'POWERED_ON', [[30]], ['VM Network'], {}, 'datastore1'),
@@ -94,7 +111,7 @@ export class MockWorkerOps implements WorkerOps {
   async attachExisting(_m: string, fileName: string, slot: ScsiSlot) {
     await sleep(1200);
     const key = this.next++;
-    this.disks.push({ key, fileName, capacityBytes: 0, controllerKey: slot.controllerKey, unitNumber: slot.unitNumber });
+    this.disks.push({ key, fileName, capacityBytes: 0, controllerKey: slot.controllerKey, unitNumber: slot.unitNumber, diskMode: 'independent_nonpersistent' });
     return key;
   }
 
@@ -102,7 +119,7 @@ export class MockWorkerOps implements WorkerOps {
     await sleep(1200);
     const key = this.next++;
     const fileName = `[${datastore}] vmm-worker01/vmm-worker01_${key - 2000}.vmdk`;
-    this.disks.push({ key, fileName, capacityBytes, controllerKey: slot.controllerKey, unitNumber: slot.unitNumber });
+    this.disks.push({ key, fileName, capacityBytes, controllerKey: slot.controllerKey, unitNumber: slot.unitNumber, diskMode: 'independent_persistent' });
     return { key, fileName };
   }
 
@@ -112,6 +129,26 @@ export class MockWorkerOps implements WorkerOps {
     this.disks = this.disks.filter((d) => (fileName ? d.fileName !== fileName : d.key !== key));
     return this.disks.length < before;
   }
+
+  async diskUsers(files: string[], exceptVm: string) {
+    await sleep(300);
+    return VMS.filter((v) => v.id !== exceptVm).flatMap((v) => v.disks.filter((d) => files.includes(d.vmdkFile)).map((d) => ({ vm: v.id, name: v.name, file: d.vmdkFile })));
+  }
+
+  nicsOff = new Set<string>();
+  async setNicsConnected(vmId: string, connected: boolean) {
+    await sleep(400);
+    if (connected) this.nicsOff.delete(vmId); else this.nicsOff.add(vmId);
+    return VMS.find((v) => v.id === vmId)?.nics.length ?? 0;
+  }
+
+  async vmExtras(): Promise<never> { throw new Error('Not used in demo mode'); }
+
+  /** Demo: a HotAdd disk from an earlier, crashed job that the tool has no lease for. */
+  addOrphan() {
+    if (this.disks.some((d) => d.diskMode === 'independent_nonpersistent')) return;
+    this.disks.push({ key: this.next++, fileName: '[DS-PROD-01] MIR-OLD01/MIR-OLD01.vmdk', capacityBytes: 50 * GiB, controllerKey: 1000, unitNumber: 9, diskMode: 'independent_nonpersistent' });
+  }
 }
 
 /**
@@ -120,7 +157,7 @@ export class MockWorkerOps implements WorkerOps {
  */
 export class MockGuestOps implements GuestOps {
   private fixed = new Map<string, Set<string>>();
-  private runs = new Map<number, { vmId: string; fix: boolean; keys: string[]; windows: boolean; disks?: 'before' | 'after'; legacy?: 'before' | 'after' }>();
+  private runs = new Map<number, { vmId: string; fix: boolean; keys: string[]; windows: boolean; snippet?: boolean; disks?: 'before' | 'after'; legacy?: 'before' | 'after' }>();
   private nextPid = 4100;
   private rebootingUntil = new Map<string, number>();
   constructor(
@@ -128,9 +165,23 @@ export class MockGuestOps implements GuestOps {
     private isWindows: (id: string) => boolean,
     private cd: { hasMedia: (id: string) => boolean; eject: (id: string, key: string) => void },
     private isOldLinux: (id: string) => boolean = () => false,
+    private nameOf: (id: string) => string = (id) => id,
   ) {}
 
   async ejectCdrom(vmId: string, key: string) { await sleep(800); this.cd.eject(vmId, key); }
+
+  /** Role detection and the Entra Connect pause, answered from the VM name. */
+  private snippetOutput(vmId: string) {
+    const body = this.snippets.get(vmId) ?? '';
+    const name = this.nameOf(vmId);
+    if (/Set-ADSyncScheduler/.test(body)) return 'SyncCycleEnabled=False\r\n';
+    if (/domainrole/.test(body)) {
+      const dc = /AD01|ADSYNC/i.test(name);
+      const st = (on: boolean) => (on ? '        STATE              : 4  RUNNING\r\n' : '');
+      return `\r\n\r\nDomainRole=${dc ? 4 : 3}\r\n\r\nNTDS:\r\n${st(dc)}DNS:\r\n${st(dc)}ADSYNC:\r\n${st(/ADSYNC/i.test(name))}`;
+    }
+    return /SAP-HA/i.test(name) ? 'ACTIVE:pacemakerd\nACTIVE:corosync\nSBD:config\nDONE\n' : 'DONE\n';
+  }
 
   async status(vmId: string) {
     await sleep(100);
@@ -138,7 +189,11 @@ export class MockGuestOps implements GuestOps {
     return { toolsRunning: on, opsReady: on };
   }
   async makeTempDir(vmId: string) { await sleep(100); return this.isWindows(vmId) ? 'C:\\Windows\\Temp\\vmm-precheck-1' : '/tmp/vmm-precheck-1'; }
-  async upload() { await sleep(300); }
+  private snippets = new Map<string, string>();
+  async upload(vmId: string, _a: GuestAuth, guestPath: string, data: Buffer) {
+    await sleep(300);
+    if (/nl-snippet/.test(guestPath)) this.snippets.set(vmId, data.toString('utf8'));
+  }
   async env() { return 'C:\\Windows'; }
   async removeDir() { await sleep(50); }
   async reboot(vmId: string) {
@@ -153,7 +208,7 @@ export class MockGuestOps implements GuestOps {
     const pid = this.nextPid++;
     const keys = (/(?:-Fix |--fix=)([a-z0-9,]+)/.exec(args)?.[1] ?? '').split(',').filter(Boolean);
     const phase = /(?:--phase=|-Phase )(before|after)/.exec(args)?.[1] as 'before' | 'after' | undefined;
-    this.runs.set(pid, { vmId, fix: keys.length > 0, keys, windows: this.isWindows(vmId), disks: /vme-disks/.test(args) ? phase ?? 'before' : undefined,
+    this.runs.set(pid, { vmId, fix: keys.length > 0, keys, windows: this.isWindows(vmId), snippet: /nl-snippet/.test(args), disks: /vme-disks/.test(args) ? phase ?? 'before' : undefined,
       legacy: /vme-linux-legacy/.test(args) ? phase ?? 'before' : undefined });
     return pid;
   }
@@ -167,6 +222,7 @@ export class MockGuestOps implements GuestOps {
 
   async download(vmId: string) {
     const r = [...this.runs.values()].reverse().find((x) => x.vmId === vmId)!;
+    if (r.snippet) return Buffer.from(this.snippetOutput(vmId));
     if (r.legacy) return Buffer.from(mockLegacyOutput(`vm:${vmId}`, r.legacy, r.keys, vmId, this.isOldLinux(vmId)));
     if (r.disks) return Buffer.from(mockDisksOutput(`vm:${vmId}`, r.windows ? 'windows' : 'linux', r.disks, r.keys, vmId));
     const done = this.fixed.get(vmId) ?? new Set<string>();
@@ -409,7 +465,7 @@ export class MockHvmHost implements HvmHostApi {
     return { changes, backup: `/home/${this.conn.username}/vm-xml/${name}.xml.bak` };
   }
 
-  async writeDisk(_local: string, _file: string, _format: string, onProgress: (pct: number) => void, signal: AbortSignal) {
+  async writeDisk(_local: string, _file: string, _format: string, onProgress: (pct: number) => void, signal: AbortSignal, _timeoutMs?: number) {
     await simulate(10, 300, (i) => onProgress(i * 10), signal);
   }
 
@@ -490,13 +546,14 @@ export class MockSource implements SourceApi {
     this.vms = (conn.kind === 'esxi' ? ESXI_VMS : VMS).map((v) => ({ ...v, sourceId: conn.id, esxiHost: conn.kind === 'esxi' ? conn.host : v.esxiHost }));
     this.power = new Map(this.vms.map((v) => [v.id, v.powerState]));
     this.ops = new MockWorkerOps(conn.kind === 'vcenter');
+    if (conn.kind === 'vcenter') this.ops.addOrphan();
     this.guestOps = new MockGuestOps((id) => this.power.get(id)!, (id) => /WIN/i.test(this.vms.find((v) => v.id === id)?.guestOS ?? ''), {
       hasMedia: (id) => !!this.vms.find((v) => v.id === id)?.cdroms?.some((c) => c.media !== 'none'),
       eject: (id, key) => {
         const c = this.vms.find((v) => v.id === id)?.cdroms?.find((x) => x.key === key);
         if (c) Object.assign(c, { media: 'none', iso: undefined, connected: false });
       },
-    }, (id) => /SLES_11|SLES_10|RHEL_[56]|CENTOS_[56]/i.test(this.vms.find((v) => v.id === id)?.guestOS ?? ''));
+    }, (id) => /SLES_11|SLES_10|RHEL_[56]|CENTOS_[56]/i.test(this.vms.find((v) => v.id === id)?.guestOS ?? ''), (id) => this.vms.find((v) => v.id === id)?.name ?? id);
   }
 
   async test() {
@@ -612,10 +669,16 @@ export class MockVme implements VmeApi {
     return id;
   }
 
-  async uploadVirtualImage(_id: number, _file: string, onProgress: ProgressFn, signal: AbortSignal) {
+  private stored = new Set<number>();
+  async uploadVirtualImage(id: number, _file: string, onProgress: ProgressFn, signal: AbortSignal) {
     const total = 18 * GiB;
     await simulate(10, 350, (i) => onProgress((total * i) / 10, total), signal);
+    // Like a large image: VME keeps the request open while it stores the file, but the image turns Active first.
+    setTimeout(() => this.stored.add(id), 1500);
+    if (/FILE9T/i.test(this.images.get(id)?.name ?? '')) await sleep(60_000, signal);
   }
+
+  async getVirtualImage(id: number) { await sleep(100); return { status: this.stored.has(id) ? 'Active' : 'Saving' }; }
 
   async deleteVirtualImage(id: number) { await sleep(100); this.images.delete(id); }
 
@@ -637,8 +700,14 @@ export class MockVme implements VmeApi {
     if (d) d.state = 'running';
   }
 
+  private failedOnce = new Set<string>();
   async provision(req: ProvisionRequest) {
     await sleep(500);
+    // Demo of Resume: the first provisioning of the 9 TB VM fails like a VME API hiccup.
+    if (/FILE9T/i.test(req.name) && !this.failedOnce.has(req.name)) {
+      this.failedOnce.add(req.name);
+      throw new Error('VME API 500: Internal Server Error (demo failure, click Resume)');
+    }
     const id = this.nextId++;
     this.instances.set(id, 0);
     this.names.set(id, req.name);
@@ -651,6 +720,8 @@ export class MockVme implements VmeApi {
     this.instances.set(id, n);
     const d = mockDomains.get(this.names.get(id) ?? '');
     if (this.stopped.has(id) || d?.state === 'shut off') return { status: 'stopped', ips: [] };
+    // Seen on VME 8.x: the guest runs while the instance stays in "Provisioning - Finalizing".
+    if (/ADSYNC|FILE9T/i.test(this.names.get(id) ?? '')) return { status: 'provisioning', ips: n > 4 ? ['10.20.40.' + (id % 250)] : [] };
     return n < 3 ? { status: 'provisioning', ips: [] } : { status: 'running', ips: ['10.20.40.' + (id % 250)] };
   }
 }

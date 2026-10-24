@@ -41,7 +41,7 @@ export interface HvmHostApi {
   start(name: string): Promise<void>;
   /** SATA disks and an e1000 NIC; original XML kept in ~/vm-xml/<name>.xml.bak (same place as the kit script). */
   convertSataE1000(name: string): Promise<{ changes: string[]; backup: string }>;
-  writeDisk(localQcow2: string, remoteFile: string, format: string, onProgress: (pct: number) => void, signal: AbortSignal): Promise<void>;
+  writeDisk(localQcow2: string, remoteFile: string, format: string, onProgress: (pct: number) => void, signal: AbortSignal, timeoutMs?: number): Promise<void>;
   runKitScript(name: string, content: Buffer, args: string, onOutput: (chunk: string) => void, signal: AbortSignal): Promise<{ code: number | null; output: string }>;
 }
 
@@ -303,7 +303,7 @@ export class RealHvmHost implements HvmHostApi {
     });
   }
 
-  async writeDisk(localQcow2: string, remoteFile: string, format: string, onProgress: (pct: number) => void, signal: AbortSignal) {
+  async writeDisk(localQcow2: string, remoteFile: string, format: string, onProgress: (pct: number) => void, signal: AbortSignal, timeoutMs = 48 * 3600_000) {
     if (!/^(qcow2|raw)$/.test(format)) throw new SshError(`Unsupported volume format "${format}" on the HVM node.`);
     const port = await freePort();
     // Read-only export of the converted disk; the host pulls it through a reverse SSH tunnel, so only port 22 is needed.
@@ -319,12 +319,12 @@ export class RealHvmHost implements HvmHostApi {
         try {
           const src = `nbd://127.0.0.1:${fwd.remotePort}`;
           const r = await s.exec(`qemu-img convert -p -n -W -m 8 -f raw -O ${format} ${shq(src)} ${shq(remoteFile)}`, {
-            sudo: true, signal, timeoutMs: 48 * 3600_000,
+            sudo: true, signal, timeoutMs,
             onData: (t) => { const m = /\((\d+(?:\.\d+)?)\/100%\)[^(]*$/.exec(t); if (m) onProgress(Number(m[1])); },
           });
           if (r.code !== 0) throw new SshError(`qemu-img convert into ${remoteFile} failed: ${(r.err || r.out).replace(/\s*\(\d+\.\d+\/100%\)\s*/g, ' ').trim().slice(-600)}`);
           if (format === 'qcow2') {
-            const c = await s.exec(`qemu-img check ${shq(remoteFile)}`, { sudo: true, timeoutMs: 3600_000 });
+            const c = await s.exec(`qemu-img check ${shq(remoteFile)}`, { sudo: true, timeoutMs: Math.max(3600_000, timeoutMs / 8) });
             if (c.code !== 0) throw new SshError(`qemu-img check reports a problem in ${remoteFile}: ${(c.out || c.err).trim().slice(-400)}`);
           }
         } finally {

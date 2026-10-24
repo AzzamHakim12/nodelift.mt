@@ -6,13 +6,14 @@ import { parseVmdkDescriptor, SUPPORTED_EXTENT_TYPES, type Converter } from './c
 import { ALL_FIX_KEYS } from './fixkeys.js';
 import { describeVirtio, runV2v, v2vStatus, type V2vResult } from './v2v.js';
 import { runWinFix, winfixAvailable, type WinFixResult } from './winfix.js';
-import { guestOsOf, guestOsWarning, runGuestDisks, runGuestLegacy, runGuestPrecheck, type PrecheckProvider } from './precheck.js';
+import { detectGuestRoles, guestOsOf, guestOsWarning, isOldWindows, pauseEntraSync, runGuestDisks, runGuestLegacy, runGuestPrecheck, type PrecheckProvider } from './precheck.js';
+import { describeNic, runGuestNet, staticNics } from './netfix.js';
 import { activeLabels } from './kit.js';
 import { cleanName, instanceNameFor, instanceNameProblem, type NameOptions } from './naming.js';
 import { looseName, matchDataVolumes, type HvmHostApi } from './hvm.js';
 import { resolveSizing, toPlanInfo } from './sizing.js';
 import type { FileAccess, SourceApi } from './source.js';
-import { datastoreAccess, getWorkDir, guestAccounts, jobs, leases, saveSoon, worker } from './store.js';
+import { datastoreAccess, engineSettings, getWorkDir, guestAccounts, jobs, leases, saveSoon, worker } from './store.js';
 import type { ScsiSlot, WorkerVmInfo } from './vim.js';
 import { buildProvisionPayload, buildVirtualImagePayload, type VmeApi } from './vme.js';
 import {
@@ -20,12 +21,14 @@ import {
   vmwareScsiHosts, waitForDiskAt, waitForNewDisk,
 } from './worker.js';
 import type {
-  DiskLease, GuestAccount, GuestPrecheckResult, JobOptions, JobStep, MigrationJob, ResolvedTransfer, SourceConnection, StepId, StepStatus, TargetSpec, TransferPlan, VmDetail,
+  DiskLease, GuestAccount, GuestPrecheckResult, JobOptions, JobStep, MigrationJob, ResolvedTransfer, SourceConnection, SpaceCheck, StepId, StepStatus, TargetSpec, TransferPlan, VmDetail,
 } from './types.js';
 
 const GiB = 1024 ** 3;
 const STEP_ORDER: StepId[] = ['preflight', 'precheck', 'shutdown', 'download', 'convert', 'upload', 'provision', 'hvm', 'cleanup'];
-const PROVISION_TIMEOUT_MS = 30 * 60_000;
+// Settings are in minutes; the demo runs them as seconds so its waits stay short.
+const MINUTE = () => (config.mock ? 1000 : 60_000);
+const TiB = 1024 ** 4;
 
 // Demo mode keeps scratch files in the local folder even if the UI pointed the work dir at a share.
 const workRootDir = () => (config.mock ? config.workDir : getWorkDir());
@@ -46,9 +49,33 @@ export function isSles11(vm: Pick<VmDetail, 'guestOS' | 'guestFullName'>) {
   return /^SLES_?11/i.test(vm.guestOS) || /SUSE Linux Enterprise( Server)? 11\b/i.test(vm.guestFullName ?? '');
 }
 
-/** Work that needs SSH to an HVM node after provisioning: data disks, or the SLES 11 SATA/e1000 switch. */
+/** Windows legacy mode: SATA disks and an e1000 NIC instead of VirtIO (auto: Windows older than Server 2012). */
+export function isWindowsLegacy(vm: Pick<VmDetail, 'guestOS' | 'guestFullName'>, options: Pick<JobOptions, 'windowsLegacy'>) {
+  if (!/WIN/i.test(vm.guestOS) && !/windows/i.test(vm.guestFullName ?? '')) return false;
+  const o = options.windowsLegacy ?? 'auto';
+  return o === 'on' || (o === 'auto' && isOldWindows(vm));
+}
+
+/** Work that needs SSH to an HVM node after provisioning: data disks, or the SATA/e1000 switch (SLES 11, Windows legacy). */
 export function hostWork(vm: VmDetail, options: JobOptions) {
-  return { dataDisks: Math.max(0, vm.disks.length - 1), sles: isSles11(vm) && options.slesConvert !== false };
+  return {
+    dataDisks: Math.max(0, vm.disks.length - 1),
+    sles: isSles11(vm) && options.slesConvert !== false,
+    legacy: isWindowsLegacy(vm, options),
+  };
+}
+
+const needsHost = (w: ReturnType<typeof hostWork>) => w.dataDisks > 0 || w.sles || w.legacy;
+const qcowName = (job: Pick<MigrationJob, 'vmName'>, idx: number) => `${job.vmName.replace(/[^\w.-]+/g, '_')}${idx ? `-disk${idx + 1}` : ''}.qcow2`;
+const fmtDuration = (s: number) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${(s / 3600).toFixed(1)} h`);
+
+/** Throughput of finished jobs on this worker (bytes of disk per second, start to end), newest first. */
+function learnedSpeed(): { bps: number; jobs: number } | null {
+  const done = jobs.all().filter((j) => j.status === 'done' && j.startedAt && j.endedAt && j.snapshot && !j.options.dryRun).slice(0, 5);
+  const rates = done.map((j) => j.snapshot!.disks.reduce((t, d) => t + d.capacityBytes, 0) / Math.max(60, (Date.parse(j.endedAt!) - Date.parse(j.startedAt!)) / 1000));
+  if (!rates.length) return null;
+  rates.sort((a, b) => a - b);
+  return { bps: rates[Math.floor(rates.length / 2)], jobs: rates.length };
 }
 
 const dataVolumesOf = (vm: VmDetail) => vm.disks.slice(1).map((d, i) => ({ name: `data-${i + 1}`, sizeGB: Math.ceil(d.capacityBytes / GiB) }));
@@ -59,7 +86,7 @@ type DiskSource =
   | { kind: 'device'; dev: string }
   | { kind: 'http'; fa: FileAccess };
 
-interface RunCtx { leaseIds: string[]; workDir: string; tempdisk?: string }
+interface RunCtx { leaseIds: string[]; workDir: string; tempdisk?: string; spaceStop?: string; converted?: boolean }
 
 export interface EngineDeps {
   source: (id: string) => SourceApi;
@@ -125,66 +152,92 @@ export class Engine {
     this.controllers.get(id)?.abort();
   }
 
-  /** A job that failed on the HVM host step can repeat just that step: the instance in VME is kept and reused. */
-  canResumeHost(job: MigrationJob): { ok: boolean; reason?: string; files: string[] } {
+  /**
+   * Where a failed job can pick up again without reading the source VM a second time: the upload (converted
+   * files still on the worker), the provisioning wait (instance already created), or the HVM host step.
+   */
+  canResume(job: MigrationJob): { ok: boolean; from?: 'upload' | 'provision' | 'hvm'; reason?: string; files: string[]; workDir?: string; lease?: DiskLease } {
     const files: string[] = [];
-    if (job.status !== 'failed' || this.getStep(job, 'hvm').status !== 'failed') return { ok: false, reason: 'Only a job that failed at the HVM host step can resume there.', files };
-    if (!job.result?.instanceId || !job.result.instanceName || !job.snapshot) return { ok: false, reason: 'The job has no VME instance to finish.', files };
+    if (job.status !== 'failed') return { ok: false, reason: 'Only a failed job can resume.', files };
+    if (!job.snapshot) return { ok: false, reason: 'The job has no record of the source VM.', files };
+    const failed = job.steps.find((s) => s.status === 'failed')?.id;
+    const order: StepId[] = ['upload', 'provision', 'hvm'];
+    if (!failed || !order.includes(failed)) return { ok: false, reason: 'The job did not get past the convert step; run it again.', files };
     const vm = job.snapshot;
-    if (hostWork(vm, job.options).dataDisks) {
-      const dir = path.join(workRootDir(), job.id);
-      for (let idx = 1; idx < vm.disks.length; idx++) files.push(path.join(dir, `${job.vmName.replace(/[^\w.-]+/g, '_')}-disk${idx + 1}.qcow2`));
-      const missing = files.filter((f) => !fs.existsSync(f));
-      if (missing.length) return { ok: false, reason: `The converted data disks are no longer on the worker (${missing.map((f) => path.basename(f)).join(', ')}). Delete the instance in VME and run the migration again.`, files };
+    let from = failed as 'upload' | 'provision' | 'hvm';
+    if (from === 'provision' && !job.result?.instanceId && !job.result?.virtualImageId) from = 'upload';
+    if (from === 'hvm' && (!job.result?.instanceId || !job.result.instanceName)) return { ok: false, reason: 'The job has no VME instance to finish.', files };
+    // Converted files: in the work folder, or on a temporary vdisk kept for this job.
+    const lease = leases.all().find((l) => l.jobId === job.id && l.kind === 'tempdisk' && l.keep);
+    const dir = lease?.mountPath ?? path.join(workRootDir(), job.id);
+    const need = from === 'upload' ? vm.disks.map((_d, i) => i) : job.result?.hostDone || !hostWork(vm, job.options).dataDisks ? [] : vm.disks.map((_d, i) => i).filter((i) => i > 0);
+    for (const i of need) files.push(path.join(dir, qcowName(job, i)));
+    const missing = config.mock ? [] : files.filter((f) => !fs.existsSync(f));
+    if (missing.length) {
+      const where = lease ? `the kept temporary vdisk (${lease.fileName}${lease.bootId !== bootId() ? ', not mounted since the worker restarted' : ''})` : 'the work folder';
+      return { ok: false, reason: `The converted files are no longer in ${where}: ${missing.map((f) => path.basename(f)).join(', ')}. ${job.result?.instanceId ? 'Delete the instance in VME and run' : 'Run'} the migration again.`, files };
     }
-    return { ok: true, files };
+    return { ok: true, from, files, workDir: dir, lease };
   }
 
-  resumeHost(id: string) {
+  /** Kept for the API name used by 0.6 to 0.8. */
+  resumeHost(id: string) { return this.resume(id); }
+
+  resume(id: string) {
     const job = jobs.get(id);
     if (!job) throw new Error('Job not found');
-    const can = this.canResumeHost(job);
+    const can = this.canResume(job);
     if (!can.ok) throw new Error(can.reason);
     const vm = job.snapshot!;
+    const from = can.from!;
     const ac = new AbortController();
     this.controllers.set(job.id, ac);
     job.status = 'running';
     job.error = undefined;
     job.endedAt = undefined;
-    for (const st of job.steps) if (st.id === 'hvm' || st.id === 'cleanup') Object.assign(st, { status: 'pending', detail: undefined, progress: undefined, startedAt: undefined, endedAt: undefined });
-    this.log(job, 'info', 'Resuming at the HVM host step. The instance created earlier in VME is reused.');
+    const reset = STEP_ORDER.slice(STEP_ORDER.indexOf(from));
+    for (const st of job.steps) if (reset.includes(st.id)) Object.assign(st, { status: 'pending', detail: undefined, progress: undefined, startedAt: undefined, endedAt: undefined });
+    const what = {
+      upload: 'the upload (the converted files are reused)',
+      provision: job.result?.instanceId ? 'the provisioning wait (the instance in VME is reused)' : `provisioning (virtual image #${job.result?.virtualImageId} is reused)`,
+      hvm: 'the HVM host step (the instance in VME is reused)',
+    }[from];
+    this.log(job, 'info', `Resuming at ${what}.`);
     this.emitNow(job);
+    const ctx: RunCtx = { leaseIds: can.lease ? [can.lease.id] : [], workDir: can.workDir!, tempdisk: can.lease?.id, converted: true };
+    if (can.lease) leases.update(can.lease.id, { keep: false });
+    const qcow2s = vm.disks.map((_d, i) => path.join(ctx.workDir, qcowName(job, i)));
     void (async () => {
-      const workDir = path.join(workRootDir(), job.id);
       try {
-        await this.step(job, 'hvm', () => this.finishOnHost(job, vm, can.files, ac.signal));
-        await this.step(job, 'cleanup', async () => {
-          if (job.options.keepWorkFiles || !fs.existsSync(workDir)) { this.setStep(job, 'cleanup', { detail: fs.existsSync(workDir) ? `Work files kept in ${workDir}` : 'Nothing left to delete' }); return; }
-          fs.rmSync(workDir, { recursive: true, force: true });
-          this.setStep(job, 'cleanup', { detail: 'Work files deleted' });
-        });
-        job.status = 'done';
-        this.log(job, 'info', `Done. VME instance #${job.result!.instanceId} (${job.result!.instanceStatus}).`);
+        await this.finishFrom(job, vm, qcow2s, ctx, ac.signal, from);
       } catch (e) {
-        const cancelled = e instanceof Cancelled || ac.signal.aborted;
-        job.status = cancelled ? 'cancelled' : 'failed';
-        job.error = cancelled ? 'Cancelled by the user' : (e as Error).message;
-        for (const st of job.steps) if (st.status === 'pending') st.status = 'skipped';
-        this.log(job, cancelled ? 'warn' : 'error', job.error);
+        this.failJob(job, e, ac.signal, ctx);
       } finally {
-        job.endedAt = now();
-        this.controllers.delete(job.id);
-        this.emitNow(job);
+        await this.endJob(job, ctx);
       }
     })();
     return job;
   }
 
-  /** Rollback helper: start the source VM again (explicit user action only). */
-  async powerOnSource(id: string) {
+  /**
+   * Rollback helper: start the source VM again (explicit user action only). Once the copy exists in VME the two share
+   * an IP; a domain controller that ran in both places needs more than that (USN rollback), so it asks for a second confirmation.
+   */
+  async powerOnSource(id: string, confirm: { ipConflict?: boolean; dcCopyGone?: boolean } = {}) {
     const job = jobs.get(id);
     if (!job) throw new Error('Job not found');
     if (job.status === 'running' || job.status === 'queued') throw new Error('Wait for the job to finish, or cancel it first');
+    if (job.result?.instanceId && job.result.roles?.dc && !confirm.dcCopyGone) {
+      throw new Error(`This is a domain controller and instance #${job.result.instanceId} exists in VME. Delete that instance, or make sure it never started, before the source runs again.`);
+    }
+    if (job.result?.instanceId && !confirm.ipConflict) {
+      throw new Error(`Instance #${job.result.instanceId} in VME has the same IP address. Stop or delete it first, then confirm.`);
+    }
+    if (job.result?.sourceNicsDisconnected) {
+      await this.deps.source(job.sourceId ?? 'vc').workerOps().setNicsConnected(job.vmId, true);
+      job.result.sourceNicsDisconnected = false;
+      this.log(job, 'info', 'Source VM NICs connected again.');
+    }
     // A source disk still attached to the worker keeps the VMDK locked.
     for (const l of leases.all().filter((x) => x.jobId === job.id && x.kind === 'hotadd')) {
       await this.releaseLease(l, job);
@@ -303,6 +356,39 @@ export class Engine {
     else if (!tools.root || !tools.mkfs) plan.tempdisk = no('Needs root and mkfs.ext4 on the worker.');
     else plan.tempdisk = yes(`Thin vdisk of ${fmtGiB(plan.needBytes)} on ${tds}, deleted after the job.`);
 
+    // Space: a thin temp disk fills with the converted data; a VMFS datastore that reaches 100% pauses every VM on it.
+    const set = engineSettings.get();
+    plan.space = [];
+    const used = vm.committedBytes ? Math.min(total, vm.committedBytes) : undefined;
+    const estimate = plan.transfer === 'export' ? plan.needBytes : Math.ceil((used ?? total) * 1.05) + 2 * GiB;
+    if (tds && plan.tempdisk.ok) {
+      const ds = await src.listDatastores().then((l) => l.find((d) => d.name === tds), () => undefined);
+      const check: SpaceCheck = { where: `Temp disk on ${tds}`, needBytes: estimate, freeBytes: ds?.freeBytes, capacityBytes: ds?.capacityBytes, verdict: 'not-checked', note: '' };
+      if (!ds?.freeBytes || !ds.capacityBytes) check.note = 'vCenter did not report free space for this datastore.';
+      else {
+        const left = ds.freeBytes - estimate;
+        const floor = ds.capacityBytes * (set.datastoreFloorPercent / 100);
+        const basis = used ? `the VM uses ${fmtGiB(used)}` : 'used space unknown, full disk size assumed';
+        if (left < floor) {
+          check.verdict = 'blocked';
+          check.note = `Needs up to ~${fmtGiB(estimate)} (${basis}), ${fmtGiB(ds.freeBytes)} free. That would leave less than ${set.datastoreFloorPercent}% of ${tds} free, and other VMs on it could pause.`;
+          plan.tempdisk = no(`${check.where}: ${check.note}`);
+        } else if (left < floor * 2) {
+          check.verdict = 'tight';
+          check.note = `Needs up to ~${fmtGiB(estimate)} (${basis}), ${fmtGiB(ds.freeBytes)} free. Tight: the job stops if free space drops below ${set.datastoreStopPercent}%.`;
+        } else {
+          check.verdict = 'ok';
+          check.note = `Needs up to ~${fmtGiB(estimate)} (${basis}), ${fmtGiB(ds.freeBytes)} free.`;
+        }
+      }
+      plan.space.push(check);
+    }
+    const sp = learnedSpeed();
+    if (sp) plan.estimate = { seconds: Math.round(total / sp.bps), basis: `speed of the last ${sp.jobs} finished job(s) on this worker, by disk size` };
+    if (total >= TiB && (options.compress ?? 'off') !== 'off') {
+      notes.push(`The disks add up to ${fmtGiB(total)}: qcow2 compression costs CPU on every byte and saves little on data disks. Consider compression off.`);
+    }
+
     const wantWork = options.workTarget ?? 'auto';
     if (wantWork === 'tempdisk') {
       if (plan.tempdisk.ok) plan.workTarget = 'tempdisk';
@@ -316,6 +402,9 @@ export class Engine {
     } else {
       plan.workTarget = 'tempdisk';
       notes.push('The work folder is too small, using the temporary vdisk.');
+    }
+    if (plan.workTarget === 'folder' && wantWork !== 'folder' && !plan.folder.ok && !plan.tempdisk.ok && plan.space.some((c) => c.verdict === 'blocked')) {
+      notes.push(`The temporary vdisk is not an option: ${plan.tempdisk.reason}`);
     }
     return plan;
   }
@@ -357,42 +446,75 @@ export class Engine {
 
       await this.step(job, 'shutdown', () => this.shutdown(job, vm, signal));
       const qcow2s = await this.readDisks(job, vm, plan, ctx, signal);
-      await this.step(job, 'upload', () => this.upload(job, vm, qcow2s[0], signal));
-      await this.step(job, 'provision', () => this.provision(job, vm, signal));
-      const work = hostWork(vm, job.options);
-      if (work.dataDisks || work.sles) await this.step(job, 'hvm', () => this.finishOnHost(job, vm, qcow2s.slice(1), signal));
-      else this.setStep(job, 'hvm', { status: 'skipped', detail: 'Not needed: one disk, no SATA switch' });
-      await this.step(job, 'cleanup', async () => {
-        if (ctx.tempdisk) {
-          await this.releaseJobLeases(job, ctx, 'tempdisk');
-          this.setStep(job, 'cleanup', { detail: 'Temporary vdisk detached and deleted' });
-          return;
-        }
-        if (job.options.keepWorkFiles) { this.setStep(job, 'cleanup', { detail: `Work files kept in ${ctx.workDir}` }); return; }
-        fs.rmSync(ctx.workDir, { recursive: true, force: true });
-        this.setStep(job, 'cleanup', { detail: 'Work files deleted' });
-      });
-
-      job.status = 'done';
-      this.log(job, 'info', `Done. VME instance #${job.result.instanceId} (${job.result.instanceStatus}).`);
+      await this.finishFrom(job, vm, qcow2s, ctx, signal, 'upload');
     } catch (e) {
-      const cancelled = e instanceof Cancelled || signal.aborted;
-      job.status = cancelled ? 'cancelled' : 'failed';
-      job.error = cancelled ? 'Cancelled by the user' : (e as Error).message;
-      for (const s of job.steps) if (s.status === 'pending') s.status = 'skipped';
-      this.log(job, cancelled ? 'warn' : 'error', job.error);
-      if (job.result?.sourcePoweredOff) {
-        this.log(job, 'warn', 'The source VM is powered off. Use "Power on source VM" to roll back.');
-      }
-      if (!ctx.tempdisk && fs.existsSync(ctx.workDir)) this.log(job, 'info', `Work files kept for troubleshooting: ${ctx.workDir}`);
+      this.failJob(job, e, signal, ctx);
     } finally {
-      // Attached disks never outlive the job: a source disk left on the worker locks the source VM.
-      await this.releaseJobLeases(job, ctx);
-      job.endedAt = now();
-      this.controllers.delete(job.id);
-      this.emitNow(job);
-      this.pump();
+      await this.endJob(job, ctx);
     }
+  }
+
+  /** Upload, provision, host step and cleanup: the part of a job that Resume can repeat. */
+  private async finishFrom(job: MigrationJob, vm: VmDetail, qcow2s: string[], ctx: RunCtx, signal: AbortSignal, from: 'upload' | 'provision' | 'hvm') {
+    if (from === 'upload') await this.step(job, 'upload', () => this.upload(job, vm, qcow2s[0], signal));
+    if (from === 'upload') await this.step(job, 'provision', () => this.provision(job, vm, signal));
+    else if (from === 'provision') {
+      await this.step(job, 'provision', () => (job.result!.instanceId
+        ? this.afterProvision(job, vm, job.result!.instanceId, job.result!.instanceName!, signal)
+        : this.provision(job, vm, signal)));
+    }
+    const work = hostWork(vm, job.options);
+    if (needsHost(work)) await this.step(job, 'hvm', () => this.finishOnHost(job, vm, qcow2s.slice(1), signal));
+    else this.setStep(job, 'hvm', { status: 'skipped', detail: 'Not needed: one disk, no SATA switch' });
+    await this.step(job, 'cleanup', async () => {
+      if (ctx.tempdisk) {
+        await this.releaseJobLeases(job, ctx, 'tempdisk');
+        this.setStep(job, 'cleanup', { detail: 'Temporary vdisk detached and deleted' });
+        return;
+      }
+      if (job.options.keepWorkFiles || !fs.existsSync(ctx.workDir)) { this.setStep(job, 'cleanup', { detail: fs.existsSync(ctx.workDir) ? `Work files kept in ${ctx.workDir}` : 'Nothing left to delete' }); return; }
+      fs.rmSync(ctx.workDir, { recursive: true, force: true });
+      this.setStep(job, 'cleanup', { detail: 'Work files deleted' });
+    });
+    job.status = 'done';
+    job.result!.resumable = false;
+    this.log(job, 'info', `Done. VME instance #${job.result!.instanceId} (${job.result!.instanceStatus}).`);
+  }
+
+  private failJob(job: MigrationJob, e: unknown, signal: AbortSignal, ctx: RunCtx) {
+    const cancelled = e instanceof Cancelled || signal.aborted;
+    job.status = cancelled ? 'cancelled' : 'failed';
+    job.error = cancelled ? 'Cancelled by the user' : (e as Error).message;
+    for (const s of job.steps) if (s.status === 'pending') s.status = 'skipped';
+    this.log(job, cancelled ? 'warn' : 'error', job.error);
+    if (job.result?.sourcePoweredOff) {
+      this.log(job, 'warn', 'The source VM is powered off. Use "Power on source VM" to roll back.');
+    }
+    // The converted files are the expensive part of a big VM: keep them so the job can resume.
+    const keep = !cancelled && ctx.converted && engineSettings.get().keepTempDiskOnFailure;
+    if (ctx.tempdisk && keep) {
+      leases.update(ctx.tempdisk, { keep: true });
+      ctx.leaseIds = ctx.leaseIds.filter((x) => x !== ctx.tempdisk);
+      job.result!.resumable = true;
+      this.log(job, 'info', 'The temporary vdisk with the converted files is kept, so this job can resume. If you will not resume it, detach it on the Worker page.');
+    } else if (!ctx.tempdisk && fs.existsSync(ctx.workDir)) {
+      if (ctx.converted) job.result!.resumable = true;
+      this.log(job, 'info', `Work files kept${ctx.converted ? ' for Resume' : ' for troubleshooting'}: ${ctx.workDir}`);
+    }
+  }
+
+  private async endJob(job: MigrationJob, ctx: RunCtx) {
+    // Attached disks never outlive the job: a source disk left on the worker locks the source VM.
+    await this.releaseJobLeases(job, ctx);
+    const left = leases.all().filter((l) => l.jobId === job.id && !l.keep);
+    if (left.length) {
+      job.result = { ...(job.result ?? {}), leftoverDisks: left.map((l) => l.fileName) };
+      this.log(job, 'warn', `Still attached to the worker: ${left.map((l) => l.fileName).join(', ')}. Detach on the Worker page (the source VM stays locked while its disk is attached).`);
+    }
+    job.endedAt = now();
+    this.controllers.delete(job.id);
+    this.emitNow(job);
+    this.pump();
   }
 
   private async step<T>(job: MigrationJob, id: StepId, fn: () => Promise<T>): Promise<T> {
@@ -436,6 +558,16 @@ export class Engine {
     if (vm.disks.length === 0) errors.push('The VM has no disks.');
     if (vm.disks.some((d) => d.isSnapshotDelta)) errors.push('The VM still has snapshots. Delete or consolidate them in vCenter first.');
     if (vm.disks.some((d) => !d.vmdkFile)) errors.push('A disk has no VMDK file (RDM or raw?). Not supported.');
+    // Shared disks (SAP on SUSE HA, SBD, cluster data): the partner keeps writing, and VME gets two private copies.
+    const shared = vm.disks.filter((d) => d.vmdkFile && (d.sharing === 'multiwriter' || (d.sharedBus && d.sharedBus !== 'noSharing')));
+    if (shared.length) {
+      const users = await this.deps.source(job.sourceId ?? 'vc').workerOps().diskUsers(shared.map((d) => d.vmdkFile), vm.id).catch(() => []);
+      for (const d of shared) {
+        const how = d.sharing === 'multiwriter' ? 'multi-writer' : `SCSI bus sharing (${d.sharedBus})`;
+        const with_ = [...new Set(users.filter((u) => u.file === d.vmdkFile).map((u) => u.name))];
+        errors.push(`${d.label} is shared (${how})${with_.length ? ` with ${with_.join(', ')}` : ''}. Shared disks are not migrated by this tool: move the cluster as a project (see the Guide, Clusters and shared disks).`);
+      }
+    }
     if (vm.powerState === 'SUSPENDED') errors.push('The VM is suspended. Resume it and shut it down first.');
     if (vm.powerState === 'POWERED_ON' && !job.options.allowShutdown) {
       const msg = 'The VM is powered on and "Allow shutdown" is not ticked.';
@@ -447,7 +579,7 @@ export class Engine {
     }
 
     if (job.options.compress === 'zstd' && !(await detectTools()).qemuZstd) errors.push('qemu-img on the worker does not support zstd. Pick zlib or turn compression off.');
-    if (guestOsOf(vm) === 'windows' && job.options.offlineFix !== false) {
+    if (guestOsOf(vm) === 'windows' && job.options.offlineFix !== false && !isWindowsLegacy(vm, job.options)) {
       const [vs, wf] = await Promise.all([v2vStatus(), winfixAvailable()]);
       const missing = !vs.ok ? vs.reason : !wf.ok ? wf.reason : null;
       if (missing) {
@@ -459,9 +591,9 @@ export class Engine {
       }
     }
     const work = hostWork(vm, job.options);
-    if (work.dataDisks || work.sles) {
-      const why = [work.dataDisks ? `${work.dataDisks} data disk(s) are written into the instance's volumes` : '', work.sles ? 'SLES 11 needs SATA disks and an e1000 NIC' : '']
-        .filter(Boolean).join(', and ');
+    if (needsHost(work)) {
+      const why = [work.dataDisks ? `${work.dataDisks} data disk(s) are written into the instance's volumes` : '', work.sles ? 'SLES 11 needs SATA disks and an e1000 NIC' : '',
+        work.legacy ? 'Windows legacy mode needs SATA disks and an e1000 NIC' : ''].filter(Boolean).join(', and ');
       const hosts = this.deps.hvm();
       if (!hosts.length) {
         const msg = `This VM needs an HVM host: ${why}, both over SSH to a VME node. Add one under Connections, HVM hosts.`;
@@ -481,9 +613,47 @@ export class Engine {
         }
       }
     }
+    if (work.legacy) {
+      this.log(job, 'info', `Windows legacy mode: ${isOldWindows(vm) ? 'this Windows is older than Server 2012, so ' : ''}the instance gets SATA disks and an e1000 NIC instead of VirtIO, and no VirtIO drivers are injected.`);
+    } else if (guestOsOf(vm) === 'windows' && isOldWindows(vm)) {
+      warns.push('Windows older than Server 2012 with legacy mode off: current virtio-win has no drivers for it and the precheck needs PowerShell 3.0. Expect a boot failure on VME.');
+    }
+    // Static addresses are read now, while VMware Tools still answers; the convert step puts them back.
+    const fixed = staticNics(vm.guestNet);
+    if (job.options.keepStaticIp !== false) {
+      if (fixed.length) {
+        job.result!.network = fixed;
+        this.log(job, 'info', `Static IP to carry over: ${fixed.map((n, i) => `NIC ${i + 1} ${describeNic(n)}`).join('; ')}.`);
+      } else if (vm.powerState !== 'POWERED_ON') {
+        warns.push('The VM is powered off, so its IP settings could not be read. Set the address on the new NIC by hand after the first boot.');
+      } else if (!vm.guestNet?.length) {
+        warns.push('VMware Tools did not report the IP settings. Set the address on the new NIC by hand after the first boot.');
+      } else {
+        this.log(job, 'info', 'The guest uses DHCP: nothing to carry over.');
+      }
+    }
     if (isSles11(vm) && job.options.slesConvert === false) warns.push('SLES 11 without the SATA/e1000 switch: the instance will most likely not boot on VirtIO. Switch it later from Toolkit, SLES 11 convert.');
 
     const plan = await this.plan(job.sourceId ?? 'vc', vm, job.options);
+    // VME side: the datastore that holds the new volumes.
+    if (typeof t.datastoreId === 'number' && t.cloudId) {
+      const dsList = await this.deps.vme().cloudOptions(t.cloudId).then((o) => o.datastores, () => []);
+      const ds = dsList.find((d) => d.id === t.datastoreId);
+      const free = Number((ds?.extra as { freeBytes?: number } | undefined)?.freeBytes ?? NaN);
+      const need = vm.committedBytes ?? vm.disks.reduce((x, d) => x + d.capacityBytes, 0);
+      const check: SpaceCheck = { where: `VME datastore ${ds?.name ?? t.datastoreId}`, needBytes: need, freeBytes: Number.isFinite(free) ? free : undefined, verdict: 'not-checked', note: 'VME did not report free space for this datastore.' };
+      if (Number.isFinite(free)) {
+        check.verdict = free < need ? 'tight' : 'ok';
+        check.note = `The VM uses about ${fmtGiB(need)}, ${fmtGiB(free)} free.${free < need ? ' Possibly not enough: volumes grow as the data is written.' : ''}`;
+        if (free < need) warns.push(`${check.where}: ${check.note}`);
+      }
+      plan.space = [...(plan.space ?? []), check];
+    }
+    for (const c of plan.space ?? []) if (c.verdict === 'tight' && c.where.startsWith('Temp disk') && plan.workTarget === 'tempdisk') warns.push(`${c.where}: ${c.note}`);
+    if (plan.estimate) {
+      job.result!.estimate = plan.estimate;
+      this.log(job, 'info', `Estimated duration: about ${fmtDuration(plan.estimate.seconds)} (${plan.estimate.basis}). The source VM is off for most of it.`);
+    }
     if (plan.error) errors.push(plan.error);
     else {
       job.result!.transfer = plan.transfer!;
@@ -491,7 +661,7 @@ export class Engine {
       job.result!.readFrom = plan.readFrom;
       const where = plan.workTarget === 'tempdisk' ? 'the temporary vdisk' : `work folder ${getWorkDir()}`;
       this.log(job, 'info', `Transfer: ${TRANSFER_LABEL[plan.transfer!]} from ${plan.readFrom}, staged in ${where}.`);
-      plan.notes.forEach((n) => (n.startsWith('The qcow2 files can grow') ? warns.push(n) : this.log(job, 'info', n)));
+      plan.notes.forEach((n) => (/^The qcow2 files can grow|compression costs CPU|temporary vdisk is not an option/.test(n) ? warns.push(n) : this.log(job, 'info', n)));
     }
 
     const osWarn = guestOsWarning(vm);
@@ -513,6 +683,7 @@ export class Engine {
 
   private async runPrecheck(job: MigrationJob, vm: VmDetail, signal: AbortSignal) {
     await this.runKitPrecheck(job, vm, signal);
+    await this.checkRoles(job, vm, signal);
     const os = guestOsOf(vm);
     const run = (fn: typeof runGuestDisks) => (account: GuestAccount, fixKeys?: string[]) =>
       fn({ guest: this.deps.source(job.sourceId ?? 'vc').guest(), vm, account, fixKeys, signal });
@@ -619,6 +790,15 @@ export class Engine {
     };
 
     const os = guestOsOf(vm);
+    // PowerShell 2.0 cannot run the kit, and an old Windows on legacy mode does not need its VirtIO checks.
+    if (os === 'windows' && isOldWindows(vm)) {
+      if (isWindowsLegacy(vm, job.options)) {
+        this.setStep(job, 'precheck', { status: 'skipped', detail: 'Windows legacy mode: no VirtIO precheck needed' });
+        this.log(job, 'info', 'Kit precheck not run: it needs PowerShell 3.0, and legacy mode boots on SATA and e1000, which this Windows already has drivers for.');
+        return;
+      }
+      return problem('This Windows is older than Server 2012: the precheck needs PowerShell 3.0 or later. Turn on Windows legacy mode, or install SP1, KB4474419 and WMF 5.1 first.');
+    }
     const accountId = os === 'windows' ? job.options.guestAccountWindows : job.options.guestAccountLinux;
     const account = accountId ? guestAccounts.get(accountId) : undefined;
     if (!account) return problem(`No ${os === 'windows' ? 'Windows' : 'Linux'} guest account picked. Add one on the Connections page, under Guest accounts.`);
@@ -683,6 +863,38 @@ export class Engine {
     });
   }
 
+  /**
+   * Roles that change how a VM may move: a domain controller (USN rollback if the source comes back), Entra Connect
+   * (two sync servers overwrite each other) and Pacemaker cluster nodes (shared disks, fencing).
+   */
+  private async checkRoles(job: MigrationJob, vm: VmDetail, signal: AbortSignal) {
+    if ((job.options.precheckMode ?? 'skip') === 'skip' || process.env.VMM_PRECHECK_CMD) return;
+    const os = guestOsOf(vm);
+    const account = guestAccounts.get((os === 'windows' ? job.options.guestAccountWindows : job.options.guestAccountLinux) ?? '');
+    if (!account || vm.powerState !== 'POWERED_ON') return;
+    let roles;
+    try {
+      roles = await detectGuestRoles(this.deps.source(job.sourceId ?? 'vc').guest(), vm, account, signal);
+    } catch (e) {
+      if (signal.aborted) throw new Cancelled();
+      this.log(job, 'warn', `Role check could not run: ${(e as Error).message}. If this VM is a domain controller, Entra Connect server or cluster node, stop here and read the Guide first.`);
+      return;
+    }
+    job.result!.roles = { dc: roles.dc, dns: roles.dns, adsync: roles.adsync, cluster: roles.cluster };
+    if (roles.detail.length) this.log(job, 'info', `Roles found in the guest: ${roles.detail.join(', ')}.`);
+    if (roles.cluster) {
+      throw new StepFailure('This VM is a Pacemaker/SBD cluster node. Moving one node while the other keeps running breaks the cluster and its shared disks. Move the cluster as a project (see the Guide, Clusters and shared disks).');
+    }
+    if (roles.dc) {
+      if (!staticNics(vm.guestNet).length) this.log(job, 'warn', 'Domain controller without a static address read from VMware Tools: clients find it by IP. Check the address before the first boot.');
+      if (job.options.keepStaticIp === false) {
+        throw new StepFailure('Domain controller: "Keep the static IP" is off. Clients and DNS depend on its address; turn the option on.');
+      }
+      this.log(job, 'warn', 'Domain controller: after the shutdown its NICs are disconnected in vSphere, and the source must never run again next to the copy (USN rollback). For production, adding a new DC on VME and demoting this one is the safer path.');
+    }
+    if (roles.adsync) this.log(job, 'warn', 'Entra Connect: only one sync server may run per tenant. The sync scheduler is paused before the shutdown; turn it back on in the new VM once it is checked (Set-ADSyncScheduler -SyncCycleEnabled $true).');
+  }
+
   private async ejectCdroms(job: MigrationJob, vm: VmDetail) {
     // Read again: the drive may have changed since the job was created.
     const fresh = await this.deps.source(job.sourceId ?? 'vc').getVm(vm.id).catch(() => vm);
@@ -744,6 +956,37 @@ export class Engine {
     if (r.uefi && job.result) this.log(job, 'info', 'virt-v2v: this disk needs UEFI in VME.');
   }
 
+  /**
+   * On the converted system disk: inbox SATA drivers boot-start (Windows legacy mode), and the static IP of the source
+   * VM put back for the new NIC. A failed IP step is a warning: the address can be set by hand; a failed legacy step is not.
+   */
+  private async prepareGuest(job: MigrationJob, vm: VmDetail, qcow2: string, legacy: boolean, signal: AbortSignal) {
+    const nics = job.options.keepStaticIp !== false ? job.result?.network ?? [] : [];
+    if (!legacy && !nics.length) return;
+    const avail = await winfixAvailable();
+    if (!avail.ok) {
+      if (legacy) throw new StepFailure(`Windows legacy mode cannot prepare the disk: ${avail.reason}.`);
+      this.log(job, 'warn', `Static IP not carried over: ${avail.reason}. Set the address by hand after the first boot.`);
+      return;
+    }
+    this.setStep(job, 'convert', { detail: `${legacy ? 'Making the SATA drivers boot-start' : ''}${legacy && nics.length ? ' and ' : ''}${nics.length ? 'carrying over the static IP' : ''}...` });
+    try {
+      const r = await runGuestNet(qcow2, { nics, legacy, os: guestOsOf(vm) }, signal, () => {});
+      for (const c of r.changes) this.log(job, 'info', `Converted disk: ${c}.`);
+      for (const w of r.warnings) this.log(job, 'warn', w);
+      if (r.status === 'fail') throw new Error(r.error ?? 'unknown error');
+      if (legacy) job.result!.legacyBus = true;
+      if (nics.length) {
+        job.result!.networkApplied = r.changes.length ? (guestOsOf(vm) === 'windows' ? 'Set by a first-boot service in Windows' : 'Linux configuration adjusted on the disk') : 'Nothing needed changing';
+        this.log(job, 'info', 'After the first boot, check the address on the new NIC. If it is wrong, the source settings are in this log.');
+      }
+    } catch (e) {
+      if (signal.aborted) throw new Cancelled();
+      if (legacy) throw new StepFailure(`Windows legacy mode: preparing the disk failed: ${(e as Error).message}. The image was not uploaded; power the source VM back on with the rollback button.`);
+      this.log(job, 'warn', `Static IP not carried over: ${(e as Error).message}. Set it by hand after the first boot.`);
+    }
+  }
+
   /** Reboot through VMware Tools and wait until Guest Operations answer again. */
   private async rebootAndWait(job: MigrationJob, guest: ReturnType<SourceApi['guest']>, vmId: string, signal: AbortSignal) {
     await guest.reboot(vmId);
@@ -764,6 +1007,18 @@ export class Engine {
 
   private async shutdown(job: MigrationJob, vm: VmDetail, signal: AbortSignal) {
     const src = this.deps.source(job.sourceId ?? 'vc');
+    if (job.result?.roles?.adsync && job.options.pauseEntraSync !== false) {
+      const account = guestAccounts.get(job.options.guestAccountWindows ?? '');
+      this.setStep(job, 'shutdown', { detail: 'Pausing the Entra Connect sync scheduler...' });
+      try {
+        if (!account) throw new Error('no Windows guest account picked');
+        job.result.entraPaused = await pauseEntraSync(src.guest(), vm, account, signal);
+        this.log(job, job.result.entraPaused ? 'info' : 'warn', job.result.entraPaused ? 'Entra Connect sync scheduler paused (SyncCycleEnabled False).' : 'Entra Connect still reports SyncCycleEnabled True.');
+      } catch (e) {
+        if (signal.aborted) throw new Cancelled();
+        throw new StepFailure(`Could not pause the Entra Connect sync scheduler: ${(e as Error).message}. Pause it by hand (Set-ADSyncScheduler -SyncCycleEnabled $false), or untick that option, then Retry.`);
+      }
+    }
     if (job.options.ejectCdrom) await this.ejectCdroms(job, vm);
     let state = await src.getPowerState(vm.id);
     if (state === 'POWERED_OFF') {
@@ -793,6 +1048,15 @@ export class Engine {
     job.result!.sourcePoweredOff = true;
     this.setStep(job, 'shutdown', { detail: 'Source VM powered off' });
     this.log(job, 'info', 'The source VM is powered off.');
+    if (job.result!.roles?.dc) {
+      try {
+        const n = await src.workerOps().setNicsConnected(vm.id, false);
+        job.result!.sourceNicsDisconnected = true;
+        this.log(job, 'info', `Domain controller: ${n} NIC(s) of the source VM disconnected in vSphere (also at power-on).`);
+      } catch (e) {
+        this.log(job, 'warn', `Could not disconnect the source VM's NICs: ${(e as Error).message}. Untick "Connected" and "Connect at power on" in vSphere yourself.`);
+      }
+    }
   }
 
   private workerRef(job: MigrationJob) {
@@ -894,16 +1158,30 @@ export class Engine {
    * Read and convert every disk, one at a time: the download and convert steps stay open until the last disk.
    * A HotAdd source disk is detached right after its convert, so the source VM is unlocked as early as possible.
    */
-  private async readDisks(job: MigrationJob, vm: VmDetail, plan: TransferPlan, ctx: RunCtx, signal: AbortSignal): Promise<string[]> {
+  private async readDisks(job: MigrationJob, vm: VmDetail, plan: TransferPlan, ctx: RunCtx, outer: AbortSignal): Promise<string[]> {
+    let signal = outer;
     let phase: StepId = 'download';
+    // The space watch aborts only the disk work, so the job fails with its reason instead of "cancelled".
+    const inner = new AbortController();
+    const onOuter = () => inner.abort();
+    outer.addEventListener('abort', onOuter, { once: true });
     const fail = (e: unknown) => {
+      if (ctx.spaceStop) {
+        this.setStep(job, phase, { status: 'failed', endedAt: now(), detail: ctx.spaceStop });
+        return new StepFailure(ctx.spaceStop);
+      }
       const aborted = (e as Error).name === 'AbortError' || (e as Error).message === 'cancelled' || e instanceof Cancelled;
       this.setStep(job, phase, { status: 'failed', endedAt: now(), detail: aborted ? 'Cancelled' : (e as Error).message });
       return aborted ? new Cancelled() : e;
     };
+    let watch: NodeJS.Timeout | undefined;
     this.setStep(job, 'download', { status: 'running', startedAt: now(), progress: undefined });
     try {
-      if (plan.workTarget === 'tempdisk') ctx.workDir = await this.createTempDisk(job, plan, ctx, signal);
+      if (plan.workTarget === 'tempdisk') {
+        ctx.workDir = await this.createTempDisk(job, plan, ctx, inner.signal);
+        watch = this.watchDatastore(job, ctx, inner);
+      }
+      signal = inner.signal;
       fs.mkdirSync(ctx.workDir, { recursive: true });
       const out: string[] = [];
       const n = vm.disks.length;
@@ -923,10 +1201,37 @@ export class Engine {
         const st = this.getStep(job, id);
         this.setStep(job, id, { status: st.status === 'running' ? 'done' : st.status, endedAt: now() });
       }
+      ctx.converted = true;
       return out;
     } catch (e) {
       throw fail(e);
+    } finally {
+      if (watch) clearInterval(watch);
+      outer.removeEventListener('abort', onOuter);
     }
+  }
+
+  /** Stop the convert before the temp disk's datastore fills up: at 100%, ESXi pauses every VM on it that writes. */
+  private watchDatastore(job: MigrationJob, ctx: RunCtx, inner: AbortController) {
+    const ds = worker.tempDiskDatastore();
+    const src = this.deps.source(job.sourceId ?? 'vc');
+    const stopAt = engineSettings.get().datastoreStopPercent;
+    let warned = false;
+    return setInterval(() => {
+      void src.listDatastores().then((list) => {
+        const d = list.find((x) => x.name === ds);
+        if (!d?.freeBytes || !d.capacityBytes || inner.signal.aborted) return;
+        const pct = (d.freeBytes / d.capacityBytes) * 100;
+        if (pct < stopAt) {
+          ctx.spaceStop = `Datastore ${ds} is down to ${pct.toFixed(1)}% free (${fmtGiB(d.freeBytes)}). The job stopped before the datastore fills up; the temporary vdisk is removed. Pick a datastore with more room on the Storage page, or use a work folder.`;
+          this.log(job, 'error', ctx.spaceStop);
+          inner.abort();
+        } else if (pct < stopAt * 2 && !warned) {
+          warned = true;
+          this.log(job, 'warn', `Datastore ${ds} is at ${pct.toFixed(1)}% free. The job stops at ${stopAt}%.`);
+        }
+      }, () => {});
+    }, config.mock ? 2000 : 60_000);
   }
 
   /** Make one source disk readable by the convert step. */
@@ -1015,7 +1320,7 @@ export class Engine {
   }
 
   private async convert(job: MigrationJob, vm: VmDetail, idx: number, source: DiskSource, ctx: RunCtx, signal: AbortSignal, tag = ''): Promise<string> {
-    const out = path.join(ctx.workDir, `${job.vmName.replace(/[^\w.-]+/g, '_')}${idx ? `-disk${idx + 1}` : ''}.qcow2`);
+    const out = path.join(ctx.workDir, qcowName(job, idx));
     const cap = vm.disks[idx].capacityBytes;
     const rate = rateMeter();
     const progress = (pct: number) => {
@@ -1035,10 +1340,12 @@ export class Engine {
       throw new StepFailure(`The qcow2 virtual size (${fmtGiB(info.virtualSize)}) does not match the source disk (${fmtGiB(cap)}).`);
     }
     // Drivers live on the system disk only; data disks are copied as they are.
-    if (idx === 0 && guestOsOf(vm) === 'windows' && job.options.offlineFix !== false) {
+    const legacy = isWindowsLegacy(vm, job.options);
+    if (idx === 0 && guestOsOf(vm) === 'windows' && job.options.offlineFix !== false && !legacy) {
       await this.offlineWinFix(job, out, signal, vm.disks.length > 1);
       this.setStep(job, 'convert', { detail: `${tag}qcow2 ${fmtGiB(info.actualSize)} used of ${fmtGiB(info.virtualSize)}, VirtIO drivers injected` });
     }
+    if (idx === 0) await this.prepareGuest(job, vm, out, legacy, signal);
     // Raw extents are no longer needed and can be as big as the disk.
     if (!job.options.keepWorkFiles) {
       for (const f of fs.readdirSync(ctx.workDir)) if (f.endsWith('.vmdk')) fs.rmSync(path.join(ctx.workDir, f), { force: true });
@@ -1049,26 +1356,54 @@ export class Engine {
   private async upload(job: MigrationJob, vm: VmDetail, qcow2: string, signal: AbortSignal) {
     const vme = this.deps.vme();
     const imageName = `${vm.name}-mig-${job.id}`;
-    const id = await vme.createVirtualImage(imageName, vm);
+    const id = await vme.createVirtualImage(imageName, vm, isWindowsLegacy(vm, job.options));
     job.result!.virtualImageId = id;
     this.log(job, 'info', `Virtual image "${imageName}" created (#${id}). Uploading qcow2...`);
     const rate = rateMeter();
+    // After the last byte VME stores the file before it answers; for a large image that answer can take hours.
+    // Its image status says when it is done, so the job does not have to hold the request open until then.
+    const req = new AbortController();
+    const onAbort = () => req.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    let sent = false;
+    let stored = false;
+    const poll = (async () => {
+      const t0 = Date.now();
+      let lastLog = Date.now();
+      while (!req.signal.aborted) {
+        await new Promise((r) => setTimeout(r, config.mock ? 500 : 30_000));
+        if (!sent || req.signal.aborted) continue;
+        const st = await vme.getVirtualImage(id).catch(() => ({ status: undefined }));
+        if (st.status && /^(active|saved|ready|available)$/i.test(st.status)) { stored = true; req.abort(); return; }
+        if (st.status && /fail|error/i.test(st.status)) return;
+        if (Date.now() - lastLog > 10 * MINUTE()) {
+          lastLog = Date.now();
+          this.log(job, 'info', `VME is still storing the image (status ${st.status ?? 'unknown'}, ${fmtDuration((Date.now() - t0) / 1000)} so far).`);
+        }
+      }
+    })();
     try {
       let announced = false;
       await vme.uploadVirtualImage(id, qcow2, (done, total) => {
         if (done >= total) {
+          sent = true;
           // Bytes are sent; VME still has to store the file before it answers.
           this.setStep(job, 'upload', { progress: 99, detail: 'Data sent, waiting for VME to process the image...' });
           if (!announced) { announced = true; this.log(job, 'info', 'All data sent. Waiting for VME Manager to finish processing the image (can take a few minutes).'); }
           return;
         }
         this.setStep(job, 'upload', { progress: Math.min(99, (done / total) * 100), detail: [`${fmtGiB(done)} / ${fmtGiB(total)}`, fmtRate(rate(done))].filter(Boolean).join(', ') });
-      }, signal);
-      this.log(job, 'info', `Image #${id} upload finished.`);
+      }, req.signal).catch((e) => { if (!stored) throw e; });
+      if (stored) this.log(job, 'info', `Image #${id} reports Active in VME; not waiting for the upload request to close.`);
+      else this.log(job, 'info', `Image #${id} upload finished.`);
     } catch (e) {
       await vme.deleteVirtualImage(id).catch(() => {});
       job.result!.virtualImageId = undefined;
       throw e;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      if (!req.signal.aborted) req.abort();
+      await poll.catch(() => {});
     }
     this.setStep(job, 'upload', { progress: 100, detail: `Image #${id}` });
   }
@@ -1081,26 +1416,84 @@ export class Engine {
     const inst = await vme.provision({ name, vm, target: job.target, virtualImageId: job.result!.virtualImageId!, rootSizeGB, dataVolumes, sizing: job.sizing! });
     job.result!.instanceId = inst.id;
     job.result!.instanceName = inst.name;
-    const work = hostWork(vm, job.options);
     this.log(job, 'info', `Instance "${inst.name}" (#${inst.id}) created${dataVolumes.length ? ` with ${dataVolumes.length} empty data volume(s) (${dataVolumes.map((v) => `${v.sizeGB} GB`).join(', ')})` : ''}, waiting for running status...`);
+    await this.afterProvision(job, vm, inst.id, inst.name, signal);
+  }
 
-    const deadline = Date.now() + PROVISION_TIMEOUT_MS;
-    while (Date.now() < deadline) {
+  /** Wait until the new instance runs (in VME, or on the HVM host), then stop it if the host step or the user needs that. */
+  private async afterProvision(job: MigrationJob, vm: VmDetail, id: number, name: string, signal: AbortSignal) {
+    await this.waitRunning(job, 'provision', id, name, vm.disks[0].capacityBytes, signal);
+    const work = hostWork(vm, job.options);
+    // Host work needs the domain shut off. VME boots every new instance once, so it is stopped right away.
+    if (needsHost(work)) await this.stopForHost(job, id, name, signal);
+    else if (job.options.powerAfter === 'off') await this.stopInstance(job, id, signal);
+  }
+
+  /**
+   * Wait for "running" without a fixed timeout: the wait fails only when nothing changes for the stall limit, or at an
+   * upper bound that grows with the OS disk (VME copies the image first). When VME stays in "Finalizing" while the
+   * domain already runs on the HVM host, the job goes on after a grace period.
+   */
+  private async waitRunning(job: MigrationJob, phase: 'provision' | 'hvm', id: number, name: string, osBytes: number, signal: AbortSignal) {
+    const vme = this.deps.vme();
+    const set = engineSettings.get();
+    const m = MINUTE();
+    const t0 = Date.now();
+    const limit = (set.provisionBaseMinutes + set.provisionPer100GBMinutes * Math.ceil(osBytes / (100 * GiB))) * m;
+    let lastKey = '';
+    let lastChange = Date.now();
+    let lastLog = Date.now();
+    let lastHost = 0;
+    let hostRunningSince = 0;
+    for (;;) {
       if (signal.aborted) throw new Cancelled();
-      const st = await vme.getInstance(inst.id);
+      const st = await vme.getInstance(id).catch((e: Error) => ({ status: `unreachable (${e.message})`, ips: [] as string[] }));
       job.result!.instanceStatus = st.status;
-      job.result!.instanceIps = st.ips;
-      this.setStep(job, 'provision', { detail: `Status: ${st.status}` });
-      if (st.status === 'running') {
-        // Host work needs the domain shut off. VME boots every new instance once, so it is stopped right away.
-        if (work.dataDisks || work.sles) await this.stopForHost(job, inst.id, inst.name, signal);
-        else if (job.options.powerAfter === 'off') await this.stopInstance(job, inst.id, signal);
-        return;
-      }
+      if (st.ips.length) job.result!.instanceIps = st.ips;
+      if (st.status === 'running') return;
       if (/fail|error|denied/i.test(st.status)) throw new StepFailure(`Provisioning failed in VME (status ${st.status}). Check the instance history in VME Manager.`);
+      const key = `${st.status}|${st.ips.join(',')}`;
+      if (key !== lastKey) { lastKey = key; lastChange = Date.now(); }
+      if (this.deps.hvm().length && Date.now() - lastHost >= (config.mock ? 1000 : 60_000)) {
+        lastHost = Date.now();
+        const state = await this.domainState(job, name);
+        if (state === 'running') {
+          hostRunningSince ||= Date.now();
+          lastChange = Date.now();
+          if (Date.now() - hostRunningSince >= set.hostRunningGraceMinutes * m) {
+            this.log(job, 'warn', `VME still shows "${st.status}", but the VM has been running on ${job.result!.hvmHost} for ${set.hostRunningGraceMinutes} min. Continuing; the status in VME Manager catches up later.`);
+            job.result!.instanceStatus = `${st.status} (running on the host)`;
+            return;
+          }
+        } else hostRunningSince = 0;
+      }
+      const mins = Math.round((Date.now() - t0) / m);
+      this.setStep(job, phase, { detail: `Status: ${st.status}${st.ips.length ? `, IP ${st.ips.join(' ')}` : ''}${mins ? ` (${mins} min)` : ''}` });
+      if (Date.now() - lastLog >= 5 * m) {
+        lastLog = Date.now();
+        this.log(job, 'info', `VME status "${st.status}" (${mins} min so far)${hostRunningSince ? ', the VM is running on the host' : ''}.`);
+      }
+      if (Date.now() - lastChange >= set.stallMinutes * m) {
+        throw new StepFailure(`No progress for ${set.stallMinutes} min: VME status stayed "${st.status}"${this.deps.hvm().length ? ' and the VM is not running on any saved HVM host' : ''}. Check the instance in VME Manager; when it runs, click Resume on this job.`);
+      }
+      if (Date.now() - t0 >= limit) {
+        const why = osBytes ? `limit for a ${fmtGiB(osBytes)} OS disk` : 'limit for a start';
+        throw new StepFailure(`The instance did not reach running within ${Math.round(limit / m)} min (${why}, see Worker page, Job limits). Check it in VME Manager; when it runs, click Resume on this job.`);
+      }
       await new Promise((r) => setTimeout(r, config.mock ? 800 : 10_000));
     }
-    throw new StepFailure('Timed out after 30 minutes waiting for the instance to run.');
+  }
+
+  /** Domain state on the HVM hosts without failing the job: null when the domain is not found. */
+  private async domainState(job: MigrationJob, name: string): Promise<string | null> {
+    for (const h of this.deps.hvm()) {
+      try {
+        const list = await h.listDomains();
+        const d = list.find((x) => x.name === name) ?? list.find((x) => looseName(x.name) === looseName(name));
+        if (d) { job.result!.hvmHost = h.conn.host; return d.state; }
+      } catch { /* host unreachable: the VME status still counts */ }
+    }
+    return null;
   }
 
   /** "Stop it" option: VME boots a new instance itself, so it is stopped right after. */
@@ -1195,6 +1588,8 @@ export class Engine {
     const work = hostWork(vm, job.options);
     const { api, name } = await this.findDomain(job, job.result!.instanceName!);
     const state = await api.domState(name);
+    // A resume after the disks were written only needs the start and the wait.
+    if (job.result!.hostDone) return this.startAfterHost(job, work, api, name, state, signal);
     if (state !== 'shut off') throw new StepFailure(`Domain ${name} is "${state}" on ${api.conn.host}; it must be shut off. Nothing was written.`);
     const keep = 'The instance stays stopped in VME and the source VM stays off; delete the instance before you retry, or power the source VM back on to roll back.';
 
@@ -1221,10 +1616,10 @@ export class Engine {
               progress: Math.min(99, (done / total) * 100),
               detail: [`Data disk ${i + 1} of ${m.pairs.length}: ${pct.toFixed(0)}%`, fmtRate(rate((pct / 100) * size))].filter(Boolean).join(', '),
             });
-          }, signal);
+          }, signal, engineSettings.get().dataCopyHours * 3600_000);
         } catch (e) {
           if (signal.aborted) throw new Cancelled();
-          throw new StepFailure(`Writing source disk ${p.index + 1} into ${p.target} failed: ${(e as Error).message} ${keep}`);
+          throw new StepFailure(`Writing source disk ${p.index + 1} into ${p.target} failed: ${(e as Error).message} ${keep} The converted files stay on the worker, so Resume repeats only this step.`);
         }
         before += size;
         job.result!.dataDisks![i].written = true;
@@ -1232,8 +1627,8 @@ export class Engine {
       }
     }
 
-    if (work.sles) {
-      this.setStep(job, 'hvm', { detail: 'SLES 11: switching disks to SATA and the NIC to e1000...' });
+    if (work.sles || work.legacy) {
+      this.setStep(job, 'hvm', { detail: `${work.legacy ? 'Windows legacy mode' : 'SLES 11'}: switching disks to SATA and the NIC to e1000...` });
       try {
         const r = await api.convertSataE1000(name);
         for (const c of r.changes) this.log(job, 'info', `Definition changed: ${c}.`);
@@ -1244,7 +1639,12 @@ export class Engine {
       }
     }
 
-    const did = [work.dataDisks ? `${work.dataDisks} data disk(s) written` : '', work.sles ? 'SATA disks and e1000 NIC' : ''].filter(Boolean).join(', ');
+    job.result!.hostDone = true;
+    return this.startAfterHost(job, work, api, name, 'shut off', signal);
+  }
+
+  private async startAfterHost(job: MigrationJob, work: ReturnType<typeof hostWork>, api: HvmHostApi, name: string, state: string, signal: AbortSignal) {
+    const did = [work.dataDisks ? `${work.dataDisks} data disk(s) written` : '', work.sles || work.legacy ? 'SATA disks and e1000 NIC' : ''].filter(Boolean).join(', ');
     if (job.options.powerAfter === 'off') {
       job.result!.powerAfter = 'off';
       this.setStep(job, 'hvm', { progress: 100, detail: `${did}; instance left stopped` });
@@ -1253,21 +1653,11 @@ export class Engine {
     }
     this.setStep(job, 'hvm', { progress: 100, detail: `${did}; starting the instance...` });
     const vme = this.deps.vme();
-    await vme.startInstance(job.result!.instanceId!);
-    const deadline = Date.now() + 15 * 60_000;
-    while (Date.now() < deadline) {
-      if (signal.aborted) throw new Cancelled();
-      const st = await vme.getInstance(job.result!.instanceId!);
-      job.result!.instanceStatus = st.status;
-      job.result!.instanceIps = st.ips;
-      if (st.status === 'running') {
-        this.setStep(job, 'hvm', { detail: `${did}; instance running` });
-        if (work.dataDisks) this.log(job, 'info', 'Instance running. Check the data disks inside the guest, for example with Toolkit, Multi-disk check, after migration.');
-        return;
-      }
-      await new Promise((r) => setTimeout(r, config.mock ? 600 : 10_000));
-    }
-    throw new StepFailure('The instance did not report running within 15 minutes of the start. Check it in VME Manager.');
+    if (state !== 'running') await vme.startInstance(job.result!.instanceId!);
+    else this.log(job, 'info', `Domain ${name} is already running on ${api.conn.host}; waiting for VME.`);
+    await this.waitRunning(job, 'hvm', job.result!.instanceId!, job.result!.instanceName!, 0, signal);
+    this.setStep(job, 'hvm', { detail: `${did}; instance running` });
+    if (work.dataDisks) this.log(job, 'info', 'Instance running. Check the data disks inside the guest, for example with Toolkit, Multi-disk check, after migration.');
   }
 
   // Attached disks (HotAdd source disks and temporary scratch disks).
@@ -1313,6 +1703,7 @@ export class Engine {
   /** After a restart, detach whatever a crashed job left on the worker. */
   async recoverLeases() {
     for (const l of leases.all()) {
+      if (l.keep) continue; // converted files kept for Resume; detached from the Worker page
       const job = jobs.get(l.jobId);
       if (job && (job.status === 'running' || job.status === 'queued')) continue;
       await this.releaseLease(l, job).catch((e) => console.error(`[lease ${l.id}] ${(e as Error).message}`));

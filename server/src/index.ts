@@ -21,7 +21,8 @@ import { RealVCenter } from './vcenter.js';
 import { RealVme, type VmeApi } from './vme.js';
 import { biosUuidCandidates, detectTools } from './worker.js';
 import { DEFAULT_NFS_OPTIONS, DEFAULT_WORK_NFS_OPTIONS, SYSTEM_DIR, fsStats, fstabLine, mountInfo, mountNfs, testAccess, testWorkDir, unmountNfs, validateAccess } from './datastores.js';
-import type { DatastoreAccess, GuestAccount, HvmHost, JobOptions, SourceConnection, TargetSpec, VmDetail, VmeConnection, WorkerRef } from './types.js';
+import { DEFAULT_ENGINE_SETTINGS } from './types.js';
+import type { DatastoreAccess, EngineSettings, GuestAccount, HvmHost, JobOptions, SourceConnection, TargetSpec, VmDetail, VmeConnection, WorkerRef } from './types.js';
 
 const APP_VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8')).version as string; } catch { return ''; }
@@ -252,7 +253,11 @@ app.get('/api/worker', h(async () => {
     if (!w) { rows.push({ sourceId: c.id, endpoint: c.host, kind: c.kind, found: false }); continue; }
     try {
       const info = await source(c.id).workerOps().workerInfo(w.moref);
-      rows.push({ sourceId: c.id, endpoint: c.host, kind: c.kind, found: true, moref: w.moref, ...info, freeSlots: info.freeSlots.length });
+      // Independent disks are what this tool attaches (HotAdd and temp disks); one without a lease was left behind.
+      const known = new Set(store.leases.all().map((l) => l.fileName));
+      const orphans = info.disks.filter((d) => d.diskMode?.startsWith('independent') && !known.has(d.fileName))
+        .map((d) => ({ fileName: d.fileName, capacityBytes: d.capacityBytes, diskMode: d.diskMode, unit: `${d.controllerKey}:${d.unitNumber}` }));
+      rows.push({ sourceId: c.id, endpoint: c.host, kind: c.kind, found: true, moref: w.moref, ...info, freeSlots: info.freeSlots.length, orphans });
     } catch (e) {
       rows.push({ sourceId: c.id, endpoint: c.host, kind: c.kind, found: true, moref: w.moref, name: w.name, error: (e as Error).message });
     }
@@ -279,6 +284,21 @@ app.put('/api/worker/tempdisk', h(async (req) => {
   const ds = req.body?.datastore ? String(req.body.datastore) : null;
   store.worker.setTempDiskDatastore(ds);
   return { ok: true };
+}));
+
+// A disk left on the worker by an earlier job the tool no longer tracks. Files are never deleted here.
+app.post('/api/worker/orphans/detach', h(async (req) => {
+  const sourceId = String(req.body?.sourceId ?? '');
+  const fileName = String(req.body?.fileName ?? '');
+  const w = store.worker.get(sourceId);
+  if (!w) throw new Error('The worker VM is not detected for this connection.');
+  if (store.jobs.all().some((j) => j.status === 'running' || j.status === 'queued')) throw new Error('A job is running. Detach after it finishes.');
+  const ops = source(sourceId).workerOps();
+  const d = (await ops.workerInfo(w.moref)).disks.find((x) => x.fileName === fileName);
+  if (!d) throw new Error('That disk is no longer attached.');
+  if (!d.diskMode?.startsWith('independent')) throw new Error('Only disks this tool attaches (independent mode) can be detached here. The worker\'s own disks stay.');
+  await ops.removeDisk(w.moref, d.key, false, fileName);
+  return { ok: true, note: d.diskMode === 'independent_persistent' ? `Detached. The file ${fileName} is still on the datastore; delete it in vCenter if it was a temporary vdisk.` : 'Detached. The source VM is unlocked.' };
 }));
 
 app.post('/api/worker/leases/:id/release', h(async (req) => {
@@ -711,8 +731,34 @@ app.post('/api/jobs', h(async (req) => {
 app.get('/api/jobs', h(async () => store.jobs.all()));
 app.post('/api/jobs/:id/cancel', h(async (req) => engine.cancel(req.params.id)));
 app.post('/api/jobs/:id/retry', h(async (req) => engine.retry(req.params.id)));
-app.post('/api/jobs/:id/resume-host', h(async (req) => engine.resumeHost(req.params.id)));
-app.post('/api/jobs/:id/power-on-source', h(async (req) => engine.powerOnSource(req.params.id)));
+app.post('/api/jobs/:id/resume-host', h(async (req) => engine.resume(req.params.id)));
+app.post('/api/jobs/:id/resume', h(async (req) => engine.resume(req.params.id)));
+app.post('/api/jobs/:id/power-on-source', h(async (req) => engine.powerOnSource(req.params.id, {
+  ipConflict: req.body?.ipConflict === true, dcCopyGone: req.body?.dcCopyGone === true,
+})));
+
+// Limits the engine works with (Worker page, Job limits).
+app.get('/api/settings/engine', h(async () => ({ settings: store.engineSettings.get(), defaults: DEFAULT_ENGINE_SETTINGS })));
+app.put('/api/settings/engine', h(async (req) => {
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const patch: Partial<EngineSettings> = {};
+  const nums: Array<[keyof EngineSettings, number, number]> = [
+    ['stallMinutes', 5, 1440], ['provisionBaseMinutes', 5, 1440], ['provisionPer100GBMinutes', 0, 600], ['hostRunningGraceMinutes', 1, 120],
+    ['dataCopyHours', 1, 720], ['datastoreFloorPercent', 1, 50], ['datastoreStopPercent', 1, 50],
+  ];
+  for (const [k, min, max] of nums) {
+    if (b[k] === undefined) continue;
+    const v = Number(b[k]);
+    if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${k} must be between ${min} and ${max}.`);
+    (patch as Record<string, number>)[k] = v;
+  }
+  if (b.keepTempDiskOnFailure !== undefined) patch.keepTempDiskOnFailure = b.keepTempDiskOnFailure === true;
+  const next = { ...store.engineSettings.get(), ...patch };
+  if (next.datastoreStopPercent >= next.datastoreFloorPercent) throw new Error('The stop level must be lower than the free-space floor.');
+  if (next.hostRunningGraceMinutes >= next.provisionBaseMinutes) throw new Error('The grace period must be shorter than the base wait.');
+  store.engineSettings.set(patch);
+  return { settings: store.engineSettings.get(), defaults: DEFAULT_ENGINE_SETTINGS };
+}));
 app.delete('/api/jobs/:id', h(async (req) => {
   const j = store.jobs.get(req.params.id);
   if (!j) throw new Error('Job not found');

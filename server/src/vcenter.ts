@@ -144,6 +144,20 @@ export class RealVCenter implements SourceApi {
       cdroms,
     };
 
+    // Sharing, used space and the guest's IP settings come from the vim API; the REST API has none of them.
+    try {
+      const x = await this.workerOps().vmExtras(id);
+      for (const d of detail.disks) {
+        const e = x.disks[d.key];
+        if (!e) continue;
+        d.sharing = e.sharing;
+        d.sharedBus = e.sharedBus;
+        if (e.rdm) d.vmdkFile = '';
+      }
+      detail.committedBytes = x.committedBytes;
+      detail.guestNet = x.guestNet;
+    } catch { /* checks that need these report "not checked" */ }
+
     // Guest identity only answers while VMware Tools is running.
     if (raw.power_state === 'POWERED_ON') {
       try {

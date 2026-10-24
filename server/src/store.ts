@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 import type { SmbShare } from './smb.js';
-import type { DatastoreAccess, DiskLease, GuestAccount, HvmHost, JobOptions, KnownHosts, MigrationJob, SourceConnection, TargetSpec, VmeConnection, WorkerRef } from './types.js';
+import { DEFAULT_ENGINE_SETTINGS } from './types.js';
+import type { DatastoreAccess, DiskLease, EngineSettings, GuestAccount, HvmHost, JobOptions, KnownHosts, MigrationJob, SourceConnection, TargetSpec, VmeConnection, WorkerRef } from './types.js';
 
 // Credentials are encrypted at rest with AES-256-GCM.
 
@@ -55,6 +56,7 @@ interface PersistedState {
   lastOptions?: JobOptions;
   datastoreAccess?: Record<string, DatastoreAccess>;
   kitActive?: { kit?: string; virtio?: string }; // version ids from kit.ts; missing means the bundled files
+  engine?: Partial<EngineSettings>;
   workDir?: string;           // overrides VMM_WORK_DIR when set from the UI
   workNfs?: { nfsSource: string; mountPath: string; mountOptions?: string } | null;
   workSmb?: { source: string; mountPath: string; username: string; domain?: string; mountOptions?: string; password?: string /* encrypted */ } | null;
@@ -167,6 +169,11 @@ export const worker = {
 export const kitActive = {
   get: (kind: 'kit' | 'virtio') => state.kitActive?.[kind],
   set: (kind: 'kit' | 'virtio', id: string | undefined) => { state.kitActive = { ...(state.kitActive ?? {}), [kind]: id }; saveNow(); },
+};
+
+export const engineSettings = {
+  get: (): EngineSettings => ({ ...DEFAULT_ENGINE_SETTINGS, ...(state.engine ?? {}) }),
+  set: (patch: Partial<EngineSettings>) => { state.engine = { ...(state.engine ?? {}), ...patch }; saveNow(); },
 };
 
 export const guestAccounts = {

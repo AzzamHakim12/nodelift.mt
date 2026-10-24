@@ -125,6 +125,13 @@ export function parsePrecheckOutput(raw: string, script: string): GuestPrecheckR
 }
 
 function explainNoSummary(text: string) {
+  // PowerShell 2.0 (Windows Server 2008 R2 without WMF 3.0+) does not know -RunAsAdministrator.
+  if (/#requires/i.test(text) && /must be in one of the following formats|shellid|not in the correct format/i.test(text)) {
+    return 'PowerShell 2.0 on this VM: the precheck needs PowerShell 3.0 or later (Windows Server 2012, or 2008 R2 with SP1 and WMF 5.1). Use Windows legacy mode, or install SP1, KB4474419 and WMF 5.1 first.';
+  }
+  if (/The shell cannot be started|Object reference not set to an instance of an object/i.test(text)) {
+    return 'PowerShell did not start through VMware Tools (common with PowerShell 2.0, or an account that never signed in to this VM). Sign in once with this account on the console, or use Windows legacy mode.';
+  }
   if (/#requires/i.test(text)) return 'The script needs full Administrator rights. Use the built-in Administrator account (.\\Administrator); other admin accounts are limited by UAC through VMware Tools.';
   if (/Run as root|Jalankan sebagai root/i.test(text)) return 'The script needs root. Use root or a user with sudo.';
   if (/sorry, you must have a tty|requiretty/i.test(text)) return 'sudo on this VM requires a terminal (requiretty). Use the root account.';
@@ -141,6 +148,13 @@ export interface GuestPrecheckRun {
   script?: string;            // script picked by the check run
   signal: AbortSignal;
   log: (msg: string) => void;
+}
+
+/** Windows older than Server 2012: PowerShell 2.0 by default and no VirtIO drivers in current virtio-win. */
+export function isOldWindows(vm: Pick<VmDetail, 'guestOS' | 'guestFullName'>) {
+  const s = `${vm.guestOS} ${vm.guestFullName ?? ''}`;
+  if (/2012|2016|2019|2022|2025|Windows 1[01]/i.test(s)) return false;
+  return /WINDOWS_7|LONGHORN|WINNET|WIN_2000|WIN_XP|WIN_VISTA|2003|Server 2008|Windows 7|Windows Vista|Windows XP/i.test(s);
 }
 
 export function guestOsOf(vm: VmDetail): 'windows' | 'linux' {
@@ -238,4 +252,82 @@ async function runGuestBefore(r: { guest: GuestOps; vm: VmDetail; account: Guest
     : `--phase=before ${fix ? `--fix=${fixKeys!.join(',')}` : '--check'} --lang=en`;
   return withGuestDir(guest, vm, account, async (dir) =>
     parsePrecheckOutput(await runKitInGuest({ guest, vm, account, dir, script, args, signal, timeoutMs: 10 * 60_000 }), script));
+}
+
+/** Run a short script in the guest as the guest account (no sudo, no elevation prompt) and return its output. */
+async function runSnippet(guest: GuestOps, vm: VmDetail, account: GuestAccount, body: string, signal: AbortSignal, timeoutMs = 3 * 60_000) {
+  return withGuestDir(guest, vm, account, async (dir) => {
+    const auth = { username: account.username, password: account.password };
+    const windows = guestOsOf(vm) === 'windows';
+    if (windows) {
+      const root = (await guest.env(vm.id, auth, 'SystemRoot')) || 'C:\\Windows';
+      await guest.upload(vm.id, auth, `${dir}\\nl-snippet.cmd`, Buffer.from(body.replace(/\n/g, '\r\n')));
+      const pid = await guest.start(vm.id, auth, `${root}\\System32\\cmd.exe`, `/s /c ""${dir}\\nl-snippet.cmd" > "${dir}\\out.txt" 2>&1"`, dir);
+      await guest.waitExit(vm.id, auth, pid, signal, timeoutMs);
+      return (await guest.download(vm.id, auth, `${dir}\\out.txt`)).toString('utf8');
+    }
+    await guest.upload(vm.id, auth, `${dir}/nl-snippet.sh`, Buffer.from(body));
+    const pid = await guest.start(vm.id, auth, '/bin/bash', `-c 'cd "${dir}" && bash ./nl-snippet.sh > out.txt 2>&1'`, dir);
+    await guest.waitExit(vm.id, auth, pid, signal, timeoutMs);
+    return (await guest.download(vm.id, auth, `${dir}/out.txt`)).toString('utf8');
+  });
+}
+
+export interface GuestRoles { dc: boolean; dns: boolean; adsync: boolean; cluster: boolean; detail: string[] }
+
+const WINDOWS_ROLES = `@echo off
+wmic computersystem get domainrole /value
+echo NTDS:
+sc query NTDS | find "STATE"
+echo DNS:
+sc query DNS | find "STATE"
+echo ADSYNC:
+sc query ADSync | find "STATE"
+`;
+
+// bash 3.2 safe: SLES 11 and RHEL 5 run this too.
+const LINUX_CLUSTER = `for s in pacemakerd pacemaker corosync; do
+  if pgrep -x "$s" >/dev/null 2>&1; then echo "ACTIVE:$s"; fi
+done
+if ls /dev/disk/by-id 2>/dev/null | grep -qi sbd; then echo "SBD:by-id"; fi
+if [ -f /etc/sysconfig/sbd ] && grep -q '^SBD_DEVICE=..*' /etc/sysconfig/sbd; then echo "SBD:config"; fi
+if ls /usr/sbin/fence_vmware* >/dev/null 2>&1; then echo "FENCE:vmware"; fi
+echo DONE
+`;
+
+/** Domain controller, DNS server and Entra Connect (Windows), or a Pacemaker cluster node (Linux). Works on PowerShell 2.0 and bash 3.2. */
+export async function detectGuestRoles(guest: GuestOps, vm: VmDetail, account: GuestAccount, signal: AbortSignal): Promise<GuestRoles> {
+  const windows = guestOsOf(vm) === 'windows';
+  const out = (await runSnippet(guest, vm, account, windows ? WINDOWS_ROLES : LINUX_CLUSTER, signal)).replace(/\r/g, '');
+  return parseGuestRoles(out, windows);
+}
+
+export function parseGuestRoles(out: string, windows: boolean): GuestRoles {
+  const r: GuestRoles = { dc: false, dns: false, adsync: false, cluster: false, detail: [] };
+  if (windows) {
+    const role = Number(/DomainRole=(\d)/i.exec(out)?.[1] ?? -1);
+    const running = (tag: string) => new RegExp(`${tag}:\\s*\\n[^\\n]*STATE[^\\n]*RUNNING`, 'i').test(out);
+    r.dc = role === 4 || role === 5 || running('NTDS');
+    r.dns = running('DNS');
+    r.adsync = running('ADSYNC');
+    if (r.dc) r.detail.push(role === 5 ? 'primary domain controller (PDC emulator role holder)' : 'domain controller');
+    if (r.dns) r.detail.push('DNS server');
+    if (r.adsync) r.detail.push('Entra Connect (ADSync service running)');
+    return r;
+  }
+  const active = [...out.matchAll(/ACTIVE:(\S+)/g)].map((m) => m[1]);
+  if (active.length) r.detail.push(`cluster services running: ${[...new Set(active)].join(', ')}`);
+  if (/SBD:/.test(out)) r.detail.push('SBD fencing device configured');
+  if (/FENCE:vmware/.test(out)) r.detail.push('VMware fence agent installed');
+  r.cluster = active.length > 0 || /SBD:/.test(out);
+  return r;
+}
+
+/** Pause the Entra Connect sync scheduler (needs an elevated account, like the precheck). Returns the new state. */
+export async function pauseEntraSync(guest: GuestOps, vm: VmDetail, account: GuestAccount, signal: AbortSignal) {
+  const ps = "Import-Module ADSync; Set-ADSyncScheduler -SyncCycleEnabled $false; 'SyncCycleEnabled=' + (Get-ADSyncScheduler).SyncCycleEnabled";
+  const out = await runSnippet(guest, vm, account, `@echo off\npowershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "${ps}"\n`, signal);
+  const m = /SyncCycleEnabled=(True|False)/i.exec(out);
+  if (!m) throw new Error(`Set-ADSyncScheduler gave no answer: ${out.trim().split('\n').slice(-2).join(' ').slice(0, 300)}`);
+  return m[1].toLowerCase() === 'false';
 }

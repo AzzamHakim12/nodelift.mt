@@ -34,6 +34,18 @@ export interface VmDisk {
   datastore: string;      // datastore1
   path: string;           // web01/web01.vmdk
   isSnapshotDelta: boolean;
+  sharing?: 'none' | 'multiwriter';                        // backing.sharing (vSphere 6.0+)
+  sharedBus?: 'noSharing' | 'virtualSharing' | 'physicalSharing'; // SCSI controller the disk sits on
+}
+
+/** IPv4 settings of one guest NIC as VMware Tools reports them (guest.net and guest.ipStack). */
+export interface GuestNic {
+  mac: string;
+  dhcp?: boolean;                                   // undefined: Tools did not say
+  ipv4: Array<{ address: string; prefix: number }>;
+  gateway?: string;
+  dns: string[];
+  dnsSuffix?: string;
 }
 
 export interface VmNic {
@@ -72,6 +84,8 @@ export interface VmDetail extends VmSummary {
   disks: VmDisk[];
   nics: VmNic[];
   cdroms?: VmCdrom[];
+  committedBytes?: number; // space the VM's files use on their datastores (summary.storage.committed)
+  guestNet?: GuestNic[];   // static or DHCP settings per NIC, read while the VM runs with VMware Tools
 }
 
 export interface VmeOption { id: number | string; name: string; extra?: Record<string, unknown> }
@@ -163,7 +177,27 @@ export interface JobOptions {
   slesConvert?: boolean;      // SLES 11: switch the instance to SATA disks and an e1000 NIC on the HVM host (default on)
   disksPrep?: boolean;        // multi-disk VMs: run the kit's vme-disks script (before phase) during precheck (default on)
   legacyPrep?: boolean;       // Linux VMs: run vme-linux-legacy.sh (before phase) during precheck and apply its fixes (default on)
+  keepStaticIp?: boolean;     // put the source VM's static IPv4 settings back on the new NIC (default on)
+  windowsLegacy?: 'auto' | 'on' | 'off'; // SATA disks + e1000 NIC instead of VirtIO; auto = Windows older than Server 2012
+  pauseEntraSync?: boolean;   // Entra Connect server: pause the sync scheduler before the shutdown (default on)
 }
+
+/** Limits the engine works with; editable on the Worker page. */
+export interface EngineSettings {
+  stallMinutes: number;           // fail a wait when nothing changed for this long
+  provisionBaseMinutes: number;   // upper bound for provisioning: base ...
+  provisionPer100GBMinutes: number; // ... plus this per 100 GB of OS disk
+  hostRunningGraceMinutes: number;  // VME still provisioning while the domain runs on the host: continue after this
+  dataCopyHours: number;          // limit for writing one data disk on the HVM host
+  datastoreFloorPercent: number;  // the temp disk must leave at least this much of its datastore free
+  datastoreStopPercent: number;   // stop the convert when free space drops below this
+  keepTempDiskOnFailure: boolean; // keep the converted files on a failed job so it can resume
+}
+
+export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
+  stallMinutes: 30, provisionBaseMinutes: 30, provisionPer100GBMinutes: 10, hostRunningGraceMinutes: 5,
+  dataCopyHours: 48, datastoreFloorPercent: 10, datastoreStopPercent: 5, keepTempDiskOnFailure: true,
+};
 
 export type Compression = 'off' | 'zlib' | 'zstd';
 
@@ -259,6 +293,16 @@ export interface MigrationJob {
     domain?: string;                  // libvirt domain name on that node
     dataDisks?: Array<{ index: number; sizeBytes: number; target?: string; file?: string; written?: boolean }>;
     slesConverted?: boolean;
+    legacyBus?: boolean;              // Windows legacy mode: SATA disks and e1000 NIC
+    hostDone?: boolean;               // data disks and bus switch finished on the HVM host
+    network?: GuestNic[];             // static settings captured before the shutdown
+    networkApplied?: string;          // what was done with them on the converted disk
+    roles?: { dc?: boolean; dns?: boolean; adsync?: boolean; cluster?: boolean };
+    entraPaused?: boolean;
+    sourceNicsDisconnected?: boolean;
+    resumable?: boolean;              // converted files kept after a failure
+    leftoverDisks?: string[];         // disks still attached to the worker when the job ended
+    estimate?: { seconds: number; basis: string };
   };
   error?: string;
 }
@@ -301,6 +345,7 @@ export interface DiskLease {
   scsiAddr?: string;          // H:C:T:L where the disk shows up in Linux; used to drop it even when linuxDev is unknown
   mountPath?: string;         // tempdisk only
   bootId?: string;            // linuxDev is only meaningful within the same boot
+  keep?: boolean;             // tempdisk kept after a failed job for Resume; not released on restart
   createdAt: string;
 }
 
@@ -309,6 +354,15 @@ export interface WorkerRef {
   sourceId: string;
   moref: string;
   name: string;
+}
+
+export interface SpaceCheck {
+  where: string;              // "Temp disk on DS-PROD-01", "VME datastore GFS2-PROD-01"
+  needBytes?: number;
+  freeBytes?: number;
+  capacityBytes?: number;
+  verdict: 'ok' | 'tight' | 'blocked' | 'not-checked';
+  note: string;
 }
 
 export interface TransferPlan {
@@ -320,6 +374,8 @@ export interface TransferPlan {
   available: Record<'hotadd' | 'stream' | 'export' | 'mount', { ok: boolean; reason: string }>;
   tempdisk: { ok: boolean; reason: string };
   folder: { ok: boolean; reason: string; freeBytes?: number };
+  space?: SpaceCheck[];       // free space where the job writes, checked before it starts
+  estimate?: { seconds: number; basis: string };
   error?: string;
   notes: string[];
 }

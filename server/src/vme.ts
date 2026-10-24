@@ -24,11 +24,13 @@ export interface VmeApi {
   targetOptions(): Promise<VmeTargetOptions>;
   cloudOptions(cloudId: number, layoutId?: number): Promise<VmeCloudOptions>;
   debugCloud(cloudId: number, layoutId?: number): Promise<Record<string, unknown>>;
-  createVirtualImage(name: string, vm: VmDetail): Promise<number>;
+  createVirtualImage(name: string, vm: VmDetail, legacy?: boolean): Promise<number>;
   uploadVirtualImage(id: number, file: string, onProgress: ProgressFn, signal: AbortSignal): Promise<void>;
   deleteVirtualImage(id: number): Promise<void>;
   provision(req: ProvisionRequest): Promise<{ id: number; name: string }>;
   getInstance(id: number): Promise<{ status: string; ips: string[] }>;
+  /** Image status after the upload ("Active" once VME has stored it). VERIFY the value on 8.0.x. */
+  getVirtualImage(id: number): Promise<{ status?: string }>;
   stopInstance(id: number): Promise<void>;
   startInstance(id: number): Promise<void>;
   /** Virtual images whose name contains `phrase` (the tool names its images "<vm>-mig-<job id>"). */
@@ -70,7 +72,7 @@ export function buildProvisionPayload(req: ProvisionRequest) {
 }
 
 /** Virtual image body. Guest-OS flags tell VME how to boot the imported disk. */
-export function buildVirtualImagePayload(name: string, vm: VmDetail) {
+export function buildVirtualImagePayload(name: string, vm: VmDetail, legacy = false) {
   const isWindows = /windows/i.test(vm.guestOS) || /windows/i.test(vm.guestFullName ?? '');
   return {
     virtualImage: {
@@ -81,7 +83,7 @@ export function buildVirtualImagePayload(name: string, vm: VmDetail) {
       isCloudInit: false,
       installAgent: false,
       isForceCustomization: false,
-      virtioSupported: true,
+      virtioSupported: !legacy,      // false for Windows legacy mode (SATA + e1000); the host step makes sure of it
       vmToolsInstalled: false,
       uefi: vm.firmware === 'EFI',                     // VERIFY: field name on 8.0.x
     },
@@ -226,8 +228,8 @@ export class RealVme implements VmeApi {
     return out;
   }
 
-  async createVirtualImage(name: string, vm: VmDetail) {
-    const r = await this.api<{ virtualImage: { id: number } }>('/api/virtual-images', 'POST', buildVirtualImagePayload(name, vm));
+  async createVirtualImage(name: string, vm: VmDetail, legacy = false) {
+    const r = await this.api<{ virtualImage: { id: number } }>('/api/virtual-images', 'POST', buildVirtualImagePayload(name, vm, legacy));
     return r.virtualImage.id;
   }
 
@@ -264,6 +266,11 @@ export class RealVme implements VmeApi {
       `/api/virtual-images?phrase=${encodeURIComponent(phrase)}&max=500&filterType=User`,
     );
     return (r.virtualImages ?? []).map((v) => ({ id: v.id, name: v.name, sizeBytes: v.rawSize, createdAt: v.dateCreated }));
+  }
+
+  async getVirtualImage(id: number) {
+    const r = await this.api<{ virtualImage?: { status?: string } }>(`/api/virtual-images/${id}`);
+    return { status: r.virtualImage?.status };
   }
 
   async getInstance(id: number) {

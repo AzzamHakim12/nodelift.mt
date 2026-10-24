@@ -1,7 +1,7 @@
 import { XMLParser } from 'fast-xml-parser';
 import { fetch } from 'undici';
 import { dispatcher } from './http.js';
-import type { VmCdrom, SourceConnection, VcDatastore, VmDetail, VmDisk, VmNic, VmSummary } from './types.js';
+import type { GuestNic, VmCdrom, SourceConnection, VcDatastore, VmDetail, VmDisk, VmNic, VmSummary } from './types.js';
 
 // Minimal vSphere Web Services (SOAP, vim25) client. Used for what the vCenter
 // REST API cannot do (non-persistent disk attach, ESXi without vCenter).
@@ -47,8 +47,15 @@ export interface WorkerVmInfo {
   hostDatastores: string[];
   freeSlots: ScsiSlot[];
   controllers: WorkerController[];
-  disks: Array<{ key: number; fileName: string; capacityBytes: number; controllerKey: number; unitNumber: number }>;
+  disks: Array<{ key: number; fileName: string; capacityBytes: number; controllerKey: number; unitNumber: number; diskMode?: string }>;
   powerState: string;
+}
+
+/** Disk sharing and guest network details that the vCenter REST API does not return. */
+export interface VmExtras {
+  disks: Record<string, { sharing: VmDisk['sharing']; sharedBus: VmDisk['sharedBus']; rdm: boolean }>;
+  committedBytes?: number;
+  guestNet: GuestNic[];
 }
 
 /** Disk operations on the worker VM. Implemented by VimClient and by the demo mode. */
@@ -60,6 +67,11 @@ export interface WorkerOps {
   createDisk(moref: string, datastore: string, capacityBytes: number, slot: ScsiSlot): Promise<{ key: number; fileName: string }>;
   /** Finds the disk by key, then by file name. Returns false when it is no longer on the VM. */
   removeDisk(moref: string, deviceKey: number, destroyFile: boolean, fileName?: string): Promise<boolean>;
+  /** Other VMs that have any of these VMDK files attached (shared disks). */
+  diskUsers(files: string[], exceptVm: string): Promise<Array<{ vm: string; name: string; file: string }>>;
+  /** Connect or disconnect every NIC of a VM, now and at power-on. */
+  setNicsConnected(vmId: string, connected: boolean): Promise<number>;
+  vmExtras(vmId: string): Promise<VmExtras>;
 }
 
 export interface GuestAuth { username: string; password: string }
@@ -270,6 +282,7 @@ export class VimClient implements WorkerOps, GuestOps {
     const [r] = await this.retrieve('VirtualMachine', [
       'name', 'runtime.powerState', 'config.hardware.numCPU', 'config.hardware.memoryMB', 'config.guestId', 'config.guestFullName',
       'config.firmware', 'config.hardware.device', 'guest.ipAddress', 'guest.hostName', 'guest.guestFullName', 'network',
+      'summary.storage.committed', 'guest.net', 'guest.ipStack',
     ], [this.vmRef(id)]);
     if (!r) throw new Error(`VM ${id} not found on ${this.conn.host}`);
 
@@ -288,6 +301,7 @@ export class VimClient implements WorkerOps, GuestOps {
     const disks: VmDisk[] = [];
     const nics: VmNic[] = [];
     const cdroms: VmCdrom[] = [];
+    const sharingOf = deviceSharing(asArr(r['config.hardware.device']?.VirtualDevice));
     for (const d of asArr(r['config.hardware.device']?.VirtualDevice)) {
       const t = xsiType(d);
       const label = txt(d.deviceInfo?.label);
@@ -305,6 +319,8 @@ export class VimClient implements WorkerOps, GuestOps {
           datastore: parsed.datastore,
           path: parsed.path,
           isSnapshotDelta: !!d.backing?.parent || /-\d{6}\.vmdk$/i.test(fileName),
+          sharing: sharingOf[txt(d.key)]?.sharing,
+          sharedBus: sharingOf[txt(d.key)]?.sharedBus,
         });
       } else if (t === 'VirtualCdrom') {
         const bt = xsiType(d.backing);
@@ -353,7 +369,45 @@ export class VimClient implements WorkerOps, GuestOps {
       disks,
       nics,
       cdroms,
+      committedBytes: num(r['summary.storage.committed']) || undefined,
+      guestNet: parseGuestNet(r['guest.net'], r['guest.ipStack']),
     };
+  }
+
+  async vmExtras(id: string): Promise<VmExtras> {
+    const [r] = await this.retrieve('VirtualMachine', ['config.hardware.device', 'summary.storage.committed', 'guest.net', 'guest.ipStack'], [this.vmRef(id)]);
+    if (!r) throw new Error(`VM ${id} not found on ${this.conn.host}`);
+    return {
+      disks: deviceSharing(asArr(r['config.hardware.device']?.VirtualDevice)),
+      committedBytes: num(r['summary.storage.committed']) || undefined,
+      guestNet: parseGuestNet(r['guest.net'], r['guest.ipStack']),
+    };
+  }
+
+  async diskUsers(files: string[], exceptVm: string) {
+    const want = new Set(files);
+    const rows = await this.retrieve('VirtualMachine', ['name', 'config.hardware.device'], 'all');
+    const out: Array<{ vm: string; name: string; file: string }> = [];
+    for (const r of rows) {
+      if (r._ref.value === exceptVm) continue;
+      for (const d of asArr(r['config.hardware.device']?.VirtualDevice)) {
+        const f = txt(d.backing?.fileName);
+        if (xsiType(d) === 'VirtualDisk' && want.has(f)) out.push({ vm: r._ref.value, name: txt(r.name), file: f });
+      }
+    }
+    return out;
+  }
+
+  async setNicsConnected(vmId: string, connected: boolean) {
+    const [vm] = await this.retrieve('VirtualMachine', ['config.hardware.device'], [this.vmRef(vmId)]);
+    const nics = asArr(vm?.['config.hardware.device']?.VirtualDevice).filter((d) => d.macAddress !== undefined);
+    for (const n of nics) {
+      await this.reconfig(vmId,
+        `<deviceChange><operation>edit</operation><device xsi:type="${xsiType(n)}"><key>${num(n.key)}</key>`
+        + `<connectable><startConnected>${connected}</startConnected><allowGuestControl>true</allowGuestControl><connected>${connected}</connected></connectable>`
+        + '</device></deviceChange>');
+    }
+    return nics.length;
   }
 
   async powerState(id: string): Promise<VmSummary['powerState']> {
@@ -397,6 +451,7 @@ export class VimClient implements WorkerOps, GuestOps {
       capacityBytes: num(d.capacityInBytes) || num(d.capacityInKB) * 1024,
       controllerKey: num(d.controllerKey),
       unitNumber: num(d.unitNumber),
+      diskMode: txt(d.backing?.diskMode) || undefined,
     }));
     return {
       name: txt(vm.name),
@@ -434,7 +489,7 @@ export class VimClient implements WorkerOps, GuestOps {
     await this.reconfig(moref,
       '<deviceChange><operation>add</operation><fileOperation>create</fileOperation>'
       + '<device xsi:type="VirtualDisk"><key>-101</key>'
-      + `<backing xsi:type="VirtualDiskFlatVer2BackingInfo"><fileName>[${xmlEsc(datastore)}]</fileName><diskMode>persistent</diskMode><thinProvisioned>true</thinProvisioned></backing>`
+      + `<backing xsi:type="VirtualDiskFlatVer2BackingInfo"><fileName>[${xmlEsc(datastore)}]</fileName><diskMode>independent_persistent</diskMode><thinProvisioned>true</thinProvisioned></backing>`
       + `<controllerKey>${slot.controllerKey}</controllerKey><unitNumber>${slot.unitNumber}</unitNumber><capacityInKB>${kb}</capacityInKB>`
       + '</device></deviceChange>');
     const added = (await this.workerInfo(moref)).disks.find((d) => !before.has(d.key));
@@ -583,6 +638,56 @@ export class VimClient implements WorkerOps, GuestOps {
     const line = asArr(r).map(txt).find((l) => l.toLowerCase().startsWith(name.toLowerCase() + '='));
     return line ? line.slice(name.length + 1) : '';
   }
+}
+
+/** Per disk key: multi-writer sharing on the backing, and bus sharing on its SCSI controller. */
+export function deviceSharing(devices: X[]): VmExtras['disks'] {
+  const bus = new Map<number, string>();
+  for (const c of devices) if (SCSI_TYPES.test(xsiType(c))) bus.set(num(c.key), txt(c.sharedBus) || 'noSharing');
+  const out: VmExtras['disks'] = {};
+  for (const d of devices) {
+    if (xsiType(d) !== 'VirtualDisk') continue;
+    const sh = txt(d.backing?.sharing);
+    const sb = bus.get(num(d.controllerKey));
+    out[txt(d.key)] = {
+      sharing: sh === 'sharingMultiWriter' ? 'multiwriter' : 'none',
+      sharedBus: sb === 'virtualSharing' || sb === 'physicalSharing' ? sb : 'noSharing',
+      rdm: /RawDiskMapping|Rdm/i.test(xsiType(d.backing)),
+    };
+  }
+  return out;
+}
+
+const v4num = (a: string) => a.split('.').reduce((n, o) => n * 256 + Number(o), 0);
+export const sameSubnet = (a: string, b: string, prefix: number) =>
+  prefix > 0 && prefix <= 32 && Math.floor(v4num(a) / 2 ** (32 - prefix)) === Math.floor(v4num(b) / 2 ** (32 - prefix));
+const isV4 = (a: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(a);
+
+/** guest.net + guest.ipStack to per-NIC IPv4 settings. Link-local and IPv6 addresses are left out. */
+export function parseGuestNet(net: X, stack: X): GuestNic[] {
+  const nics = asArr(net?.GuestNicInfo);
+  const st = asArr(stack?.GuestStackInfo)[0];
+  const routes = asArr(st?.ipRouteConfig?.ipRoute);
+  const stackDns = asArr(st?.dnsConfig?.ipAddress).map(txt).filter(isV4);
+  return nics.filter((n) => txt(n.macAddress)).map((n, i) => {
+    const ips = asArr(n.ipConfig?.ipAddress)
+      .map((a) => ({ address: txt(a.ipAddress), prefix: num(a.prefixLength) }))
+      .filter((a) => isV4(a.address) && !a.address.startsWith('169.254.'));
+    const defaults = routes.filter((r) => txt(r.network) === '0.0.0.0' && num(r.prefixLength) === 0 && isV4(txt(r.gateway?.ipAddress)));
+    // Tools numbers the route's device by NIC order; when that does not line up, the gateway's subnet decides.
+    const gw = defaults.find((r) => txt(r.gateway?.device) === String(i))
+      ?? defaults.find((r) => ips.some((a) => sameSubnet(a.address, txt(r.gateway?.ipAddress), a.prefix)));
+    const dhcp = txt(n.ipConfig?.dhcp?.ipv4?.enable);
+    const nicDns = asArr(n.dnsConfig?.ipAddress).map(txt).filter(isV4);
+    return {
+      mac: txt(n.macAddress).toLowerCase(),
+      dhcp: dhcp === '' ? undefined : dhcp === 'true',
+      ipv4: ips,
+      gateway: gw ? txt(gw.gateway?.ipAddress) || undefined : undefined,
+      dns: nicDns.length ? nicDns : stackDns,
+      dnsSuffix: txt(n.dnsConfig?.domainName) || txt(st?.dnsConfig?.domainName) || undefined,
+    };
+  });
 }
 
 const SCSI_TYPES = /ParaVirtualSCSIController|VirtualLsiLogicSASController|VirtualLsiLogicController|VirtualBusLogicController/;

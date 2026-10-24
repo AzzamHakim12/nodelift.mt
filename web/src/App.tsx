@@ -40,13 +40,20 @@ function applyTheme(t: Theme) {
 interface Session { authenticated: boolean; authEnabled: boolean; version?: string; mock?: boolean }
 
 /**
- * The wordmark: Azzam's logo, then the version so it is always visible. On paper (login) it keeps its ink badge;
- * on the rail, which already is the ink field, only the letters are drawn.
+ * The wordmark: Azzam's logo, then the version so it is always visible. The rail is always ink, so it gets the
+ * light letters; on paper (login) the letters follow the theme, ink on light paper and light on dark paper.
  */
 function Wordmark({ version, demo, as: Tag = 'span', onPaper }: { version?: string; demo?: boolean; as?: 'span' | 'h1'; onPaper?: boolean }) {
   return (
     <Tag className={`wordmark${onPaper ? ' on-paper' : ''}`}>
-      <img className="wordmark-logo" src={onPaper ? '/nodelift-wordmark.svg' : '/nodelift-wordmark-ink.svg'} alt={PRODUCT} />
+      {onPaper ? (
+        <>
+          <img className="wordmark-logo for-light" src="/nodelift-wordmark-dark.svg" alt={PRODUCT} />
+          <img className="wordmark-logo for-dark" src="/nodelift-wordmark-light.svg" alt="" aria-hidden="true" />
+        </>
+      ) : (
+        <img className="wordmark-logo" src="/nodelift-wordmark-light.svg" alt={PRODUCT} />
+      )}
       <span className="wordmark-ver">Migration Tools{version !== undefined ? ` · v${version || 'dev'}${demo ? ' · demo' : ''}` : ''}</span>
     </Tag>
   );

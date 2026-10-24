@@ -119,5 +119,8 @@ Why things are the way they are. Check here before "fixing" something that looks
   #86C5CF dark), Source Serif 4 for display, IBM Plex Sans and Mono for UI and data. Azzam calls it
   "design rule mirip Anthropic". The console uses the same tokens.
 - **Logo:** Azzam's wordmark ("node" Open Sauce, "lift" Source Serif, asterisk kept as his choice).
-  The badge version (on ink) is used on paper and the login page, letters only (ink) in the rail,
-  the mark as favicon. Sources in `docs/brand/`, outlined SVGs in `web/public/`.
+  Three variants from his colour sheet: badge (`nodelift-wordmark.svg`, README and documents), light
+  letters (`-light`, the rail and the dark login) and ink letters (`-dark`, the light login). The
+  login picks the variant with the same theme selectors as the colour tokens. Letter variants have a
+  tight viewBox so they line up with the text under them. The mark is the favicon. Sources in
+  `docs/brand/`, split SVGs in `web/public/`.

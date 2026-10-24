@@ -166,8 +166,16 @@ pre { font-family: var(--mono); }
 .rail-head { padding: 0 10px 18px; border-bottom: 1px solid var(--rail-line); margin-bottom: 12px; }
 /* Wordmark: the logo, version under it in mono so it is always in view. */
 .wordmark { display: grid; gap: 6px; margin: 0; }
-.wordmark-logo { display: block; height: 26px; width: auto; }
-.wordmark.on-paper .wordmark-logo { height: 52px; }
+.wordmark-logo { display: block; height: 18px; width: auto; }
+.wordmark.on-paper .wordmark-logo { height: 34px; }
+/* Login logo follows the theme: same selectors as the colour tokens. */
+.wordmark .for-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .wordmark .for-light { display: none; }
+  :root:not([data-theme="light"]) .wordmark .for-dark { display: block; }
+}
+:root[data-theme="dark"] .wordmark .for-light { display: none; }
+:root[data-theme="dark"] .wordmark .for-dark { display: block; }
 .wordmark-ver { font: 400 12px/1.2 var(--mono); color: var(--rail-muted); }
 .login .wordmark { justify-items: center; }
 .login .wordmark-ver { color: var(--muted); }
@@ -492,7 +500,7 @@ input::placeholder { color: var(--muted); opacity: .85; }
   .rail { position: fixed; left: 0; top: 0; bottom: 0; width: min(280px, 85vw); z-index: 35; transform: translateX(-100%); visibility: hidden; transition: transform .18s ease, visibility .18s; height: auto; }
   .rail.open { transform: none; visibility: visible; }
   .rail-scrim { display: block; position: fixed; inset: 0; background: var(--backdrop); z-index: 34; }
-  .mobilebar .wordmark-logo { height: 20px; }
+  .mobilebar .wordmark-logo { height: 14px; }
   .mobilebar .wordmark { gap: 2px; min-width: 0; }
   .rail-help { margin-top: 0; }
   .rail-foot { margin-top: auto; }

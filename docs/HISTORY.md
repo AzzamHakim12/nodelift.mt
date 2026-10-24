@@ -69,3 +69,17 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - Repo `AzzamHakim12/nodelift.mt` (private) created; 0.8.0 pushed with CLAUDE.md, ROADMAP,
   DECISIONS, CHANGELOG and this file. Sessions cannot push tags or create releases: Azzam makes the
   v0.8.0 release by hand and attaches the package (it holds virtio-win-guest-tools.exe).
+
+## 2026-10-24
+
+- Asked: what happens with a 9 TB Windows VM. Answer: a 9 TB OS disk fails on 0.8.0 (VME image
+  waits); a 9 TB data disk may pass but takes about 1 to 2 days of downtime and restarts from zero
+  on failure. Proposed ROADMAP L (not agreed yet).
+- Asked: does the tool solve the restored AD server issues (static IP, ghost VMXNET3, appinfo
+  disabled, Entra Connect sync "harus diputus"). Partly: static IP and ghost NIC with B; appinfo is
+  not a migration effect. Proposed ROADMAP K (not agreed yet).
+- VMware Tools for Windows Server 2008 R2: up to 11.0.6 without SP1 and KB4474419; 12.x with them.
+- Lab: Windows Server 2008 R2 without SP1. Precheck failed twice: PowerShell would not start
+  ("Object reference not set"), then PowerShell 2.0 rejected `#Requires -RunAsAdministrator`. The
+  tool wrongly said to use .\Administrator. Agreed: J1 (clear stop and correct message) in Batch 1,
+  J2 (Windows legacy mode, SATA + e1000) in Batch 2.

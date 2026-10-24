@@ -46,7 +46,28 @@ job (the job above detached correctly). Worker page: list disks on the worker VM
 the system nor the work disk and have no lease; Detach without deleting files when the disk
 belongs to another VM. Job ends with a warning if a disk is still attached.
 
-## Batch 2: static IP carry-over (B)
+**J1. Windows 2008 / 2008 R2: clear stop (agreed 2026-10-24).** Lab: Windows Server 2008 R2
+without SP1. The precheck cannot run there: PowerShell 2.0 rejects `#Requires -RunAsAdministrator`
+("Cannot process the #requires statement"), and the script uses PowerShell 3.0+ / Server 2012+
+cmdlets (`Get-CimInstance`, `Get-Disk`). One run also failed to start PowerShell at all ("The shell
+cannot be started... Object reference not set"). `explainNoSummary` in `precheck.ts` turns any
+"#requires" text into the UAC / `.\Administrator` hint, which is wrong for this case.
+- Tell PowerShell 2.0 apart from UAC in the precheck error.
+- Check the Windows version from vCenter before the precheck; below Server 2012, do not run the
+  script and point to the legacy path (J2) or to installing SP1 + KB4474419 + WMF 5.1 first.
+
+## Batch 2: guest side (B, J2)
+
+**J2. Windows legacy mode: SATA + e1000 (agreed 2026-10-24).** For Server 2008 / 2008 R2 where
+VirtIO is not an option: drivers signed with SHA-2 need SP1 + KB4474419; virtio-win 0.1.285 has no
+2008 R2 drivers and no older version is known to be safe (community reports conflict).
+- Set `msahci` (and `intelide` where needed) to boot-start offline on the converted disk.
+- Switch the instance's disks to SATA and the NIC to e1000 on the HVM host, like the SLES 11 path.
+- No PowerShell precheck needed; a reduced check (VMware Tools running, admin account) only.
+- Lab test on a clone of the 2008 R2 VM first. Notes: VMware Tools on 2008 R2 without SP1 tops out
+  at 11.0.6; with SP1 + KB4474419, 12.x works (12.4 stopped updating its drivers).
+
+**B. Static IP carry-over.**
 
 Production VMs are almost all static. Today Windows gets a new virtio adapter and falls back to
 DHCP (test VM: 10.12.135.105 became .38); the old VMXNET3 adapter stays as a hidden ghost holding
@@ -98,6 +119,21 @@ text name.
 
 Signed offline update bundle for appliances (Worker page and/or console), so an appliance without
 internet can be upgraded. Waiting on Azzam's decisions.
+
+## Proposed, waiting for Azzam's decision
+
+**K. Domain controllers and Entra Connect.** From a restored AD server on VME (static IP lost,
+ghost VMXNET3 holding it, Entra Connect sync). Precheck detects a DC (DomainRole, NTDS), DNS server
+and the ADSync service. For a DC: static IP is mandatory, the source NIC is disconnected after the
+shutdown, "Power on source VM" becomes a hard warning (USN rollback risk). For Entra Connect: an
+option to pause the sync scheduler before shutdown and a checklist to resume it. Note for the
+guide: for production DCs, a new DC plus FSMO move and demote is usually the safer path.
+
+**L. Very large VMs (multi-TB).** A 9 TB Windows VM on 0.8.0: a 9 TB OS disk cannot succeed
+(image upload wait 2 h, provisioning 30 min); a 9 TB data disk can hit the 48 h per-disk copy
+limit below about 50 MB/s, and any failure restarts from zero. Proposed: resume per step (keep the
+converted files), a configurable data disk copy limit, and advising compression off for big disks.
+Suggested lab test: a Windows VM with a thin, nearly empty 9 TB data disk.
 
 ## Also open
 

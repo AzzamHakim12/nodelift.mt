@@ -696,11 +696,16 @@ export class MockVme implements VmeApi {
   async startInstance(id: number) {
     await sleep(600);
     this.stopped.delete(id);
+    // Demo of the network check: after the stop, the network counts as fixed in VME Manager.
+    const want = this.wantNets.get(id);
+    if (want) this.nets.set(id, want);
     const d = mockDomains.get(this.names.get(id) ?? '');
     if (d) d.state = 'running';
   }
 
   private failedOnce = new Set<string>();
+  private nets = new Map<number, Array<{ id: number; name?: string }>>();
+  private wantNets = new Map<number, Array<{ id: number; name?: string }>>();
   async provision(req: ProvisionRequest) {
     await sleep(500);
     // Demo of Resume: the first provisioning of the 9 TB VM fails like a VME API hiccup.
@@ -711,6 +716,11 @@ export class MockVme implements VmeApi {
     const id = this.nextId++;
     this.instances.set(id, 0);
     this.names.set(id, req.name);
+    const netName: Record<number, string> = { 21: 'HVM-VLAN110-APP', 22: 'HVM-VLAN120-DB', 23: 'HVM-VLAN130-MGMT' };
+    const want = req.vm.nics.map((n) => Number(req.target.networkMap[n.networkId])).map((n) => ({ id: n, name: netName[n] }));
+    this.wantNets.set(id, want);
+    // Demo: VME puts MIR-WEB02 on the management network instead of the chosen one.
+    this.nets.set(id, /WEB02/i.test(req.name) ? want.map(() => ({ id: 23, name: netName[23] })) : want);
     mockDomains.set(req.name, mockDomain(req.name, id + 1, [req.rootSizeGB, ...(req.dataVolumes ?? []).map((v) => v.sizeGB)], 'virtio', 'running'));
     return { id, name: req.name };
   }
@@ -719,9 +729,10 @@ export class MockVme implements VmeApi {
     const n = (this.instances.get(id) ?? 0) + 1;
     this.instances.set(id, n);
     const d = mockDomains.get(this.names.get(id) ?? '');
-    if (this.stopped.has(id) || d?.state === 'shut off') return { status: 'stopped', ips: [] };
+    const networks = n > 1 ? this.nets.get(id) ?? [] : [];
+    if (this.stopped.has(id) || d?.state === 'shut off') return { status: 'stopped', ips: [], networks };
     // Seen on VME 8.x: the guest runs while the instance stays in "Provisioning - Finalizing".
-    if (/ADSYNC|FILE9T/i.test(this.names.get(id) ?? '')) return { status: 'provisioning', ips: n > 4 ? ['10.20.40.' + (id % 250)] : [] };
-    return n < 3 ? { status: 'provisioning', ips: [] } : { status: 'running', ips: ['10.20.40.' + (id % 250)] };
+    if (/ADSYNC|FILE9T/i.test(this.names.get(id) ?? '')) return { status: 'provisioning', ips: n > 4 ? ['10.20.40.' + (id % 250)] : [], networks };
+    return n < 3 ? { status: 'provisioning', ips: [], networks } : { status: 'running', ips: ['10.20.40.' + (id % 250)], networks };
   }
 }

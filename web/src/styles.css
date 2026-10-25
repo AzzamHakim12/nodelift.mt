@@ -452,6 +452,13 @@ input::placeholder { color: var(--muted); opacity: .85; }
 /* Space and time checks under the plan notes, one per line so the verdict word leads. */
 .space-line { display: block; margin-top: 4px; }
 /* What the job learned about the guest, as label and value pairs under the pipeline. */
+/* System page: a verified bundle reads like a short release note (serif title), progress reuses the pipeline strip. */
+.bundle { display: grid; gap: 10px; }
+.bundle-head { margin: 0; display: grid; gap: 2px; }
+.bundle-version { font: 600 20px/1.25 var(--serif); }
+.bundle-changes { margin: 0; padding-left: 18px; display: grid; gap: 4px; max-height: 260px; overflow: auto; overflow-wrap: anywhere; }
+.update-progress { display: grid; gap: 10px; margin-bottom: 12px; }
+.update-progress p { margin: 0; overflow-wrap: anywhere; }
 .job-facts { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; font-size: 14px; }
 .job-facts dt { color: var(--muted); }
 .job-facts dd { margin: 0; overflow-wrap: anywhere; }

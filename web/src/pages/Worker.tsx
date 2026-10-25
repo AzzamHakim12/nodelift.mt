@@ -194,7 +194,7 @@ const LIMITS: Array<{ key: keyof EngineSettings; label: string; unit: string; hi
   { key: 'provisionBaseMinutes', label: 'Provisioning limit, base', unit: 'min', hint: 'Upper bound for a provisioning wait, plus the value below per 100 GB of OS disk.' },
   { key: 'provisionPer100GBMinutes', label: 'Provisioning limit, per 100 GB of OS disk', unit: 'min', hint: 'VME copies the image before the instance starts. Calibrate with a lab run.' },
   { key: 'hostRunningGraceMinutes', label: 'Continue when the VM runs on the host for', unit: 'min', hint: 'VME can stay in "Finalizing" while the VM already runs. Must be shorter than the base limit.' },
-  { key: 'dataCopyHours', label: 'Limit for writing one data disk', unit: 'h', hint: 'A 9 TB disk at 50 MB/s needs about 50 h.' },
+  { key: 'dataCopyHours', label: 'Limit for writing one data disk', unit: 'h', hint: 'A 9 TB disk at 400 Mb/s needs about 50 h.' },
   { key: 'datastoreFloorPercent', label: 'Temp disk must leave free on its datastore', unit: '%', hint: 'The job is blocked before it starts when the estimate would go below this.' },
   { key: 'datastoreStopPercent', label: 'Stop the convert when free space drops below', unit: '%', hint: 'Checked every minute while the temp disk fills. Lower than the floor above.' },
 ];

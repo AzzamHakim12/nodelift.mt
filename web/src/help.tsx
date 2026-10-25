@@ -157,7 +157,7 @@ const CONTENT: Record<HelpTopic, (p: { version: string; demo: boolean }) => Reac
       <dl className="help-defs">
         <dt>Work folder</dt>
         <dd>A path on the worker, set under Storage. It can be the worker's own disk, a Windows (SMB) share or an NFS export.
-          Use "Test write and speed" there: below about 50 MB/s, conversion slows down with it.</dd>
+          Use "Test write and speed" there: below about 400 Mb/s, conversion slows down with it.</dd>
         <dt>Temporary vdisk</dt>
         <dd>A thin disk is created on a datastore the worker host sees, attached to the worker, formatted, used for one job and deleted.
           Good when the worker disk is small, and it keeps each job's files apart.</dd>
@@ -389,7 +389,7 @@ const CONTENT: Record<HelpTopic, (p: { version: string; demo: boolean }) => Reac
       <p>
         A job that fails at the upload, provisioning or HVM host step keeps its converted files: in the work folder, or on the temporary vdisk,
         which then stays attached (Worker page). Resume continues from that step without reading the source VM again, and reuses the image or
-        instance that already exists. Data disks are written with a 48-hour limit per disk; a 9 TB disk at 50 MB/s needs about 50 hours.
+        instance that already exists. Data disks are written with a 48-hour limit per disk; a 9 TB disk at 400 Mb/s needs about 50 hours.
       </p>
       <p>
         Downtime is the whole job, because the source is off from the shutdown. For multi-TB file servers, moving the system disk with this tool

@@ -295,6 +295,7 @@ export interface MigrationJob {
     slesConverted?: boolean;
     legacyBus?: boolean;              // Windows legacy mode: SATA disks and e1000 NIC
     hostDone?: boolean;               // data disks and bus switch finished on the HVM host
+    networkHeld?: boolean;            // instance stopped because VME put a NIC on another network than chosen
     network?: GuestNic[];             // static settings captured before the shutdown
     networkApplied?: string;          // what was done with them on the converted disk
     roles?: { dc?: boolean; dns?: boolean; adsync?: boolean; cluster?: boolean };

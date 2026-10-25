@@ -360,6 +360,7 @@ class Console:
         ('pw', 'Change password'),
         ('log', 'View the service log'),
         ('restart', 'Restart the web service'),
+        ('update', 'Update'),
         ('users', 'Users'),
         ('ssh', 'SSH access'),
         ('shell', 'Open a shell'),
@@ -424,6 +425,12 @@ class Console:
             jobs = s.running_jobs()
             return [urwid.Text('Stops and starts the web service. Jobs that are running fail and their source VMs can stay powered off.'), gap(),
                     row('Running now', f'{len(jobs)} migration(s)' if jobs else 'none', 'warn' if jobs else 'body')]
+        if key == 'update':
+            files = s.update_files()
+            return [urwid.Text('Installs a signed update bundle (.nlu). Copy it to a home folder first, for example with WinSCP over SSH, '
+                               'or upload it on the System page of the web interface.'), gap(),
+                    row('Version', s.version() or '?'),
+                    row('Bundles found', f'{len(files)}' if files else 'none', 'body')]
         if key == 'users':
             us = s.users()
             return [urwid.Text(f'Accounts for the shell and SSH. {OS_USER} is the appliance account (sudo); add one account per person, '
@@ -451,7 +458,8 @@ class Console:
     def open(self, key: str):
         {'net': self.network, 'host': self.host_screen, 'test': self.test_screen, 'time': self.time_screen, 'pw': self.password_screen,
          'log': self.log_screen, 'restart': self.restart_dialog, 'ssh': self.ssh_dialog, 'shell': self.shell_dialog,
-         'colors': self.colors_dialog, 'users': self.users_screen, 'shellopt': self.shell_access_dialog}[key]()
+         'colors': self.colors_dialog, 'users': self.users_screen, 'shellopt': self.shell_access_dialog,
+         'update': self.update_screen}[key]()
 
     def back(self, focus: str):
         return lambda: self.menu(focus)
@@ -770,6 +778,65 @@ class Console:
         else:
             self.confirm('Allow "Open a shell"?', [urwid.Text('The console offers a login prompt again.')], 'Allow',
                          lambda: self.sys.set_shell_allowed(True), 'shellopt')
+
+    # ---- update ------------------------------------------------------------------------------------
+    def update_screen(self, msg: str = ''):
+        files = self.sys.update_files()
+        lines: list[urwid.Widget] = []
+        for f in files:
+            lines.append(urwid.Columns([urwid.Text(str(f)), ('pack', buttons(button('Check', lambda p=f: self.update_check(p))))], dividechars=2))
+        if not files:
+            lines.append(urwid.Text(('muted', 'No .nlu file in /root, /home/<user> or the upload folder. Copy the bundle there first.')))
+        content = [urwid.Text('Pick a bundle. It is checked (signature, checksum, Node.js version) before anything changes.'), gap()] + lines + [
+            gap(), buttons(button('Look again', self.update_screen), button('Back', self.back('update'))), gap(), urwid.Text(('bad', msg) if msg else '')]
+        self.form_screen('Update', 'update', content)
+
+    def update_check(self, path):
+        self.overlay('Checking the bundle', [gap(), urwid.Text(('muted', 'Checking the signature and the checksum...')), gap()], width=60)
+        self.redraw()
+        info = self.sys.verify_update(path)
+        self.close_overlay()
+        if info.get('error'):
+            self.overlay('Cannot install this file', [gap(), urwid.Text(info['error']), gap(), buttons(button('Close', self.close_overlay)), gap()], width=64)
+            return
+        text: list[urwid.Widget] = [urwid.Text(f"Version {info['version']} (now {info.get('current') or '?'}), signed with {info.get('signedBy', '?')}.")]
+        if info.get('direction') == 'older':
+            text.append(urwid.Text(('warn', f"This is older than the running version: installing it goes back to {info['version']}.")))
+        if info.get('direction') == 'same':
+            text.append(urwid.Text(('muted', 'This is the version already running; installing it replaces the app files again.')))
+        for c in (info.get('changes') or [])[:6]:
+            text.append(urwid.Text(f'- {c}'))
+        jobs = self.sys.running_jobs()
+        if jobs:
+            text += [gap(), urwid.Text(('warn', f'{len(jobs)} migration(s) running. Install after they finish: the service restarts.'))]
+            self.overlay(f"Version {info['version']}", [gap()] + text + [gap(), buttons(button('Close', self.close_overlay)), gap()], width=72)
+            return
+        pw = Field('Password', mask='•')
+        msg = urwid.Text('')
+
+        def go():
+            if not self.sys.verify_password(pw.raw):
+                msg.set_text(('bad', 'Wrong password.'))
+                return
+            if self.sys.demo:
+                msg.set_text(('muted', 'The demo does not install updates.'))
+                return
+            self.close_overlay()
+            self.loop.screen.stop()
+            if self.vt:
+                sys.stdout.write(th.VT_RESET)
+            sys.stdout.write('\x1b[0m\x1b[2J\x1b[H')
+            print(f"Installing Nodelift {info['version']}. The current version is saved first and comes back if the new one does not start.\n", flush=True)
+            rc = self.sys.apply_update(path)
+            print('\nDone. ' if rc == 0 else '\nThe update did not finish; see /var/lib/vme-migrator/update/update.log. ', end='')
+            input('Press Enter to go back to the console.')
+            sys.stdout.write('\x1b[0m\x1b[2J\x1b[H')
+            self.loop.screen.start()
+            self.apply_theme(self.theme)
+            self.update_screen('' if rc == 0 else 'The last update did not finish. Its log: /var/lib/vme-migrator/update/update.log')
+
+        text += [gap(), urwid.Text('The web service restarts during the update. Enter the appliance password to install.'), pw]
+        self.overlay(f"Install version {info['version']}?", [gap()] + text + [gap(), buttons(button('Install', go), button('Cancel', self.close_overlay)), gap(), msg], width=72)
 
     # ---- users -------------------------------------------------------------------------------------
     def users_screen(self, msg: str = ''):

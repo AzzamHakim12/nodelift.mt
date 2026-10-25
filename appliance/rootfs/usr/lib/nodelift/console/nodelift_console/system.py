@@ -386,6 +386,34 @@ class RealSystem:
         self.audit(f'password of user {name} reset')
         return ''
 
+    # updates (signed .nlu bundles, applied by scripts/apply-update.sh)
+    def update_files(self) -> list[Path]:
+        """Bundles copied to a home folder, newest first, plus one uploaded on the System page."""
+        found: dict[str, Path] = {}
+        for base in [Path('/root'), *Path('/home').glob('*'), STATE_DIR / 'update']:
+            try:
+                for f in base.glob('*.nlu'):
+                    if f.is_file():
+                        found[str(f.resolve())] = f
+            except OSError:
+                pass
+        return sorted(found.values(), key=lambda f: f.stat().st_mtime, reverse=True)
+
+    def verify_update(self, path: Path) -> dict:
+        node = shutil.which('node') or '/usr/local/bin/node'
+        r = run([node, str(APP_DIR / 'server' / 'dist' / 'update-cli.js'), 'verify', str(path)], timeout=300)
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {'error': r.stderr.strip() or 'The file could not be checked.'}
+
+    def apply_update(self, path: Path) -> int:
+        """Runs in the foreground on this terminal (the console screen is stopped by the caller)."""
+        self.audit(f'update from {path} started on the console')
+        rc = subprocess.call(['bash', str(APP_DIR / 'scripts' / 'apply-update.sh'), str(path)])
+        self.audit(f'update from {path} finished with exit code {rc}')
+        return rc
+
     def open_shell(self) -> None:
         """A normal login on this terminal: the user's own account, never root."""
         self.audit('console shell opened (login prompt)')
@@ -761,6 +789,14 @@ class DemoSystem(RealSystem):
         return f'Use Change password for {OS_USER}: it is also the console and web password.' if name == OS_USER else ''
 
     def ssh_off_at(self): return '11:11' if self._ssh else ''
+
+    def update_files(self): return [Path('/home/nodelift/nodelift-update-0.9.2.nlu')]
+
+    def verify_update(self, path):
+        return {'version': '0.9.2', 'current': self.version(), 'builtAt': '2026-10-25T09:00:00Z', 'signedBy': 'hfzhakim.pub', 'sizeBytes': 92 * 1024 * 1024,
+                'direction': 'newer', 'changes': ['Demo bundle: nothing is installed.']}
+
+    def apply_update(self, path): return 0
 
     def running_jobs(self):
         return [RunningJob('MIR-SAP11', [('preflight', 'done'), ('precheck', 'warning'), ('shutdown', 'done'), ('download', 'done'),

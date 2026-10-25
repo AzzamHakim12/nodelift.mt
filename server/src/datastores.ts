@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { fmtRate } from './units.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -182,7 +183,7 @@ export async function testWorkDir(dir: string, expectMountAt?: string): Promise<
   }
   if (config.mock) {
     checks.push({ ok: true, label: 'Writable', detail: `${dir} (simulated)` });
-    checks.push({ ok: true, label: 'Write speed', detail: '~420 MB/s (simulated)' });
+    checks.push({ ok: true, label: 'Write speed', detail: '~3.4 Gb/s (simulated)' });
     return { ok: true, checks };
   }
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {
@@ -204,9 +205,10 @@ export async function testWorkDir(dir: string, expectMountAt?: string): Promise<
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     const sec = Number(process.hrtime.bigint() - t0) / 1e9;
-    const mbs = size / 1024 / 1024 / sec;
+    const rate = size / sec;
+    const slow = rate * 8 < 400e6;
     checks.push({ ok: true, label: 'Writable', detail: 'A 256 MB test file was written and deleted' });
-    checks.push({ ok: mbs >= 50, label: 'Write speed', detail: `~${mbs.toFixed(0)} MB/s${mbs < 50 ? '. Slow; downloads and conversions will be slow too.' : ''}` });
+    checks.push({ ok: !slow, label: 'Write speed', detail: `~${fmtRate(rate)}${slow ? '. Slow; downloads and conversions will be slow too.' : ''}` });
   } catch (e) {
     const msg = (e as Error).message;
     const hint = /EACCES|EPERM/.test(msg) ? ' If this is NFS, the export may use root_squash: allow no_root_squash for the worker IP, or grant write access to this folder.' : '';

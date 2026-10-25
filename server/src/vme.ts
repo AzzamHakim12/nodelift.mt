@@ -28,7 +28,8 @@ export interface VmeApi {
   uploadVirtualImage(id: number, file: string, onProgress: ProgressFn, signal: AbortSignal): Promise<void>;
   deleteVirtualImage(id: number): Promise<void>;
   provision(req: ProvisionRequest): Promise<{ id: number; name: string }>;
-  getInstance(id: number): Promise<{ status: string; ips: string[] }>;
+  /** `networks`: the VME network of each interface, when the API lists them (empty means not reported). */
+  getInstance(id: number): Promise<InstanceState>;
   /** Image status after the upload ("Active" once VME has stored it). VERIFY the value on 8.0.x. */
   getVirtualImage(id: number): Promise<{ status?: string }>;
   stopInstance(id: number): Promise<void>;
@@ -36,6 +37,8 @@ export interface VmeApi {
   /** Virtual images whose name contains `phrase` (the tool names its images "<vm>-mig-<job id>"). */
   listVirtualImages(phrase: string): Promise<Array<{ id: number; name: string; sizeBytes?: number; createdAt?: string }>>;
 }
+
+export interface InstanceState { status: string; ips: string[]; networks?: Array<{ id: number; name?: string }> }
 
 /** Body for POST /api/instances. Exported so the UI can show it before anything runs. */
 export function buildProvisionPayload(req: ProvisionRequest) {
@@ -273,11 +276,17 @@ export class RealVme implements VmeApi {
     return { status: r.virtualImage?.status };
   }
 
-  async getInstance(id: number) {
-    const r = await this.api<{ instance: { status: string; connectionInfo?: Array<{ ip?: string }> } }>(`/api/instances/${id}`);
+  async getInstance(id: number): Promise<InstanceState> {
+    type Iface = { network?: { id?: number | string; name?: string } };
+    const r = await this.api<{ instance: { status: string; connectionInfo?: Array<{ ip?: string }>; interfaces?: Iface[] } }>(`/api/instances/${id}`);
+    // VERIFY on 8.0.x: interfaces[].network.id on the instance (Morpheus lists them once the server exists).
+    const networks = (r.instance.interfaces ?? [])
+      .map((i) => ({ id: Number(String(i.network?.id ?? '').replace(/^network-/, '')), name: i.network?.name }))
+      .filter((n) => Number.isFinite(n.id) && n.id > 0);
     return {
       status: r.instance.status,
       ips: (r.instance.connectionInfo ?? []).map((c) => c.ip).filter((x): x is string => !!x),
+      networks,
     };
   }
 }

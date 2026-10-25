@@ -15,7 +15,8 @@ import { resolveSizing, toPlanInfo } from './sizing.js';
 import type { FileAccess, SourceApi } from './source.js';
 import { datastoreAccess, engineSettings, getWorkDir, guestAccounts, jobs, leases, saveSoon, worker } from './store.js';
 import type { ScsiSlot, WorkerVmInfo } from './vim.js';
-import { buildProvisionPayload, buildVirtualImagePayload, type VmeApi } from './vme.js';
+import { fmtRate } from './units.js';
+import { buildProvisionPayload, buildVirtualImagePayload, type InstanceState, type VmeApi } from './vme.js';
 import {
   bootId, deleteScsiDevice, detectTools, diskInUse, dropDisk, formatAndMount, listScsiDisks, planAttach, scsiAddr, setReadOnly, unmountPath,
   vmwareScsiHosts, waitForDiskAt, waitForNewDisk,
@@ -34,7 +35,6 @@ const TiB = 1024 ** 4;
 const workRootDir = () => (config.mock ? config.workDir : getWorkDir());
 
 const fmtGiB = (b: number) => `${(b / GiB).toFixed(1)} GiB`;
-const fmtRate = (bps: number) => (bps > 0 ? `${(bps / 1024 ** 2).toFixed(0)} MB/s` : '');
 const now = () => new Date().toISOString();
 
 export const TRANSFER_LABEL: Record<ResolvedTransfer, string> = {
@@ -1424,7 +1424,13 @@ export class Engine {
 
   /** Wait until the new instance runs (in VME, or on the HVM host), then stop it if the host step or the user needs that. */
   private async afterProvision(job: MigrationJob, vm: VmDetail, id: number, name: string, signal: AbortSignal) {
-    await this.waitRunning(job, 'provision', id, name, vm.disks[0].capacityBytes, signal);
+    if (job.result!.networkHeld) {
+      this.log(job, 'info', 'Starting the instance again; its network is checked once more.');
+      await this.deps.vme().startInstance(id);
+      job.result!.networkHeld = false;
+    }
+    const expect = vm.nics.map((n) => Number(job.target.networkMap[n.networkId])).filter((x) => Number.isFinite(x) && x > 0);
+    await this.waitRunning(job, 'provision', id, name, vm.disks[0].capacityBytes, signal, expect);
     const work = hostWork(vm, job.options);
     // Host work needs the domain shut off. VME boots every new instance once, so it is stopped right away.
     if (needsHost(work)) await this.stopForHost(job, id, name, signal);
@@ -1436,7 +1442,7 @@ export class Engine {
    * upper bound that grows with the OS disk (VME copies the image first). When VME stays in "Finalizing" while the
    * domain already runs on the HVM host, the job goes on after a grace period.
    */
-  private async waitRunning(job: MigrationJob, phase: 'provision' | 'hvm', id: number, name: string, osBytes: number, signal: AbortSignal) {
+  private async waitRunning(job: MigrationJob, phase: 'provision' | 'hvm', id: number, name: string, osBytes: number, signal: AbortSignal, expectNets: number[] = []) {
     const vme = this.deps.vme();
     const set = engineSettings.get();
     const m = MINUTE();
@@ -1447,12 +1453,20 @@ export class Engine {
     let lastLog = Date.now();
     let lastHost = 0;
     let hostRunningSince = 0;
+    let netChecked = !expectNets.length;
     for (;;) {
       if (signal.aborted) throw new Cancelled();
-      const st = await vme.getInstance(id).catch((e: Error) => ({ status: `unreachable (${e.message})`, ips: [] as string[] }));
+      const st: InstanceState = await vme.getInstance(id).catch((e: Error) => ({ status: `unreachable (${e.message})`, ips: [] as string[] }));
       job.result!.instanceStatus = st.status;
+      if (!netChecked && st.networks?.length) {
+        netChecked = true;
+        await this.checkNetworks(job, id, expectNets, st.networks);
+      }
       if (st.ips.length) job.result!.instanceIps = st.ips;
-      if (st.status === 'running') return;
+      if (st.status === 'running') {
+        if (!netChecked) this.log(job, 'warn', 'VME did not list the instance\'s network interfaces, so their networks were not checked. Check the Network tab of the instance in VME Manager.');
+        return;
+      }
       if (/fail|error|denied/i.test(st.status)) throw new StepFailure(`Provisioning failed in VME (status ${st.status}). Check the instance history in VME Manager.`);
       const key = `${st.status}|${st.ips.join(',')}`;
       if (key !== lastKey) { lastKey = key; lastChange = Date.now(); }
@@ -1484,6 +1498,24 @@ export class Engine {
       }
       await new Promise((r) => setTimeout(r, config.mock ? 800 : 10_000));
     }
+  }
+
+  /**
+   * VME has been seen putting a NIC on another network than the payload asked for. A guest on the wrong network picks
+   * up a DHCP address there, so the instance is stopped at once and the job waits for the fix (Resume starts it again).
+   */
+  private async checkNetworks(job: MigrationJob, id: number, expect: number[], got: Array<{ id: number; name?: string }>) {
+    const label = (n: number, name?: string) => (name ? `${name} (#${n})` : `network #${n}`);
+    const want = [...expect].sort((a, b) => a - b).join(',');
+    const have = got.map((n) => n.id).sort((a, b) => a - b).join(',');
+    if (want === have) {
+      this.log(job, 'info', `Network check: ${got.map((n) => label(n.id, n.name)).join(', ')}, as chosen.`);
+      return;
+    }
+    job.result!.networkHeld = true;
+    await this.deps.vme().stopInstance(id).catch((e: Error) => this.log(job, 'warn', `Stopping the instance failed: ${e.message}`));
+    throw new StepFailure(`VME attached the instance to ${got.map((n) => label(n.id, n.name)).join(', ')} instead of ${expect.map((n) => label(n)).join(', ')}. `
+      + 'The instance was stopped so the guest does not take a DHCP address on the wrong network. Set the network of the instance in VME Manager, then click Resume.');
   }
 
   /** Domain state on the HVM hosts without failing the job: null when the domain is not found. */

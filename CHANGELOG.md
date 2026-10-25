@@ -2,6 +2,25 @@
 
 Versions before 0.6.0 were not recorded here.
 
+## 0.9.1
+- Updates from the web: System page (new) takes a signed bundle (.nlu), checks the signature, checksum
+  and Node.js version, and installs it after the admin password is entered again. Progress on the page,
+  the replaced version saved, and an automatic rollback when the new version does not start. The three
+  newest earlier versions can be restored from the same page. The appliance console has the same Update
+  menu, and `install.sh --update file.nlu` works too.
+- Bundles are built with `scripts/build-update.sh` and signed with `scripts/sign-update.mjs`; only keys in
+  `release-keys/` or `/etc/vme-migrator/release-keys/` are trusted.
+- Remove saved credentials asks for the admin password instead of typing FORGET.
+- Fixed: `install.sh --update` stopped without a message after the backup (and left the service stopped)
+  when no old files had to be removed. Any unexpected stop now says where and how to start the service.
+  The update also converts a plain admin password to a hash, as documented.
+- Network check after provisioning: when VME puts a NIC on another network than the one chosen, the
+  instance is stopped before the guest takes a DHCP address there; fix the network in VME, then Resume.
+- Windows static IP: the first-boot step keeps trying on the next boots (up to 5) until every adapter is
+  set, instead of removing itself after the first boot. That first boot can come before the e1000 NIC
+  of legacy mode exists.
+- Speeds are shown in Mb/s and Gb/s (decimal bits, like switches and iperf3) instead of MB/s.
+
 ## 0.9.0
 - Provisioning wait fails only on no progress, with an upper bound scaled by the OS disk, and
   continues when the instance already runs on the HVM host while VME says Finalizing. The image

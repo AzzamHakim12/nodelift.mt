@@ -7,10 +7,11 @@ import { Jobs } from './pages/Jobs';
 import { Storage } from './pages/Storage';
 import { Toolkit } from './pages/Toolkit';
 import { Wizard } from './pages/Wizard';
+import { SystemPage } from './pages/System';
 import { WorkerPage } from './pages/Worker';
 import { Field, Notice } from './ui';
 
-export type Route = 'migrate' | 'jobs' | 'toolkit' | 'connections' | 'storage' | 'worker';
+export type Route = 'migrate' | 'jobs' | 'toolkit' | 'connections' | 'storage' | 'worker' | 'system';
 
 const PRODUCT = 'Nodelift Migration Tools';
 
@@ -21,6 +22,7 @@ const NAV: Array<{ route: Route; label: string }> = [
   { route: 'connections', label: 'Connections' },
   { route: 'storage', label: 'Storage' },
   { route: 'worker', label: 'Worker' },
+  { route: 'system', label: 'System' },
 ];
 
 const routeFromHash = (): Route => {
@@ -259,6 +261,7 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
         {route === 'connections' && <Connections status={status} onSaved={loadStatus} />}
         {route === 'storage' && <Storage status={status} onChanged={loadStatus} />}
         {route === 'worker' && <WorkerPage onChanged={loadStatus} />}
+        {route === 'system' && <SystemPage onChanged={loadStatus} />}
       </main>
 
       {help && <HelpDialog topic={help} onTopic={setHelp} onClose={() => setHelp(null)} version={status?.version ?? ''} demo={!!status?.mock} />}

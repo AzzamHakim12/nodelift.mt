@@ -11,6 +11,7 @@ import { Engine } from './engine.js';
 import { MockConverter, MockHvmHost, MockSource, MockVme } from './mock.js';
 import { RealHvmHost, type HvmHostApi } from './hvm.js';
 import { guestAfter, guestBefore, listRuns, removeRuns, setToolkitEmitter, slesConvert, slesSwitchAll } from './toolkit.js';
+import * as update from './update.js';
 import { activate, activeLabels, activeVersion, addUpload, kitUploadLimit, listVersions, removeVersion, uploadDir, type KitKind } from './kit.js';
 import { createPrecheck, kitStatus } from './precheck.js';
 import { jobsToCsv } from './report.js';
@@ -749,13 +750,102 @@ app.post('/api/jobs/:id/power-on-source', h(async (req) => engine.powerOnSource(
 
 // End of project: remove every saved password and token (Connections page).
 app.post('/api/credentials/forget', h(async (req) => {
-  if (req.body?.confirm !== 'FORGET') throw new Error('Type FORGET to confirm.');
+  confirmPassword(req.body?.password, 'credentials removal');
   if (store.jobs.all().some((j) => j.status === 'running' || j.status === 'queued')) throw new Error('A job is running. Remove the credentials after it finishes.');
   const n = store.forgetSecrets();
   sourceClients.clear();
   vmeClient = null;
   console.log(`[credentials] removed: ${n.sources} source password(s), VME secret ${n.vme ? 'yes' : 'no'}, ${n.guest} guest account(s), ${n.hvm} HVM host(s), SMB password ${n.smb ? 'yes' : 'no'}`);
   return n;
+}));
+
+// ---- System: version, signed updates, rollback -------------------------------------------------------------
+
+// Risky actions ask for the admin password again. Three wrong answers in 10 minutes lock them for 5 minutes.
+const confirmFails: number[] = [];
+let confirmLockedUntil = 0;
+function confirmPassword(pw: unknown, what: string) {
+  if (Date.now() < confirmLockedUntil) throw new Error(`Too many wrong passwords. Try again in ${Math.ceil((confirmLockedUntil - Date.now()) / 60_000)} min.`);
+  const ok = typeof pw === 'string' && pw.length > 0 && (!authEnabled || passwordMatches(pw));
+  if (ok) { confirmFails.length = 0; return; }
+  const now = Date.now();
+  confirmFails.push(now);
+  while (confirmFails.length && now - confirmFails[0] > 10 * 60_000) confirmFails.shift();
+  console.warn(`[confirm] wrong password for ${what}`);
+  if (confirmFails.length >= 3) { confirmLockedUntil = now + 5 * 60_000; confirmFails.length = 0; throw new Error('Wrong password, three times. Locked for 5 minutes.'); }
+  throw new Error('Wrong password.');
+}
+const jobsBusy = () => store.jobs.all().some((j) => j.status === 'running' || j.status === 'queued');
+
+let pendingInfo: { mtimeMs: number; info: update.BundleInfo } | null = null;
+async function pendingBundle(): Promise<update.BundleInfo | null> {
+  let st: fs.Stats;
+  try { st = fs.statSync(update.INCOMING); } catch { pendingInfo = null; return null; }
+  if (pendingInfo?.mtimeMs === st.mtimeMs) return pendingInfo.info;
+  try { pendingInfo = { mtimeMs: st.mtimeMs, info: await update.verifyBundle(update.INCOMING) }; return pendingInfo.info; } catch { fs.rmSync(update.INCOMING, { force: true }); pendingInfo = null; return null; }
+}
+
+app.get('/api/system', h(async () => ({
+  version: APP_VERSION,
+  node: process.versions.node,
+  keys: update.releaseKeys().map((k) => k.name),
+  pending: update.updateRunning() ? null : await pendingBundle(),
+  status: update.readStatus(),
+  history: update.readHistory(),
+  backups: update.listBackups(),
+  jobsRunning: jobsBusy(),
+})));
+
+// The bundle comes as the raw request body, like kit uploads, and is verified before it is kept.
+app.post('/api/system/update/upload', (req, res) => {
+  const fail = (code: number, error: string) => { if (!res.headersSent) res.status(code).json({ error }); };
+  if (update.updateRunning()) return fail(409, 'An update is running.');
+  if (Number(req.headers['content-length'] ?? 0) > update.BUNDLE_LIMIT) return fail(413, `The file is larger than ${update.BUNDLE_LIMIT / 1024 / 1024} MB.`);
+  fs.mkdirSync(update.UPDATE_DIR, { recursive: true, mode: 0o700 });
+  const tmp = path.join(update.UPDATE_DIR, `.recv-${crypto.randomUUID()}`);
+  const out = fs.createWriteStream(tmp, { mode: 0o600 });
+  let size = 0;
+  let tooBig = false;
+  req.on('data', (c: Buffer) => {
+    size += c.length;
+    if (size > update.BUNDLE_LIMIT && !tooBig) { tooBig = true; req.unpipe(out); out.destroy(); fs.rmSync(tmp, { force: true }); fail(413, `The file is larger than ${update.BUNDLE_LIMIT / 1024 / 1024} MB.`); }
+  });
+  req.on('aborted', () => { out.destroy(); fs.rmSync(tmp, { force: true }); });
+  out.on('error', (e) => { fs.rmSync(tmp, { force: true }); fail(500, `Could not save the upload: ${e.message}`); });
+  out.on('finish', () => {
+    if (tooBig) return;
+    update.verifyBundle(tmp).then((info) => {
+      fs.renameSync(tmp, update.INCOMING);
+      pendingInfo = { mtimeMs: fs.statSync(update.INCOMING).mtimeMs, info };
+      console.log(`[update] bundle ${info.version} uploaded and verified (key ${info.signedBy})`);
+      res.json(info);
+    }, (e: Error) => { fs.rmSync(tmp, { force: true }); fail(400, e.message); });
+  });
+  req.pipe(out);
+});
+
+app.delete('/api/system/update/pending', h(async () => { fs.rmSync(update.INCOMING, { force: true }); pendingInfo = null; return { ok: true }; }));
+
+app.post('/api/system/update/install', h(async (req) => {
+  confirmPassword(req.body?.password, 'update');
+  if (update.updateRunning()) throw new Error('An update is running already.');
+  if (jobsBusy()) throw new Error('Jobs are running or queued. Install the update after they finish.');
+  const info = await pendingBundle();
+  if (!info) throw new Error('No verified bundle is waiting. Upload it again.');
+  console.log(`[update] install ${info.current} -> ${info.version} started`);
+  await update.startApply([update.INCOMING], 'install', info.version);
+  return { ok: true };
+}));
+
+app.post('/api/system/rollback', h(async (req) => {
+  confirmPassword(req.body?.password, 'rollback');
+  if (update.updateRunning()) throw new Error('An update is running already.');
+  if (jobsBusy()) throw new Error('Jobs are running or queued. Roll back after they finish.');
+  const b = update.listBackups().find((x) => x.id === String(req.body?.backup ?? ''));
+  if (!b) throw new Error('Backup not found.');
+  console.log(`[update] rollback ${APP_VERSION} -> ${b.version} started`);
+  await update.startApply(['--rollback', path.join(update.BACKUP_DIR, b.id)], 'rollback', b.version);
+  return { ok: true };
 }));
 
 // Limits the engine works with (Worker page, Job limits).

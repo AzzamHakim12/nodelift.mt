@@ -5,7 +5,7 @@
 #   sudo /opt/vme-migrator/install.sh                                  # same menu, from the installed copy
 #
 # Non-interactive:
-#   --install | --update [file.tar.gz] | --repair | --password | --status | --uninstall [--purge]
+#   --install | --update [file.tar.gz | file.nlu] | --repair | --password | --status | --uninstall [--purge]
 #   -y   answer yes to confirmations (the admin password is still asked on first install)
 #   --appliance   with --install: for the OVA build. No password, service installed but not started;
 #                 the appliance console asks for the password on first start and starts the service.
@@ -41,6 +41,9 @@ ok()   { printf '   %sOK%s    %s\n' "$G" "$N" "$*"; }
 warn() { printf '   %sNOTE%s  %s\n' "$Y" "$N" "$*"; }
 err()  { printf '   %sFAIL%s  %s\n' "$R" "$N" "$*" >&2; }
 die()  { err "$*"; exit 1; }
+# set -e stops on any failed command; say where, so a stop is never silent (and the service may be down).
+set -E
+trap 'rc=$?; err "Stopped unexpectedly (line $LINENO, exit $rc). The service may be stopped: sudo systemctl start '"$APP_NAME"'. Log: $LOG"' ERR
 
 confirm() {  # confirm "question" -> 0 for yes
   [[ $ASSUME_YES == 1 ]] && return 0
@@ -222,7 +225,7 @@ sync_app_from() {  # sync_app_from <source dir>
     run_logged "Copy app (MANIFEST)" rsync -a --files-from="$src/MANIFEST" "$src/" "$APP_DIR/"
     ( cd "$APP_DIR" && find . -type f -not -path './node_modules/*' -not -path './*/node_modules/*' -not -path './server/dist/*' \
         -not -path './web/dist/*' -not -path './data/*' -not -path './work/*' | sed 's|^\./||' | LC_ALL=C sort ) > "$APP_DIR/.files-now"
-    LC_ALL=C sort "$src/MANIFEST" | LC_ALL=C comm -23 "$APP_DIR/.files-now" - | grep -v '^\.files-now$' | while IFS= read -r f; do rm -f "$APP_DIR/$f"; done
+    LC_ALL=C sort "$src/MANIFEST" | LC_ALL=C comm -23 "$APP_DIR/.files-now" - | { grep -v '^\.files-now$' || true; } | while IFS= read -r f; do rm -f "$APP_DIR/$f"; done
     rm -f "$APP_DIR/.files-now"
   else
     run_logged "Copy app" rsync -a --delete \
@@ -423,6 +426,17 @@ extract_tarball() {
 
 do_update() {
   say "Update"
+  # A signed bundle (.nlu) carries the built app: apply-update.sh verifies it, backs up, swaps and checks.
+  if [[ "$UPDATE_FROM" == *.nlu ]]; then
+    [[ -f "$UPDATE_FROM" ]] || die "File $UPDATE_FROM does not exist."
+    running_jobs_guard
+    local applier="$APP_DIR/scripts/apply-update.sh"
+    [[ -f "$applier" ]] || applier="$PKG_DIR/scripts/apply-update.sh"
+    [[ -f "$applier" ]] || die "This install has no apply-update.sh yet. Update once with the vme-migrator-<version>.tar.gz package first."
+    trap - ERR
+    bash "$applier" "$UPDATE_FROM" && exit 0
+    die "The update did not finish. See $STATE_DIR/update/update.log."
+  fi
   pick_update_source
   local from to; from="$(pkg_version "$APP_DIR")"; to="$(pkg_version "$SRC_DIR")"
   echo "   Installed: ${from:-?}   New: ${to:-?}"
@@ -445,6 +459,7 @@ do_update() {
     die "Restore failed. Try the Repair menu."
   fi
   write_env_defaults
+  migrate_password
   write_unit
   start_service || die "The service is not running after the update. Try the Repair menu."
   ok "Update ${from} to ${to} finished."

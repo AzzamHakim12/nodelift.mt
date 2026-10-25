@@ -444,7 +444,7 @@ function ForgetCredentials({ onDone }: { onDone: () => void }) {
   const go = async () => {
     setBusy(true); setErr('');
     try {
-      const n = await api.post<{ sources: number; guest: number; hvm: number; vme: boolean }>('/api/credentials/forget', { confirm: typed });
+      const n = await api.post<{ sources: number; guest: number; hvm: number; vme: boolean }>('/api/credentials/forget', { password: typed });
       setDone(`Removed: ${n.sources} source password(s), ${n.vme ? 'the VME token or password, ' : ''}${n.guest} guest account(s), ${n.hvm} HVM host(s).`);
       setOpen(false); setTyped(''); onDone();
     } catch (x) { setErr((x as Error).message); }
@@ -459,13 +459,13 @@ function ForgetCredentials({ onDone }: { onDone: () => void }) {
       {open && (
         <Dialog title="Remove all saved credentials?" onClose={() => setOpen(false)}>
           <p>Migrations cannot run until the connections are entered again. This cannot be undone.</p>
-          <Field label="Type FORGET to confirm">
-            <input value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" spellCheck={false} />
+          <Field label="Admin password" hint="The password you sign in with. Three wrong answers lock this for 5 minutes.">
+            <input type="password" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="current-password" required />
           </Field>
           {err && <Notice tone="bad">{err}</Notice>}
           <div className="actions">
             <button type="button" className="btn" onClick={() => setOpen(false)}>Keep them</button>
-            <button type="button" className="btn danger" disabled={busy || typed !== 'FORGET'} onClick={go}>{busy ? 'Removing...' : 'Remove credentials'}</button>
+            <button type="button" className="btn danger" disabled={busy || !typed} onClick={go}>{busy ? 'Removing...' : 'Remove credentials'}</button>
           </div>
         </Dialog>
       )}

@@ -125,15 +125,19 @@ for ($i = 0; $i -lt 120; $i++) {{
   Start-Sleep -Seconds 5
 }}
 L "Adapters found: $($ad.Count)"
+$okAll = $ad.Count -ge $want.Count
 for ($n = 0; $n -lt $want.Count -and $n -lt $ad.Count; $n++) {{
   $w = $want[$n]
   $c = Get-WmiObject Win32_NetworkAdapterConfiguration -Filter "Index=$($ad[$n].Index)"
   $r = $c.EnableStatic([string[]]$w.ip, [string[]]$w.mask); L "$($ad[$n].NetConnectionID): EnableStatic $($w.ip -join ',') -> $($r.ReturnValue)"
+  # 0 = done, 1 = done after a reboot; anything else means the address is not set.
+  if ($r.ReturnValue -ne 0 -and $r.ReturnValue -ne 1) {{ $okAll = $false }}
   if ($w.gw) {{ $r = $c.SetGateways([string[]]@($w.gw), [UInt16[]]@(1)); L "gateway $($w.gw) -> $($r.ReturnValue)" }}
   if ($w.dns.Count) {{ $r = $c.SetDNSServerSearchOrder([string[]]$w.dns); L "DNS $($w.dns -join ',') -> $($r.ReturnValue)" }}
   if ($w.suffix) {{ $r = $c.SetDNSDomain($w.suffix); L "suffix $($w.suffix) -> $($r.ReturnValue)" }}
 }}
-if ($ad.Count -lt $want.Count) {{ L "Fewer adapters than the source VM had: set the rest by hand." }}
+if ($ad.Count -lt $want.Count) {{ L "Fewer adapters than the source VM had." }}
+if ($okAll) {{ exit 0 }} else {{ exit 1 }}
 """
 
 
@@ -141,8 +145,22 @@ FIRSTBOOT_BAT = r"""@echo off
 set dir=%~dp0
 echo %date% %time% Nodelift first boot >> "%SystemRoot%\Temp\nodelift-network.log"
 powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%dir%net.ps1" >> "%SystemRoot%\Temp\nodelift-network.log" 2>&1
+if errorlevel 1 goto retry
+:remove
 sc config NodeliftFirstboot start= disabled >nul 2>&1
 sc delete NodeliftFirstboot >nul 2>&1
+goto :eof
+:retry
+rem The first boot on VME can run before the final NIC exists (legacy mode switches to e1000 later): try again next boot.
+set n=0
+if exist "%dir%attempts.txt" set /p n=<"%dir%attempts.txt"
+set /a n=n+1
+>"%dir%attempts.txt" echo %n%
+if %n% GEQ 5 (
+  echo %date% %time% Not all adapters set after %n% boots: giving up, set the rest by hand. >> "%SystemRoot%\Temp\nodelift-network.log"
+  goto remove
+)
+echo %date% %time% Not all adapters set (attempt %n% of 5): trying again on the next boot. >> "%SystemRoot%\Temp\nodelift-network.log"
 """
 
 

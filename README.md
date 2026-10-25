@@ -6,6 +6,11 @@ A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ES
 
 The app has a built-in **Guide** (the "?" in the sidebar, and next to the settings it explains) that covers the pipeline, the read methods, the work location, compression, which method to use when, multi-disk VMs, Windows drivers, SLES 11, the Toolkit and worker sizing.
 
+New in 0.9.1: **updates from the web** (System page) and the appliance console from a signed bundle, with a backup of the
+replaced version, automatic rollback and a restore list (see [Updates from a signed bundle](#updates-from-a-signed-bundle)).
+Also: a fix for `install.sh --update` stopping silently, a network check after provisioning, a Windows static IP step that
+retries on later boots, and speeds in Mb/s. Details in [CHANGELOG.md](CHANGELOG.md).
+
 New in 0.9.0:
 
 - **Static IPs carry over.** The guest IP settings are read from VMware Tools before shutdown and written for the new NIC: on Linux the MAC bindings go and the old interface name is kept, on Windows a first-boot step sets the address on the new adapter. See [Static IP addresses](#static-ip-addresses).
@@ -168,6 +173,34 @@ The service runs as root because it mounts NFS/SMB shares and attaches HotAdd di
 
 The UI serves plain HTTP. On a client network, put a TLS reverse proxy (nginx, Caddy) in front of it, or limit access to the management subnet.
 
+## Updates from a signed bundle
+
+Besides `install.sh --update vme-migrator-<version>.tar.gz` (which builds on the machine and needs npm access), a release
+can ship as an **update bundle** `nodelift-update-<version>.nlu`: the app already built, so no internet is needed.
+
+- **System page** (web): upload the `.nlu`, check what it contains (version, changes, signing key), then **Install**.
+  The admin password is asked again. Progress shows on the page; the service restarts for about a minute.
+- **Appliance console**: F2, **Update**, pick a `.nlu` copied to a home folder (WinSCP over SSH), Check, password, Install.
+- **Shell**: `sudo /opt/vme-migrator/install.sh --update nodelift-update-<version>.nlu`.
+
+Every route runs `scripts/apply-update.sh`: it checks the bundle again, saves the running version under
+`/var/lib/vme-migrator/update/backups` (the three newest are kept), swaps the app files, starts the service and waits for
+the new version to answer. If it does not answer within 90 s, the saved version is put back and started. The System page
+lists the saved versions with a **Restore** button (password again). Jobs, connections and settings are never touched.
+The update is refused while jobs run. Log: `/var/lib/vme-migrator/update/update.log`.
+
+**Signing.** Only bundles signed with a trusted Ed25519 key install. Trusted public keys are the `.pub` files in
+`release-keys/` (shipped with the app) and in `/etc/vme-migrator/release-keys/` (per machine). The private key never
+leaves the release owner's machine.
+
+```bash
+node scripts/release-key.mjs <name>                  # once: <name>.key (private) and <name>.pub
+scripts/build-update.sh --key <name>.key             # from git HEAD: dist-package/nodelift-update-<version>.nlu
+node scripts/sign-update.mjs <file.nlu> <name>.key   # or sign an unsigned bundle later
+```
+
+The bundle carries the Node.js major version it was built with (22) and is refused on a machine with another one.
+
 ## Storage: NFS datastores and the work folder
 
 The **Source datastores** table lists every datastore of the source and how the worker reads disks from each:
@@ -204,7 +237,7 @@ Storage, **Work folder**, **Edit**, **NFS**: enter `server:/export`, the mount p
 
 - It can be a separate NAS, or an export that is also a VMware or HVM datastore. For the latter, always use a dedicated subfolder and a mount path different from the read-only source datastore mount.
 - The export must grant write access to the worker IP. The server runs as root, so an export with `root_squash` refuses writes: use `no_root_squash` for the worker IP, or grant write access to the subfolder.
-- The write test writes a 256 MB file and measures the speed. Below ~50 MB/s, downloads and conversions slow down too.
+- The write test writes a 256 MB file and measures the speed (shown in Mb/s, like all speeds in the app). Below ~400 Mb/s, downloads and conversions slow down too.
 - VMFS (SAN, iSCSI, FC) cannot be mounted on Linux, so it cannot be a work folder.
 
 ## Demo mode
@@ -395,9 +428,9 @@ Test in a lab before deleting production images: delete one image, then power it
 **Keep static IP** (stage 3, on by default) reads the addresses VMware Tools reports for each NIC before shutdown: IPv4 address and prefix, gateway, DNS servers and suffix. VMware Tools must be running. During conversion the disk is changed offline:
 
 - **Linux**: `HWADDR`/`MACADDR` lines in ifcfg, `mac-address` in NetworkManager profiles and `macaddress` matches in netplan are removed, old udev persistent-net rules go, and for a single NIC a systemd `.link` file keeps the old interface name (`eth0`, `ens192`) on the new MAC. When no config file exists for the interface, one is written from the captured values. Every changed file keeps a `.nodelift-bak` copy.
-- **Windows**: the old adapter's address is released in the registry (so the new adapter can take it without the "already assigned" warning), and a one-time service (`NodeliftFirstboot`, rhsrvany) runs a PowerShell 2 compatible script on first boot that sets the address, gateway and DNS on the new adapter, then removes itself. The log is `C:\Windows\Temp\nodelift-network.log`.
+- **Windows**: the old adapter's address is released in the registry (so the new adapter can take it without the "already assigned" warning), and a one-time service (`NodeliftFirstboot`, rhsrvany) runs a PowerShell 2 compatible script on first boot that sets the address, gateway and DNS on the new adapter. It removes itself once every adapter is set; when an adapter is missing on that boot (legacy mode switches the NIC to e1000 after the first boot), it tries again on the next boots, up to five. The log is `C:\Windows\Temp\nodelift-network.log`.
 
-DHCP NICs are left alone. When the new instance comes up on the same network as the source, power the source on only after the source VM's NICs are disconnected or its IP is changed; **Power on source** asks for that.
+DHCP NICs are left alone. After provisioning, the job compares the network of each instance NIC (as VME reports it) with the one chosen in the wizard. On a mismatch the instance is stopped at once, so the guest does not take a DHCP address on the wrong VLAN; set the network in VME Manager and click **Resume**. When the new instance comes up on the same network as the source, power the source on only after the source VM's NICs are disconnected or its IP is changed; **Power on source** asks for that.
 
 ## Limits of this version
 
@@ -450,6 +483,7 @@ server/src/
   v2v.ts        virt-v2v-in-place and the virtio-win driver source (scripts/virtio-tree.py)
   winfix.ts     Windows boot registry alignment (scripts/vme-winfix.py)
   netfix.ts     static IP carry-over and Windows legacy drivers (scripts/vme-guestnet.py)
+  update.ts     signed update bundles: verify, status, history, backups (update-cli.ts for scripts)
   ssh.ts        SSH sessions: pinned host keys, sudo, script runs with nohup, reverse port forwarding
   hvm.ts        HVM node: domains, volumes, data disk writes (qemu-nbd + tunnel), SATA/e1000 switch
   toolkit.ts    Toolkit runs: vme-disks before/after, SLES 11 convert (WinRM: scripts/winrm-run.py)
@@ -458,6 +492,7 @@ server/src/
   report.ts     CSV export
 precheck-kit/   precheck scripts and the VirtIO installer uploaded to guests
 web/src/        React UI: pages/ (New migration, Jobs, Toolkit, Connections, Storage, Worker), help.tsx (Guide)
-scripts/        package.sh: builds the release package (git HEAD + virtio-win installer + MANIFEST)
+scripts/        package.sh (release package), build-update.sh, sign-update.mjs, release-key.mjs, apply-update.sh
+release-keys/   public keys trusted to sign update bundles
 licenses/       font licenses
 ```

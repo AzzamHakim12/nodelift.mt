@@ -329,7 +329,8 @@ const CONTENT: Record<HelpTopic, (p: { version: string; demo: boolean }) => Reac
       <h4>What "Keep the static IP" does</h4>
       <ul>
         <li>Before the shutdown, the job reads address, prefix, gateway and DNS of each NIC from VMware Tools. The VM must be running.</li>
-        <li>Windows: on the converted disk the hidden adapter gives up the address, and a first-boot service sets it on the new adapter, in NIC order, then removes itself. Its log is <code>C:\Windows\Temp\nodelift-network.log</code>.</li>
+        <li>Windows: on the converted disk the hidden adapter gives up the address, and a first-boot service sets it on the new adapter, in NIC order. It removes itself once every adapter is set, and tries again on the next boots (up to five) when an adapter is not there yet. Its log is <code>C:\Windows\Temp\nodelift-network.log</code>.</li>
+        <li>After provisioning, the network of each instance NIC is compared with the one chosen here. When VME used another network, the instance is stopped before the guest takes a DHCP address there; fix it in VME Manager and click Resume.</li>
         <li>Linux: MAC bindings are removed from ifcfg, NetworkManager and netplan files and from the udev rules. With one NIC, a systemd <code>.link</code> file gives the new NIC its old name, so the existing configuration applies as it was. Every changed file keeps a <code>.nodelift-bak</code> copy.</li>
       </ul>
       <p>With more than one NIC, check names and addresses after the first boot. Never run the source VM next to the copy: both have the same address.</p>

@@ -1,8 +1,30 @@
 # Roadmap
 
-Current release: **0.9.0** (Batches 1 to 3 plus K and L: stall-based provisioning wait, resume,
-space checks, shared disks, orphan disks, static IP, Windows legacy mode, AD and Entra, appliance
-hardening, packaging, logo). Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
+Current release: **0.9.1** (signed updates from the web and the console, installer fix, network check
+after provisioning, Windows static IP retry, speeds in Mb/s), on top of 0.9.0 (Batches 1 to 3 plus K
+and L). Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
+
+## Done in 0.9.1
+
+H (signed offline update bundle: System page, console Update menu, install.sh, backups and rollback),
+the `install.sh --update` silent stop, the network check after provisioning, the Windows first-boot
+retry, Mb/s units.
+
+## To do before the first signed update
+
+- Azzam makes the release key pair on his own machine (`node scripts/release-key.mjs <name>`), keeps
+  the .key offline, and sends the .pub. It goes into `release-keys/` in the next release; machines
+  already on 0.9.1 get it in `/etc/vme-migrator/release-keys/` (by hand or with that release).
+
+## Lab checks for 0.9.1
+
+- Update from a real 0.9.0 appliance with the fixed `install.sh --update` (password becomes a hash).
+- Signed bundle on the appliance: System page install, console install, automatic rollback (for
+  example by stopping the new version from answering), Restore of a backup.
+- VME `GET /api/instances/:id` really lists `interfaces[].network`; when it does not, the job logs
+  "not checked" and goes on.
+- Windows first-boot retry on the 2008 R2 legacy run: `C:\Windows\Temp\nodelift-network.log` should show
+  the attempt on the virtio boot and the address set on the e1000 boot.
 
 ## Done in 0.9.0
 
@@ -26,10 +48,10 @@ resume, data copy limit, compression advice).
   boot, Users and SSH auto-off, update from a 0.9.0 package.
 - Space check with a thin temp disk on a nearly full datastore (stop at 5%).
 
-## Batch 4: offline update bundle (H)
+## Not now
 
-Signed offline update bundle for appliances (Worker page and/or console), so an appliance without
-internet can be upgraded. Not requested yet; waiting on Azzam's decisions.
+- Warm migration (snapshot + CBT, read through HotAdd, cutover in minutes; storage snapshots on NFS and
+  HPE Alletra later). Discussed 2026-10-25; Azzam: not now. Notes in HISTORY.
 
 ## Also open
 

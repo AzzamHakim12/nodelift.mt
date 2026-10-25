@@ -719,8 +719,8 @@ export class MockVme implements VmeApi {
     const netName: Record<number, string> = { 21: 'HVM-VLAN110-APP', 22: 'HVM-VLAN120-DB', 23: 'HVM-VLAN130-MGMT' };
     const want = req.vm.nics.map((n) => Number(req.target.networkMap[n.networkId])).map((n) => ({ id: n, name: netName[n] }));
     this.wantNets.set(id, want);
-    // Demo: VME puts MIR-WEB02 on the management network instead of the chosen one.
-    this.nets.set(id, /WEB02/i.test(req.name) ? want.map(() => ({ id: 23, name: netName[23] })) : want);
+    // Demo: VME puts MIR-WEB01 on the management network instead of the chosen one.
+    this.nets.set(id, /WEB01/i.test(req.name) ? want.map(() => ({ id: 23, name: netName[23] })) : want);
     mockDomains.set(req.name, mockDomain(req.name, id + 1, [req.rootSizeGB, ...(req.dataVolumes ?? []).map((v) => v.sizeGB)], 'virtio', 'running'));
     return { id, name: req.name };
   }

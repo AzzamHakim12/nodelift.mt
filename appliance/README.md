@@ -40,8 +40,11 @@ image. When the app install fails, the last lines of the installer log are print
 - Size picked on the deployment wizard's **Configuration** page: **Lab** (4 vCPU, 8 GB) or **Production**
   (8 vCPU, 16 GB, the default).
 - Disk 1: the system (40 GB). Disk 2: the work disk, thin and empty.
-- Built files only: no TypeScript sources and no build tools. Updates come from a release package
-  (`install.sh --update vme-migrator-<version>.tar.gz`); **Repair** without a package is refused.
+- Built files only: no TypeScript sources and no build tools. Updates come from a signed update bundle (`.nlu`, no
+  internet needed) or a release package (`install.sh --update vme-migrator-<version>.tar.gz`, needs npm access);
+  **Repair** without a package is refused.
+- Release keys: the public keys in `release-keys/` of the package it was built from. Another key can be added on a
+  running appliance in `/etc/vme-migrator/release-keys/`.
 - Network adapter on the network you map to "Management" during deployment.
 - vApp properties for the vCenter **Customize template** page: host name, domain, IP address with prefix,
   gateway, DNS servers, VLAN ID, NTP servers, time zone. Empty means DHCP on the first adapter.
@@ -74,13 +77,17 @@ DHCP, and the network is set from the console.
 
 Settings: Configure network (adapter, DHCP or static, gateway, DNS, search domain, VLAN), Host name and
 domain, Test network, Time and NTP, Change password, View the service log, Restart the web service,
-Users, SSH access, Open a shell, Shell access, Console colours.
+Update, Users, SSH access, Open a shell, Shell access, Console colours.
 
 - **Configure network** applies the change right away and asks to keep it. Without an answer within 60
   seconds the previous settings come back, so a wrong address cannot lock the appliance out.
 - **Test network** checks the link, the address, the gateway, DNS, the clock, and the ports of every
   connection saved in the web interface (443 to vCenter, ESXi and VME Manager, 22 to HVM hosts), and any
   host you type.
+- **Update** installs a signed update bundle (`.nlu`) copied to a home folder (WinSCP over SSH) or uploaded on the
+  System page of the web interface. The bundle is checked first, the appliance password is asked, and the running
+  version is saved and comes back by itself if the new one does not start. Same as the web System page; see
+  "Updates from a signed bundle" in the main README.
 - **Users**: one account per person instead of a shared login, so the auth log shows who did what.
   **Operator** has no sudo and cannot read the saved credentials; **Admin** has sudo. `nodelift` stays as
   the appliance account.

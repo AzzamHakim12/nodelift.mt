@@ -92,6 +92,17 @@ the job list, the job detail, and the numbered stages of the review step.
 - **Toolkit run removal**: a quiet "Remove" beside each finished run (44px tall, labelled with the run for screen readers),
   and "Remove N finished" in the list header with a confirmation. Running runs have no remove button.
 
+## Components added in 0.9.1
+
+- **System page** (last item in the rail, it is maintenance, not daily work): "This version" facts, the Update panel, the
+  update history table and the earlier versions table. Design read: an admin screen used a few times a year; the one decision
+  is "install this bundle or not", so the focal point is the verified bundle: its version in the serif (release-note voice),
+  one muted line with what is running now, size, build date and signing key, then the changelog lines as a list.
+- **Update progress** reuses the pipeline strip motif: one segment per update step, the current one in the accent. While the
+  service restarts the page keeps the last state and says it reconnects by itself.
+- **Password confirm dialog**: risky actions (install, restore, remove saved credentials) ask for the admin password again,
+  with the lock rule in the field hint. The main button stays disabled until something is typed.
+
 ## Appliance console (0.8.0)
 
 The console on the appliance VM screen (tty1), built with urwid in the Linux text console.

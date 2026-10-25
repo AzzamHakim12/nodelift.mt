@@ -1505,9 +1505,11 @@ export class Engine {
    * up a DHCP address there, so the instance is stopped at once and the job waits for the fix (Resume starts it again).
    */
   private async checkNetworks(job: MigrationJob, id: number, expect: number[], got: Array<{ id: number; name?: string }>) {
-    const label = (n: number, name?: string) => (name ? `${name} (#${n})` : `network #${n}`);
     const want = [...expect].sort((a, b) => a - b).join(',');
     const have = got.map((n) => n.id).sort((a, b) => a - b).join(',');
+    const names = want === have ? new Map<number, string>()
+      : new Map((await this.deps.vme().cloudOptions(job.target.cloudId).then((o) => o.networks, () => [])).map((n) => [n.id, n.name]));
+    const label = (n: number, name?: string) => ((name ?? names.get(n)) ? `${name ?? names.get(n)} (#${n})` : `network #${n}`);
     if (want === have) {
       this.log(job, 'info', `Network check: ${got.map((n) => label(n.id, n.name)).join(', ')}, as chosen.`);
       return;

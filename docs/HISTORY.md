@@ -100,3 +100,24 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - Needs the lab: Windows first-boot network step on a real disk, legacy mode on the 2008 R2 clone,
   real VME image status values and Finalizing timing, `diskUsers` and NIC disconnect on real vCenter,
   Entra pause on a real server, OVA build, Configuration page in vCenter, GRUB lock at boot.
+
+## 2026-10-24 evening and 2026-10-25
+
+- New logo sheet (three colour variants): split into badge, light letters and ink letters; the login follows the theme.
+  Committed and the 0.9.0 package rebuilt.
+- How to install 0.9.0: `install.sh --update` on servers; on appliances the same, or a new OVA for the 0.9.0 appliance
+  features. SSH as `nodelift` (root is locked by design).
+- Lab: the 0.9.0 update on the appliance stopped silently after the backup and left the service down. Cause: `grep -v`
+  with no match under pipefail. Worked around by hand (`npm install`, `npm run build`, start). Fixed in 0.9.1.
+- Because of that, the 2008 R2 job ran with the old 0.8.0 build and hung in the PowerShell 2 precheck; after the manual
+  build it ran in legacy mode with the precheck skipped (by design). Explained: legacy mode uses inbox SATA/IDE and e1000
+  drivers, nothing is installed.
+- Lab: an instance came up on another network than chosen in the wizard and the IP fell to DHCP. Data still to be sent
+  (payload, nodelift-network.log, virsh domiflist). Likely cause for the DHCP part: the first-boot step ran on the
+  provisioning boot before the e1000 NIC existed and removed itself. Fixed in 0.9.1 (retry, network check).
+- Warm migration discussed (Nutanix Move style, snapshot + CBT without VDDK through HotAdd, snapshot safety, Zerto's
+  kernel filter not reproducible, storage snapshots on NFS and HPE Alletra). Azzam: not now.
+- Network test with dd over SSH: about 1 Gb between the appliance and the HVM host; the 14 "MB/s" in the UI was CPU-bound
+  (zstd). Azzam asked for speeds in megabits.
+- Video prompt for an intro motion piece written (DESIGN.md colours and fonts).
+- Agreed and built 0.9.1: web and console updates from a signed bundle with password confirm (H), plus the fixes above.

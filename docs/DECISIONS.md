@@ -124,3 +124,28 @@ Why things are the way they are. Check here before "fixing" something that looks
   login picks the variant with the same theme selectors as the colour tokens. Letter variants have a
   tight viewBox so they line up with the text under them. The mark is the favicon. Sources in
   `docs/brand/`, split SVGs in `web/public/`.
+
+## Updates (0.9.1)
+
+- **Bundle format:** a tar with `nodelift-update/manifest.json`, `manifest.sig` and `payload.tar.gz` (the built app,
+  pruned to production dependencies, no sources). Ed25519 signs the manifest bytes; the manifest holds the payload's
+  SHA-256, so one signature covers everything. Node's own crypto verifies, no extra dependency.
+- **Trust:** `.pub` files in `release-keys/` (shipped) and `/etc/vme-migrator/release-keys/` (per machine). No key, no
+  update. The private key stays on Azzam's machine; sessions build unsigned bundles only.
+- **Node major must match** (22): the payload carries native modules built for it.
+- **apply-update.sh** does the work for every route (web, console, install.sh). The web service starts it with
+  `systemd-run` from a copy in the update folder, so it survives the service restart and the folder swap. It verifies
+  again, backs up the full app (with node_modules, since the appliance cannot rebuild), stops, `rsync --delete`, starts,
+  and waits up to 90 s for `/api/session` to report the new version; otherwise it restores the backup. Backups are
+  pruned to three only after success, so a rollback never deletes the backup it restores.
+- **Password again** for install, restore and credential removal; three wrong answers in 10 minutes lock for 5 minutes.
+  The lock is in memory (a restart clears it), which is acceptable because restarting needs root.
+- **install.sh fix:** with `set -euo pipefail`, a `grep -v` that matched nothing ended the script silently after the
+  service was stopped. Pipelines that can legitimately match nothing are wrapped (`{ grep ... || true; }`), and an ERR
+  trap now prints the line and how to start the service.
+- **Network check after provisioning:** compares VME's `interfaces[].network.id` with the wizard's mapping (as a set).
+  Mismatch: stop the instance, fail the step, Resume starts it and checks again. VME not listing interfaces: logged as
+  not checked, never a guess.
+- **Windows first boot:** the service deletes itself only when every adapter got its address (EnableStatic 0 or 1),
+  otherwise it counts attempts in `attempts.txt` and gives up after five boots.
+- **Speeds in Mb/s** (decimal bits) everywhere, to compare with link speeds and iperf3; sizes stay in bytes.

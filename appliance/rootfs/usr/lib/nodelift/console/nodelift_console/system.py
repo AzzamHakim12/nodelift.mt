@@ -799,6 +799,8 @@ class DemoSystem(RealSystem):
     def apply_update(self, path): return 0
 
     def running_jobs(self):
+        if os.environ.get('NODELIFT_DEMO_IDLE'):  # demo without a running job, to walk the update dialog
+            return []
         return [RunningJob('MIR-SAP11', [('preflight', 'done'), ('precheck', 'warning'), ('shutdown', 'done'), ('download', 'done'),
                                          ('convert', 'running'), ('upload', 'pending'), ('provision', 'pending'), ('hvm', 'pending'), ('cleanup', 'pending')])]
 

@@ -17,6 +17,9 @@ const RESULT: Record<string, { tone: 'ok' | 'bad' | 'warn'; word: string }> = {
   done: { tone: 'ok', word: 'Done' }, failed: { tone: 'bad', word: 'Failed' }, 'rolled-back': { tone: 'warn', word: 'Rolled back' },
 };
 const busyState = (s?: UpdateStatus) => s?.state === 'starting' || s?.state === 'running';
+const fmtSize = (b: number) => (b >= 1024 ** 3 ? fmtGiB(b) : `${Math.max(1, Math.round(b / 1024 ** 2))} MB`);
+/** Changelog lines mark file names and commands with backticks; show those as code. */
+const withCode = (t: string) => t.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
 
 export function SystemPage({ onChanged }: { onChanged: () => void }) {
   const [info, setInfo] = useState<SystemInfo | null>(null);
@@ -126,12 +129,12 @@ export function SystemPage({ onChanged }: { onChanged: () => void }) {
               <div className="bundle">
                 <p className="bundle-head">
                   <span className="bundle-version">Version {pending.version}</span>
-                  <span className="muted small">now {pending.current || 'dev'}, {fmtGiB(pending.sizeBytes)}, built {timeShort(pending.builtAt)}, signed with <span className="mono">{pending.signedBy}</span></span>
+                  <span className="muted small">now {pending.current || 'dev'}, {fmtSize(pending.sizeBytes)}, built {timeShort(pending.builtAt)}, signed with <span className="mono">{pending.signedBy}</span></span>
                 </p>
                 {pending.direction === 'older' && <Notice tone="warn">This version is older than the one running. Installing it goes back to {pending.version}; data stays, but newer settings may be ignored.</Notice>}
                 {pending.direction === 'same' && <Notice tone="info">This is the version already running. Installing it again replaces the app files with the bundle's.</Notice>}
                 {pending.changes.length > 0 && (
-                  <ul className="bundle-changes small">{pending.changes.map((c, i) => <li key={i}>{c}</li>)}</ul>
+                  <ul className="bundle-changes small" tabIndex={0} aria-label="Changes in this version">{pending.changes.map((c, i) => <li key={i}>{withCode(c)}</li>)}</ul>
                 )}
                 {info.jobsRunning && <Notice tone="warn">Jobs are running or queued. Install after they finish: the service restarts during the update.</Notice>}
                 <div className="actions">
@@ -154,7 +157,7 @@ export function SystemPage({ onChanged }: { onChanged: () => void }) {
                       {info.history.map((h, i) => (
                         <tr key={i}>
                           <td>{timeShort(h.at)}</td>
-                          <td className="mono">{h.mode === 'rollback' ? 'back to ' : ''}{h.from} to {h.to}</td>
+                          <td className="mono">{h.from} {h.mode === 'rollback' ? 'back to' : 'to'} {h.to}</td>
                           <td><Tag tone={RESULT[h.result]?.tone ?? 'warn'}>{RESULT[h.result]?.word ?? h.result}</Tag></td>
                           <td className="small">{h.message}</td>
                         </tr>
@@ -179,7 +182,7 @@ export function SystemPage({ onChanged }: { onChanged: () => void }) {
                         <tr key={b.id}>
                           <td className="mono">{b.version}</td>
                           <td>{timeShort(b.createdAt)}</td>
-                          <td>{fmtGiB(b.sizeBytes)}</td>
+                          <td>{fmtSize(b.sizeBytes)}</td>
                           <td className="row-actions">
                             <button type="button" className="btn small" disabled={running || info.jobsRunning} onClick={() => setConfirm({ kind: 'rollback', backup: b })}>Restore {b.version}</button>
                           </td>
@@ -201,7 +204,7 @@ export function SystemPage({ onChanged }: { onChanged: () => void }) {
           onConfirm={async (password) => {
             if (confirm.kind === 'install') await api.post('/api/system/update/install', { password });
             else await api.post('/api/system/rollback', { password, backup: confirm.backup.id });
-            setConfirm(null);
+            setConfirm(null); setMsg(null);
             load(); onChanged();
           }}
         >

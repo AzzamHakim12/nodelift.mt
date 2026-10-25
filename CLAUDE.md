@@ -71,6 +71,8 @@ with mocks. Anything that talks to a real vCenter, VME or HVM host needs Azzam's
 3. Commit, then package with `scripts/package.sh` (git HEAD plus
    `precheck-kit/virtio-win-guest-tools.exe` plus a MANIFEST, into `dist-package/vme-migrator-<version>.tar.gz`).
    Send it to Azzam.
+   Also build the update bundle: `scripts/build-update.sh` (unsigned, from git HEAD). Azzam signs it on his machine
+   with `node scripts/sign-update.mjs <file.nlu> <his>.key`; the private key never comes into a session.
 4. Commit and push to `main` (only after he agrees). Claude sessions cannot push tags or create
    GitHub releases (refused by the session's GitHub access); Azzam creates the tag and release on
    GitHub and attaches the package.

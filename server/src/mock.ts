@@ -4,7 +4,7 @@ import { DOMAIN_NAME, toSataE1000, type HvmDisk, type HvmHostApi, type HvmTest }
 import { knownHosts } from './store.js';
 import { folderUrl, type FileAccess, type ProgressFn, type SourceApi } from './source.js';
 import type { GuestAuth, GuestOps, ScsiSlot, WorkerOps, WorkerVmInfo } from './vim.js';
-import type { ProvisionRequest, VmeApi } from './vme.js';
+import type { ProvisionRequest, VmeApi, VmeServer } from './vme.js';
 import type { HvmHost, SourceConnection, VcDatastore, VmDetail, VmSummary, VmeCloudOptions, VmeTargetOptions } from './types.js';
 
 // Demo data so the UI and job engine can be exercised without a lab.
@@ -685,6 +685,7 @@ export class MockVme implements VmeApi {
   async listVirtualImages(phrase: string) { await sleep(150); return [...this.images.values()].filter((i) => i.name.includes(phrase)); }
 
   private names = new Map<number, string>();
+  private osOf = new Map<number, 'windows' | 'linux'>();
 
   async stopInstance(id: number) {
     await sleep(600);
@@ -716,6 +717,7 @@ export class MockVme implements VmeApi {
     const id = this.nextId++;
     this.instances.set(id, 0);
     this.names.set(id, req.name);
+    this.osOf.set(id, /windows/i.test(`${req.vm.guestOS} ${req.vm.guestFullName ?? ''}`) ? 'windows' : 'linux');
     const netName: Record<number, string> = { 21: 'HVM-VLAN110-APP', 22: 'HVM-VLAN120-DB', 23: 'HVM-VLAN130-MGMT' };
     const want = req.vm.nics.map((n) => Number(req.target.networkMap[n.networkId])).map((n) => ({ id: n, name: netName[n] }));
     this.wantNets.set(id, want);
@@ -724,6 +726,48 @@ export class MockVme implements VmeApi {
     mockDomains.set(req.name, mockDomain(req.name, id + 1, [req.rootSizeGB, ...(req.dataVolumes ?? []).map((v) => v.sizeGB)], 'virtio', 'running'));
     return { id, name: req.name };
   }
+
+  // Agent page demo: a few VMs that exist in VME, plus every instance created by a demo job (server id = instance id + 1000).
+  private servers = new Map<number, VmeServer>([
+    [801, { id: 801, name: 'MIR-APP01', os: 'windows', osName: 'windows server 2019', ips: ['10.20.40.11'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'running' }],
+    [802, { id: 802, name: 'MIR-DB01', os: 'linux', osName: 'rocky 9', ips: ['10.20.40.12'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'running' }],
+    [803, { id: 803, name: 'RA-Win2025', os: 'windows', osName: 'windows server 2025', ips: [], powerState: 'on', status: 'provisioned', agentInstalled: false }],
+    [804, { id: 804, name: 'MIR-WEB02', os: 'linux', osName: 'ubuntu 22.04', ips: ['10.20.40.14'], powerState: 'on', status: 'provisioned', agentInstalled: true, agentVersion: '5.4.2', guestAgent: 'running' }],
+    [805, { id: 805, name: 'MIR-LEGACY08', os: 'windows', osName: 'windows server 2008 r2', ips: ['10.20.40.15'], powerState: 'on', status: 'provisioned', agentInstalled: false }],
+    [806, { id: 806, name: 'MIR-FILE02', os: 'windows', osName: 'windows server 2016', ips: ['10.20.40.19'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'running' }],
+    [807, { id: 807, name: 'MIR-TEST03', os: 'linux', osName: 'debian 12', ips: ['10.20.40.20'], powerState: 'off', status: 'stopped', agentInstalled: false }],
+  ]);
+
+  private serverFor(id: number): VmeServer | undefined {
+    const known = this.servers.get(id);
+    if (known) return known;
+    const inst = id - 1000;
+    const name = this.names.get(inst);
+    if (!name) return undefined;
+    const s: VmeServer = { id, name, os: this.osOf.get(inst) ?? 'linux', ips: ['10.20.40.' + (inst % 250)], powerState: this.stopped.has(inst) ? 'off' : 'on', status: 'provisioned', agentInstalled: false, instanceId: inst, guestAgent: 'running' };
+    this.servers.set(id, s);
+    return s;
+  }
+
+  async listServers() {
+    await sleep(300);
+    for (const id of this.names.keys()) this.serverFor(id + 1000);
+    return [...this.servers.values()].map((s) => ({ ...s }));
+  }
+
+  async getServer(id: number) {
+    await sleep(150);
+    const s = this.serverFor(id);
+    if (!s) throw new Error(`VME API 404: server ${id} not found`);
+    return { ...s, apiKey: 'demo-api-key-0000' };
+  }
+
+  async serverOfInstance(instanceId: number) { await sleep(100); return this.names.has(instanceId) ? instanceId + 1000 : undefined; }
+  async setServerLogin() { await sleep(200); }
+  async requestAgentInstall(id: number) { await sleep(300); throw new Error(`VME API 500: WinRMAuthorizationError on server ${id} (demo)`); }
+  async applianceUrl() { return 'https://vme-manager.demo.local'; }
+  /** Called by the demo install: the agent registers with VME. */
+  markAgent(id: number) { const s = this.serverFor(id); if (s) { s.agentInstalled = true; s.agentVersion = '5.4.2'; } }
 
   async getInstance(id: number) {
     const n = (this.instances.get(id) ?? 0) + 1;

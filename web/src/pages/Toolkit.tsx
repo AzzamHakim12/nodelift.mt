@@ -1,27 +1,27 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { api, sourceLabel, timeShort, type MigrationJob, type StatusInfo, type ToolkitRun, type VmDetail, type VmSummary } from '../api';
+import { api, sourceLabel, timeShort, type MigrationJob, type StatusInfo, type ToolkitRun, type VmDetail, type VmeServer, type VmSummary } from '../api';
 import { HelpButton } from '../help';
 import { Dialog, Empty, Field, Loading, Notice, Segmented, Tag, type Tone } from '../ui';
 import { PageHead } from './Wizard';
 
-type Tab = 'disks' | 'legacy' | 'sles';
+type Tab = 'disks' | 'legacy' | 'sles' | 'agent';
 type GuestScript = 'disks' | 'legacy';
 
 const KIND_LABEL: Record<ToolkitRun['kind'], string> = {
   'disks-before': 'Multi-disk, before', 'disks-after': 'Multi-disk, after',
-  'legacy-before': 'Older Linux, before', 'legacy-after': 'Older Linux, after', sles: 'SLES 11 convert',
+  'legacy-before': 'Older Linux, before', 'legacy-after': 'Older Linux, after', sles: 'SLES 11 convert', agent: 'VME agent',
 };
-const MODE_LABEL: Record<ToolkitRun['mode'], string> = { check: 'check', fix: 'fix', preview: 'preview', apply: 'apply', rollback: 'roll back' };
+const MODE_LABEL: Record<ToolkitRun['mode'], string> = { check: 'check', fix: 'fix', preview: 'preview', apply: 'apply', rollback: 'roll back', install: 'install' };
 
 export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; runs: ToolkitRun[]; jobs: MigrationJob[] }) {
-  const [tab, setTab] = useState<Tab>(() => (window.location.hash.includes('/sles') ? 'sles' : window.location.hash.includes('/legacy') ? 'legacy' : 'disks'));
+  const [tab, setTab] = useState<Tab>(() => (window.location.hash.includes('/sles') ? 'sles' : window.location.hash.includes('/legacy') ? 'legacy' : window.location.hash.includes('/agent') ? 'agent' : 'disks'));
   const [viewId, setViewId] = useState('');
   // The run returned by the API, shown until the socket delivers its updates.
   const [started, setStarted] = useState<ToolkitRun | null>(null);
   const show = (r: ToolkitRun) => { setStarted(r); setViewId(r.id); };
-  const tabs: Array<[Tab, string]> = [['disks', 'Multi-disk check'], ['legacy', 'Older Linux'], ['sles', 'SLES 11 convert']];
+  const tabs: Array<[Tab, string]> = [['disks', 'Multi-disk check'], ['legacy', 'Older Linux'], ['sles', 'SLES 11 convert'], ['agent', 'VME agents']];
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const kinds = tab === 'sles' ? ['sles'] : [`${tab}-before`, `${tab}-after`];
+  const kinds = tab === 'sles' || tab === 'agent' ? [tab] : [`${tab}-before`, `${tab}-after`];
   const mine = runs.filter((r) => kinds.includes(r.kind));
   const view = mine.find((r) => r.id === viewId) ?? (started?.id === viewId ? started : null);
   const finished = mine.filter((r) => r.status !== 'running');
@@ -54,7 +54,7 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
 
   return (
     <>
-      <PageHead title="Toolkit" lead="The migration kit's scripts on demand: multi-disk check, older Linux, SLES 11 convert. For VMs moved by Veeam, Zerto or VME's migration plan, or to check an instance after a job." />
+      <PageHead title="Toolkit" lead="The migration kit's scripts on demand: multi-disk check, older Linux, SLES 11 convert, and the VME agent. For VMs moved by Veeam, Zerto or VME's migration plan, or to check an instance after a job." />
       <div className="tabs" role="tablist" aria-label="Toolkit">
         {tabs.map(([id, label], i) => (
           <button key={id} type="button" role="tab" id={`tk-tab-${id}`} aria-controls={`tk-panel-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
@@ -66,12 +66,14 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
       <div role="tabpanel" id={`tk-panel-${tab}`} aria-labelledby={`tk-tab-${tab}`} className="toolkit">
         {tab === 'sles'
           ? <SlesForm status={status} view={view} onRun={show} />
-          : <GuestForm key={tab} script={tab} status={status} jobs={jobs} onRun={show} />}
+          : tab === 'agent'
+            ? <AgentForm status={status} runs={mine} onRun={show} />
+            : <GuestForm key={tab} script={tab} status={status} jobs={jobs} onRun={show} />}
         <div className="toolkit-side">
           {view ? <RunView run={view} onRun={show} /> : (
             <section className="panel">
               <h2 className="panel-title">Result</h2>
-              <p className="muted">{tab === 'sles' ? 'Load the VMs of an HVM host and run a preview.' : 'Run a check to see the findings and the fixes the script offers.'}</p>
+              <p className="muted">{tab === 'sles' ? 'Load the VMs of an HVM host and run a preview.' : tab === 'agent' ? 'Tick VMs and run a check or an install. Each VM gets its own run here.' : 'Run a check to see the findings and the fixes the script offers.'}</p>
             </section>
           )}
           {mine.length > 0 && (
@@ -118,7 +120,7 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
   );
 }
 
-const KIND_TAB: Record<Tab, string> = { disks: 'Multi-disk check', legacy: 'Older Linux', sles: 'SLES 11 convert' };
+const KIND_TAB: Record<Tab, string> = { disks: 'Multi-disk check', legacy: 'Older Linux', sles: 'SLES 11 convert', agent: 'VME agent' };
 
 function RunTag({ run }: { run: ToolkitRun }) {
   if (run.status === 'running') return <Tag tone="live">Running</Tag>;
@@ -244,6 +246,157 @@ function GuestForm({ script, status, jobs, onRun }: { script: GuestScript; statu
         <button type="button" className="btn primary" disabled={busy || !!missing} onClick={run}>{busy ? 'Starting...' : g.button}</button>
         {missing && <span className="muted small" role="status">{missing}</span>}
       </div>
+    </section>
+  );
+}
+
+/** VME agents: the VMs VME manages, with a check or install from the worker for the ticked ones. */
+function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: ToolkitRun[]; onRun: (r: ToolkitRun) => void }) {
+  const accounts = status?.guestAccounts ?? [];
+  const winAccounts = accounts.filter((a) => a.os === 'windows');
+  const linAccounts = accounts.filter((a) => a.os === 'linux');
+  const [servers, setServers] = useState<VmeServer[] | null>(null);
+  const [loadErr, setLoadErr] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [show, setShow] = useState<'missing' | 'all'>('missing');
+  const [picked, setPicked] = useState<number[]>([]);
+  const [hosts, setHosts] = useState<Record<number, string>>({});
+  const [winId, setWinId] = useState('');
+  const [linId, setLinId] = useState('');
+  const [reinstall, setReinstall] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const load = () => {
+    setLoading(true); setLoadErr('');
+    api.get<VmeServer[]>('/api/vme/servers').then((l) => { setServers(l); setPicked((p) => p.filter((id) => l.some((s) => s.id === id))); })
+      .catch((e) => setLoadErr(e.message)).finally(() => setLoading(false));
+  };
+  useEffect(load, []);
+  // A finished install changes the agent column: read the list again when the number of finished runs grows.
+  const doneCount = runs.filter((r) => r.status !== 'running' && r.mode === 'install').length;
+  const seen = useRef(doneCount);
+  useEffect(() => { if (doneCount > seen.current) load(); seen.current = doneCount; }, [doneCount]);
+
+  const list = (servers ?? []).filter((s) => show === 'all' || !s.agentInstalled).sort((a, b) => a.name.localeCompare(b.name));
+  const chosen = (servers ?? []).filter((s) => picked.includes(s.id));
+  const needWin = chosen.some((s) => s.os !== 'linux');
+  const needLin = chosen.some((s) => s.os === 'linux');
+  const win = winAccounts.find((a) => a.id === winId) ?? (winAccounts.length === 1 ? winAccounts[0] : undefined);
+  const lin = linAccounts.find((a) => a.id === linId) ?? (linAccounts.length === 1 ? linAccounts[0] : undefined);
+  const allShown = list.length > 0 && list.every((s) => picked.includes(s.id));
+  const toggle = (id: number, on: boolean) => setPicked((p) => (on ? [...new Set([...p, id])] : p.filter((x) => x !== id)));
+  // The IP field starts with the address VME knows; only a changed address is sent.
+  const ipOf = (s: VmeServer) => hosts[s.id] ?? s.ips[0] ?? '';
+  const noIp = chosen.filter((s) => !ipOf(s).trim());
+  const off = chosen.filter((s) => s.powerState && s.powerState !== 'on');
+
+  const missing = !chosen.length ? 'Tick at least one VM.'
+    : needWin && !win ? 'Pick a Windows account.'
+      : needLin && !lin ? 'Pick a Linux account.'
+        : noIp.length ? `Type the IP for ${noIp.map((s) => s.name).join(', ')}: VME does not know it.`
+          : off.length ? `${off.map((s) => s.name).join(', ')} ${off.length === 1 ? 'is' : 'are'} powered off.` : '';
+
+  const run = async (mode: 'check' | 'install') => {
+    setConfirming(false); setBusy(true); setErr('');
+    try {
+      const r = await api.post<ToolkitRun[]>('/api/toolkit/agent', {
+        mode, reinstall, accountWindows: needWin ? win?.id : undefined, accountLinux: needLin ? lin?.id : undefined,
+        servers: chosen.map((s) => ({ id: s.id, host: ipOf(s).trim() !== (s.ips[0] ?? '') ? ipOf(s).trim() : undefined })),
+      });
+      if (r[0]) onRun(r[0]);
+    } catch (x) { setErr((x as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <section className="panel" aria-labelledby="tk-agent" aria-busy={loading}>
+      <h2 className="panel-title with-help" id="tk-agent">VME agents <HelpButton topic="agent" label="VME agent" /></h2>
+      <p className="muted small">Installs the VME agent from the worker into VMs that already run on VME, migrated by Nodelift or not. The worker signs in over WinRM (Windows) or SSH (Linux); the VM must reach the VME Manager on port 443.</p>
+      <div className="stage-head">
+        <Segmented label="Show" value={show} onChange={setShow} options={[['missing', 'Without agent'], ['all', 'All VMs']]} />
+        <button type="button" className="btn small" onClick={load} disabled={loading}>{loading ? 'Loading...' : 'Reload'}</button>
+      </div>
+      {loadErr && <Notice tone="bad" title="Could not read the VMs from VME">{loadErr} Check the VME Manager connection under <a href="#/connections">Connections</a>.</Notice>}
+      {!servers && !loadErr && <Loading>Reading VMs from VME...</Loading>}
+      {servers && list.length === 0 && (
+        <Empty title={show === 'missing' ? 'Every VM has an agent' : 'No VMs in VME'}>{show === 'missing' && servers.length ? 'Switch to All VMs to install one again.' : 'VME lists no VMs for this account.'}</Empty>
+      )}
+      {list.length > 0 && (
+        <div className="table-wrap agent-list">
+          <table className="grid">
+            <caption className="sr-only">VMs in VME</caption>
+            <thead><tr>
+              <th className="col-check"><input type="checkbox" checked={allShown} onChange={(e) => (e.target.checked ? setPicked((p) => [...new Set([...p, ...list.map((s) => s.id)])]) : setPicked((p) => p.filter((id) => !list.some((s) => s.id === id))))} aria-label="Tick all shown VMs" /></th>
+              <th>VM</th><th>IP</th><th>Agent</th>
+            </tr></thead>
+            <tbody>
+              {list.map((s) => (
+                <tr key={s.id} className={picked.includes(s.id) ? 'sel' : ''}>
+                  <td className="col-check"><input type="checkbox" checked={picked.includes(s.id)} onChange={(e) => toggle(s.id, e.target.checked)} aria-label={`Tick ${s.name}`} /></td>
+                  <td>
+                    <span className="strong">{s.name}</span>
+                    <span className="muted small block">{s.osName ?? s.os}{s.powerState && s.powerState !== 'on' ? `, ${s.powerState}` : ''}</span>
+                  </td>
+                  <td>
+                    <input className="ip-input mono" value={ipOf(s)} onChange={(e) => setHosts((h) => ({ ...h, [s.id]: e.target.value }))}
+                      placeholder="type the IP" aria-label={`IP of ${s.name}${s.ips[0] ? `, VME knows ${s.ips[0]}` : ', VME knows none'}`} autoComplete="off" />
+                    {!s.ips.length && <span className="muted small block">Not known to VME</span>}
+                  </td>
+                  <td>
+                    {s.agentInstalled ? <Tag tone="ok">{s.agentVersion ? `v${s.agentVersion}` : 'Installed'}</Tag> : <Tag tone="neutral">None</Tag>}
+                    {!s.agentInstalled && <a className="small block" href={`/api/vme/servers/${s.id}/agent-script`} download aria-label={`Download the agent script for ${s.name}`}>Script</a>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {servers && (
+        <>
+          <div className="form-grid two">
+            {(needWin || !chosen.length) && (
+              <Field label="Windows account" hint={'The built-in Administrator (.\\Administrator).'}>
+                <select value={win?.id ?? ''} onChange={(e) => setWinId(e.target.value)}>
+                  <option value="">{winAccounts.length ? 'Select account' : 'No Windows account'}</option>
+                  {winAccounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.username})</option>)}
+                </select>
+              </Field>
+            )}
+            {(needLin || !chosen.length) && (
+              <Field label="Linux account" hint="root, or a user with sudo.">
+                <select value={lin?.id ?? ''} onChange={(e) => setLinId(e.target.value)}>
+                  <option value="">{linAccounts.length ? 'Select account' : 'No Linux account'}</option>
+                  {linAccounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.username})</option>)}
+                </select>
+              </Field>
+            )}
+          </div>
+          {!accounts.length && <Notice tone="info">Add guest accounts under <a href="#/connections">Connections</a>.</Notice>}
+          <label className="check"><input type="checkbox" checked={reinstall} onChange={(e) => setReinstall(e.target.checked)} />
+            <span>Install again where VME already shows an agent<span className="muted"> The old agent is removed first.</span></span></label>
+          {err && <Notice tone="bad">{err}</Notice>}
+          <div className="actions start">
+            <button type="button" className="btn" disabled={busy || !!missing} onClick={() => run('check')}>Check only</button>
+            <button type="button" className="btn primary" disabled={busy || !!missing} onClick={() => setConfirming(true)}>
+              {busy ? 'Starting...' : chosen.length > 1 ? `Install on ${chosen.length} VMs` : 'Install agent'}
+            </button>
+            {missing && <span className="muted small" role="status">{missing}</span>}
+          </div>
+        </>
+      )}
+      {confirming && (
+        <Dialog title={chosen.length > 1 ? `Install the VME agent on ${chosen.length} VMs?` : `Install the VME agent on ${chosen[0]?.name}?`} onClose={() => setConfirming(false)}>
+          <p>The worker signs in to {chosen.length > 1 ? 'each VM' : 'the VM'}, downloads the agent from the VME Manager and installs it as a service. {reinstall ? 'An agent that is already there is removed first. ' : ''}The guest login is saved on the server record in VME. Nothing else in the VM changes.</p>
+          <p className="muted small">{chosen.map((s) => s.name).join(', ')}</p>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setConfirming(false)}>Cancel</button>
+            <button type="button" className="btn primary" onClick={() => run('install')}>Install</button>
+          </div>
+        </Dialog>
+      )}
     </section>
   );
 }
@@ -435,6 +588,9 @@ function RunView({ run, onRun }: { run: ToolkitRun; onRun: (r: ToolkitRun) => vo
             {!picked.length && <span className="muted small">Tick the fixes to apply.</span>}
           </div>
         </fieldset>
+      )}
+      {run.kind === 'agent' && run.status !== 'running' && (c?.fail ?? 1) > 0 && typeof run.request?.serverId === 'number' && (
+        <p className="small">Cannot be fixed from here? <a href={`/api/vme/servers/${run.request.serverId}/agent-script`} download>Download agent script</a> and run it in the VM as Administrator or root, then delete it: it holds the VM's agent key.</p>
       )}
       {err && <Notice tone="bad">{err}</Notice>}
       <details className="advanced" open={run.status === 'running' || run.kind === 'sles'}>

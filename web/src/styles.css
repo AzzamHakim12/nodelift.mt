@@ -633,6 +633,16 @@ input::placeholder { color: var(--muted); opacity: .85; }
 .toolkit-side { display: grid; gap: 16px; min-width: 0; align-content: start; }
 .field-action { align-content: end; }
 .dom-list { max-height: 320px; overflow: auto; }
+/* VME agents: name over OS in one cell, and an IP field that fits an IPv4 address. */
+.agent-list { max-height: 440px; overflow: auto; }
+.agent-list thead th { position: sticky; top: 0; z-index: 1; }
+.grid .block { display: block; }
+.grid .ip-input { width: calc(15ch + 14px); min-width: 0; padding: 4px 6px; }
+@media (max-width: 560px) {
+  .agent-list .grid th, .agent-list .grid td { padding: 8px 6px; }
+  .agent-list .grid .col-check { width: 32px; }
+  .grid .ip-input { width: calc(15ch + 14px); font-size: 13px; }
+}
 .hostkey { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .warn-text { color: var(--warn); }
 legend.option-title { padding: 0; margin-bottom: 6px; }

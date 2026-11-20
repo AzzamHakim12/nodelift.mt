@@ -88,6 +88,7 @@ export interface PublicGuestAccount { id: string; name: string; os: 'windows' | 
 
 export interface KitFile { file: string; purpose: string; where: string; present: boolean; from: string; bytes: number; modified?: string }
 export type { KitVersion, KitKind } from '../../server/src/kitinfo';
+export type { VmeServer } from '../../server/src/vme';
 import type { KitVersion } from '../../server/src/kitinfo';
 export interface KitState {
   kit: KitVersion[];
@@ -126,8 +127,8 @@ export interface HvmTest {
 
 export interface ToolkitRun {
   id: string;
-  kind: 'disks-before' | 'disks-after' | 'legacy-before' | 'legacy-after' | 'sles';
-  mode: 'check' | 'fix' | 'preview' | 'apply' | 'rollback';
+  kind: 'disks-before' | 'disks-after' | 'legacy-before' | 'legacy-after' | 'sles' | 'agent';
+  mode: 'check' | 'fix' | 'preview' | 'apply' | 'rollback' | 'install';
   target: string;
   where: string;
   fixKeys?: string[];

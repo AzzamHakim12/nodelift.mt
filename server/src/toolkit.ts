@@ -1,6 +1,4 @@
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import path from 'node:path';
 import { config } from './config.js';
 import type { HvmHostApi } from './hvm.js';
 import { checkDomainName } from './hvm.js';
@@ -9,18 +7,20 @@ import { KIT_SCRIPTS, parsePrecheckOutput, readKit, runGuestDisks, runGuestLegac
 import type { SourceApi } from './source.js';
 import { shq, SshError, SshSession } from './ssh.js';
 import type { GuestAccount, GuestPrecheckResult } from './types.js';
-import { pythonBin } from './winfix.js';
+import { winrmRun } from './winrm.js';
+import { agentInstall } from './agent.js';
+import type { VmeApi } from './vme.js';
 
 // Toolkit: the kit's multi-disk script and the SLES 11 host convert, run on demand outside a migration job
 // (VMs restored by Veeam or Zerto, or a check after a job). Runs live in memory and stream to the browser.
 
-export type ToolkitKind = 'disks-before' | 'disks-after' | 'legacy-before' | 'legacy-after' | 'sles';
+export type ToolkitKind = 'disks-before' | 'disks-after' | 'legacy-before' | 'legacy-after' | 'sles' | 'agent';
 export type GuestScript = 'disks' | 'legacy';
 
 export interface ToolkitRun {
   id: string;
   kind: ToolkitKind;
-  mode: 'check' | 'fix' | 'preview' | 'apply' | 'rollback';
+  mode: 'check' | 'fix' | 'preview' | 'apply' | 'rollback' | 'install';
   target: string;           // VM name, IP, or domain on a host
   where: string;            // how it was reached
   fixKeys?: string[];
@@ -150,31 +150,6 @@ export function guestAfter(o: { script: GuestScript; os: 'linux' | 'windows'; ho
   });
 }
 
-function winrmRun(input: Record<string, unknown>): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const p = spawn(pythonBin, [path.resolve(import.meta.dirname, '../scripts/winrm-run.py')], { stdio: ['pipe', 'pipe', 'pipe'] });
-    let out = '';
-    let err = '';
-    const timer = setTimeout(() => { p.kill('SIGKILL'); reject(new Error('WinRM run did not finish within 20 minutes.')); }, 20 * 60_000);
-    p.stdout.on('data', (d) => (out += d));
-    p.stderr.on('data', (d) => (err += d));
-    p.on('error', (e) => { clearTimeout(timer); reject(e); });
-    p.on('close', () => {
-      clearTimeout(timer);
-      let j: { ok: boolean; output?: string; error?: string; kind?: string };
-      try { j = JSON.parse(out.trim().split('\n').pop() ?? ''); } catch { return reject(new Error(`WinRM helper failed: ${err.trim().slice(-400)}`)); }
-      if (j.ok) return resolve(j.output ?? '');
-      const hint = j.kind === 'auth'
-        ? 'Use the built-in Administrator (.\\Administrator) or a domain admin.'
-        : j.kind === 'connect'
-          ? 'On the VM, run as Administrator: Enable-PSRemoting -Force -SkipNetworkProfileCheck, then Set-NetFirewallRule -Name "WINRM-HTTP-In-TCP*" -RemoteAddress Any. Check that port 5985 is reachable from the worker.'
-          : undefined;
-      reject(new SshError(`WinRM: ${j.error}`, hint));
-    });
-    p.stdin.end(JSON.stringify(input));
-  });
-}
-
 /**
  * The same switch the migration job makes, for instances whose disks are VirtIO (created by VME or by this tool).
  * The kit script only rewrites SCSI disks (a Veeam restore); on VirtIO disks it would change the NIC alone.
@@ -218,5 +193,34 @@ export function slesConvert(o: { api: HvmHostApi; vm: string; mode: 'preview' | 
   return start({ kind: 'sles', mode: o.mode, target: o.vm, where: `${o.api.conn.host}:${o.api.conn.port}` }, KIT_SCRIPTS.hvmConvert, async (_r, append) => {
     const res = await o.api.runKitScript(KIT_SCRIPTS.hvmConvert, readKit(KIT_SCRIPTS.hvmConvert), args, append, new AbortController().signal);
     return res.output;
+  });
+}
+
+/** At most five agent installs run at once; the rest wait in their run. */
+let agentSlots = 5;
+const agentQueue: Array<() => void> = [];
+async function agentSlot(): Promise<() => void> {
+  if (agentSlots > 0) agentSlots--;
+  else await new Promise<void>((res) => agentQueue.push(res));
+  return () => { const next = agentQueue.shift(); if (next) next(); else agentSlots++; };
+}
+
+/** VME agent check or install on several VME servers, one Toolkit run per server. */
+export function agentRuns(o: { vme: VmeApi; servers: Array<{ id: number; name: string; os: 'windows' | 'linux' | 'other'; host?: string }>;
+  accounts: { windows?: GuestAccount; linux?: GuestAccount }; mode: 'check' | 'install'; reinstall?: boolean }) {
+  return o.servers.map((sv) => {
+    const account = sv.os === 'windows' ? o.accounts.windows : sv.os === 'linux' ? o.accounts.linux : o.accounts.windows ?? o.accounts.linux;
+    if (!account) throw new Error(`Pick a ${sv.os === 'linux' ? 'Linux' : 'Windows'} account for ${sv.name}.`);
+    const request = { serverId: sv.id, accountId: account.id, host: sv.host };
+    return start({ kind: 'agent', mode: o.mode, target: sv.name, where: sv.host || 'address from VME', request }, 'vme-agent', async (r, append) => {
+      append('Waiting for a free slot (5 installs run at once)...\n');
+      const release = await agentSlot();
+      try {
+        r.output = '';
+        const out = await agentInstall({ vme: o.vme, serverId: sv.id, account, host: sv.host, mode: o.mode, reinstall: o.reinstall, say: (l) => append(`${l}\n`) });
+        if (out.host) r.where = out.host;
+        return r.output;
+      } finally { release(); }
+    });
   });
 }

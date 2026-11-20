@@ -1,61 +1,62 @@
 # Roadmap
 
-Current release: **0.9.1** (signed updates from the web and the console, installer fix, network check
-after provisioning, Windows static IP retry, speeds in Mb/s), on top of 0.9.0 (Batches 1 to 3 plus K
-and L). Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
+Current release: **0.9.2** (VME agent from the worker: job step and Toolkit tab; network check from the server
+object; estimate by used data; OVA build unmount fix; release key shipped), on top of 0.9.1 (signed updates).
+Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
 
-## Done in 0.9.1
+## Done in 0.9.2
 
-H (signed offline update bundle: System page, console Update menu, install.sh, backups and rollback),
-the `install.sh --update` silent stop, the network check after provisioning, the Windows first-boot
-retry, Mb/s units.
+VME agent (job step with install / script only / off, Toolkit VME agents for many VMs, pre-checks, apiKey masked,
+download script), network check from the server's interfaces, estimate by used data, `build-ova.sh` unmount fix,
+`release-keys/hfzhakim-2026.pub`.
 
-## To do before the first signed update
+## Lab checks for 0.9.2
 
-- Azzam makes the release key pair on his own machine (`node scripts/release-key.mjs <name>`), keeps
-  the .key offline, and sends the .pub. It goes into `release-keys/` in the next release; machines
-  already on 0.9.1 get it in `/etc/vme-migrator/release-keys/` (by hand or with that release).
+- Toolkit, VME agents on RA-Win2025 and a Linux VM: install, then `agentInstalled` true in VME.
+- The VERIFY items in README, VME agent: `PUT /api/servers/:id` with `sshHost`, `install-agent`,
+  `/api/appliance-settings`, the hypervisor filter of `/api/servers`, the Linux `agentInstall` URL and the agent process
+  name (`morphd` / `morpheus-node`), `/api/instances/:id` containers to server.
+- Windows 2008 R2: the TLS 1.2 check message, and the install after KB3154518 or .NET 4.5+.
+- Network check on 9.0.1 now reads `interfaces[].network` from the server: expect "Network check: ..., as chosen".
+- OVA build on the EFI host with the repo's `build-ova.sh` (no local edit needed any more).
+- First signed `.nlu` (0.9.2) installed from the System page, then Restore.
 
-## Lab checks for 0.9.1
+## Moved to 0.9.3 (not done in 0.9.2)
 
-- Update from a real 0.9.0 appliance with the fixed `install.sh --update` (password becomes a hash).
-- Signed bundle on the appliance: System page install, console install, automatic rollback (for
-  example by stopping the new version from answering), Restore of a backup.
-- VME `GET /api/instances/:id` really lists `interfaces[].network`; when it does not, the job logs
-  "not checked" and goes on.
-- Windows first-boot retry on the 2008 R2 legacy run: `C:\Windows\Temp\nodelift-network.log` should show
-  the attempt on the virtio boot and the address set on the e1000 boot.
+- Precheck over WinRM/SSH as an automatic fallback when VMware Tools Guest Operations is not available.
+- Mode for VMware without API license (ESXi free or expired): manual shutdown and manual static IP.
+- Read method "SSH from ESXi".
+- QEMU Guest Agent for Linux at convert (Windows already gets it through virt-v2v).
 
-## Done in 0.9.0
+## Proposed later versions (not approved yet)
 
-A (provisioning wait), C (space checks and estimate), D (shared disks and clusters), E (orphan
-disks), J1 (Windows 2008 R2 clear stop), B (static IP), J2 (Windows legacy mode), F (packaging and
-OVA sizes), G (hardening: 1 as a documented list, 3, 4, 5, 6, 7, 8, built JS, console Users; 2
-skipped, see DECISIONS), I (logo), K (domain controllers and Entra Connect), L (very large VMs:
-resume, data copy limit, compression advice).
+| Version | Content |
+|---|---|
+| 0.9.3 | The items above, qcow2 appliance, Import VMDK/OVA source, regression tests, `.nlu` that also updates the appliance layer |
+| 0.10.0 | New UI framework (draft first) and warm migration |
+| 0.11.0 | Proxmox source |
+| 0.12.0 | Nutanix source |
+| 0.13.0 | PostgreSQL DB cutover |
+| 0.14.0 | Nutanix target (only on demand) |
+| Unscheduled | Storage snapshots, Sangfor, parallel data-disk write, ora2pg report |
 
-## Lab checks for 0.9.0 (not testable in demo mode)
+## Lab checks still open from 0.9.1 and 0.9.0
 
-- Windows static IP first-boot step on a real disk (Server 2019/2022), and on the 2008 R2 clone in
-  legacy mode (SATA + e1000 boot, IP set).
+- Signed bundle on the appliance: System page install, console install, automatic rollback, Restore.
+- Windows first-boot retry on the 2008 R2 legacy run (`C:\Windows\Temp\nodelift-network.log`).
 - Linux static IP on SLES 12/15 and RHEL 7/8 on a VLAN without DHCP; multi-NIC naming.
-- Real VME virtual image status values after upload, and Finalizing timing to calibrate the
-  provisioning limits (base and per 100 GB).
-- `diskUsers` partner lookup and NIC disconnect on a real vCenter; the least-privilege role list in
-  the README.
+- Real VME virtual image status values and Finalizing timing; `diskUsers` and NIC disconnect on real vCenter.
 - Entra pause on a real ADSync server; DC detection on 2008 R2 and 2019.
-- OVA: build, Configuration page (Lab/Production) in vCenter, nested virtualization, GRUB lock at
-  boot, Users and SSH auto-off, update from a 0.9.0 package.
-- Space check with a thin temp disk on a nearly full datastore (stop at 5%).
+- OVA: Configuration page in vCenter, nested virtualization, GRUB lock at boot.
 
 ## Not now
 
 - Warm migration (snapshot + CBT, read through HotAdd, cutover in minutes; storage snapshots on NFS and
-  HPE Alletra later). Discussed 2026-10-25; Azzam: not now. Notes in HISTORY.
+  HPE Alletra later). Discussed 2026-10-25; Azzam: not now (now proposed for 0.10.0).
 
 ## Also open
 
 - Regression tests in the repo (the 0.8.0 checks lived in a scratch folder and are gone).
-- Real-world checks still missing for 0.8.0: OVA deploy on vCenter, vApp properties, PVSCSI boot,
-  vCenter accepting the qemu-img streamOptimized VMDK.
 - Why VME stays in Finalizing (needs the instance History tab from the lab).
+- Tested in demo mode and with mocks only: API flows and UI click-through. Anything against a real vCenter, VME or HVM
+  host needs the lab.

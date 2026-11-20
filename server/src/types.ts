@@ -180,6 +180,7 @@ export interface JobOptions {
   keepStaticIp?: boolean;     // put the source VM's static IPv4 settings back on the new NIC (default on)
   windowsLegacy?: 'auto' | 'on' | 'off'; // SATA disks + e1000 NIC instead of VirtIO; auto = Windows older than Server 2012
   pauseEntraSync?: boolean;   // Entra Connect server: pause the sync scheduler before the shutdown (default on)
+  vmeAgent?: 'auto' | 'script' | 'off'; // VME agent after provisioning: install from the worker, only prepare the script, or nothing (missing = off)
 }
 
 /** Limits the engine works with; editable on the Worker page. */
@@ -243,7 +244,7 @@ export interface GuestPrecheckResult {
   fixable?: Array<{ key: string; text: string }>; // [FIX] items the kit offered in check mode
 }
 
-export type StepId = 'preflight' | 'precheck' | 'shutdown' | 'download' | 'convert' | 'upload' | 'provision' | 'hvm' | 'cleanup';
+export type StepId = 'preflight' | 'precheck' | 'shutdown' | 'download' | 'convert' | 'upload' | 'provision' | 'hvm' | 'agent' | 'cleanup';
 export type StepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed' | 'warning';
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
@@ -304,6 +305,7 @@ export interface MigrationJob {
     resumable?: boolean;              // converted files kept after a failure
     leftoverDisks?: string[];         // disks still attached to the worker when the job ended
     estimate?: { seconds: number; basis: string };
+    agent?: { serverId?: number; status: 'installed' | 'failed' | 'script' | 'skipped'; reason?: string; host?: string };
   };
   error?: string;
 }

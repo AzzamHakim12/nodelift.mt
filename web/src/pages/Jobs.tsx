@@ -166,6 +166,13 @@ function JobDetail({ job, status }: { job: MigrationJob; status: StatusInfo | nu
           The source VM stays powered off in VMware as a fallback.
         </Notice>
       )}
+      {job.status === 'done' && job.result?.agent?.serverId && job.result.agent.status !== 'installed' && (
+        <Notice tone={job.result.agent.status === 'script' ? 'info' : 'warn'} title={job.result.agent.status === 'script' ? 'VME agent script ready' : 'VME agent not installed'}>
+          {job.result.agent.status === 'script' ? 'Run the script in the VM as Administrator (Windows) or root (Linux). ' : `${job.result.agent.reason ?? 'See the job log.'} `}
+          <a href={`/api/vme/servers/${job.result.agent.serverId}/agent-script`} download>Download agent script</a>, or retry from <a href="#/toolkit">Toolkit, VME agents</a>.
+          {' '}The script holds this VM's agent key: delete it after the run.
+        </Notice>
+      )}
       {heldDisks.length > 0 && !live && (
         <Notice tone="warn" title="Disks are still attached to the worker">
           {heldDisks.map((l) => l.fileName).join(', ')}. Detach them on the <a href="#/worker">Worker</a> page.

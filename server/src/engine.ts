@@ -16,6 +16,8 @@ import type { FileAccess, SourceApi } from './source.js';
 import { datastoreAccess, engineSettings, getWorkDir, guestAccounts, jobs, leases, saveSoon, worker } from './store.js';
 import type { ScsiSlot, WorkerVmInfo } from './vim.js';
 import { fmtRate } from './units.js';
+import { agentInstall } from './agent.js';
+import net from 'node:net';
 import { buildProvisionPayload, buildVirtualImagePayload, type InstanceState, type VmeApi } from './vme.js';
 import {
   bootId, deleteScsiDevice, detectTools, diskInUse, dropDisk, formatAndMount, listScsiDisks, planAttach, scsiAddr, setReadOnly, unmountPath,
@@ -26,7 +28,7 @@ import type {
 } from './types.js';
 
 const GiB = 1024 ** 3;
-const STEP_ORDER: StepId[] = ['preflight', 'precheck', 'shutdown', 'download', 'convert', 'upload', 'provision', 'hvm', 'cleanup'];
+const STEP_ORDER: StepId[] = ['preflight', 'precheck', 'shutdown', 'download', 'convert', 'upload', 'provision', 'hvm', 'agent', 'cleanup'];
 // Settings are in minutes; the demo runs them as seconds so its waits stay short.
 const MINUTE = () => (config.mock ? 1000 : 60_000);
 const TiB = 1024 ** 4;
@@ -69,10 +71,16 @@ const needsHost = (w: ReturnType<typeof hostWork>) => w.dataDisks > 0 || w.sles 
 const qcowName = (job: Pick<MigrationJob, 'vmName'>, idx: number) => `${job.vmName.replace(/[^\w.-]+/g, '_')}${idx ? `-disk${idx + 1}` : ''}.qcow2`;
 const fmtDuration = (s: number) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${(s / 3600).toFixed(1)} h`);
 
-/** Throughput of finished jobs on this worker (bytes of disk per second, start to end), newest first. */
+/** Data a job moves: the space the VM uses on its datastore when vCenter reports it, otherwise the disk size. */
+const movedBytes = (vm: VmDetail) => {
+  const size = vm.disks.reduce((t, d) => t + d.capacityBytes, 0);
+  return vm.committedBytes ? Math.min(size, vm.committedBytes) : size;
+};
+
+/** Throughput of finished jobs on this worker (bytes of used data per second, start to end), newest first. */
 function learnedSpeed(): { bps: number; jobs: number } | null {
   const done = jobs.all().filter((j) => j.status === 'done' && j.startedAt && j.endedAt && j.snapshot && !j.options.dryRun).slice(0, 5);
-  const rates = done.map((j) => j.snapshot!.disks.reduce((t, d) => t + d.capacityBytes, 0) / Math.max(60, (Date.parse(j.endedAt!) - Date.parse(j.startedAt!)) / 1000));
+  const rates = done.map((j) => movedBytes(j.snapshot!) / Math.max(60, (Date.parse(j.endedAt!) - Date.parse(j.startedAt!)) / 1000));
   if (!rates.length) return null;
   rates.sort((a, b) => a - b);
   return { bps: rates[Math.floor(rates.length / 2)], jobs: rates.length };
@@ -384,7 +392,7 @@ export class Engine {
       plan.space.push(check);
     }
     const sp = learnedSpeed();
-    if (sp) plan.estimate = { seconds: Math.round(total / sp.bps), basis: `speed of the last ${sp.jobs} finished job(s) on this worker, by disk size` };
+    if (sp) plan.estimate = { seconds: Math.round(movedBytes(vm) / sp.bps), basis: `speed of the last ${sp.jobs} finished job(s) on this worker, by ${vm.committedBytes ? 'used data' : 'disk size'}` };
     if (total >= TiB && (options.compress ?? 'off') !== 'off') {
       notes.push(`The disks add up to ${fmtGiB(total)}: qcow2 compression costs CPU on every byte and saves little on data disks. Consider compression off.`);
     }
@@ -463,6 +471,7 @@ export class Engine {
     const work = hostWork(vm, job.options);
     if (needsHost(work)) await this.step(job, 'hvm', () => this.finishOnHost(job, vm, qcow2s.slice(1), signal));
     else this.setStep(job, 'hvm', { status: 'skipped', detail: 'Not needed: one disk, no SATA switch' });
+    await this.step(job, 'agent', () => this.agentStep(job, vm, signal));
     await this.step(job, 'cleanup', async () => {
       if (ctx.tempdisk) {
         await this.releaseJobLeases(job, ctx, 'tempdisk');
@@ -1422,6 +1431,78 @@ export class Engine {
     await this.afterProvision(job, vm, inst.id, inst.name, signal);
   }
 
+  /**
+   * VME agent: never fails the job. A problem becomes a warning with the reason, and the job page offers the install
+   * script for a manual run (Toolkit, VME agents, can also repeat the install later).
+   */
+  private async agentStep(job: MigrationJob, vm: VmDetail, signal: AbortSignal) {
+    const mode = job.options.vmeAgent ?? 'off';
+    const r = job.result!;
+    if (mode === 'off') { this.setStep(job, 'agent', { status: 'skipped', detail: 'Off for this job' }); return; }
+    if (job.options.powerAfter === 'off') {
+      r.agent = { status: 'skipped', reason: 'The instance is left powered off.' };
+      this.setStep(job, 'agent', { status: 'skipped', detail: 'Instance left powered off: install later from Toolkit, VME agents' });
+      return;
+    }
+    const vme = this.deps.vme();
+    const serverId = await vme.serverOfInstance(r.instanceId!).catch(() => undefined);
+    if (!serverId) {
+      r.agent = { status: 'failed', reason: 'VME did not return the server behind the instance.' };
+      this.log(job, 'warn', 'VME agent: VME did not return the server behind the instance, so the agent was not installed. Use Toolkit, VME agents.');
+      this.setStep(job, 'agent', { status: 'warning', detail: 'Server not found in VME' });
+      return;
+    }
+    if (mode === 'script') {
+      r.agent = { serverId, status: 'script' };
+      this.setStep(job, 'agent', { status: 'done', detail: 'Script ready: download it from this job and run it in the VM' });
+      return;
+    }
+    const os = guestOsOf(vm);
+    const account = guestAccounts.get((os === 'windows' ? job.options.guestAccountWindows : job.options.guestAccountLinux) ?? '');
+    if (!account) {
+      r.agent = { serverId, status: 'failed', reason: `No ${os} guest account was chosen for this job.` };
+      this.log(job, 'warn', `VME agent: no ${os} guest account was chosen, so it was not installed. Download the script from this job, or use Toolkit, VME agents.`);
+      this.setStep(job, 'agent', { status: 'warning', detail: 'No guest account' });
+      return;
+    }
+    // The guest may still be booting (first-boot network script, reboots): wait for WinRM or SSH before the checks.
+    const known = [...(r.instanceIps ?? []), ...(r.network ?? []).flatMap((n) => n.ipv4.map((a) => a.address)), ...(vm.ipAddress ? [vm.ipAddress] : [])];
+    const candidates = [...new Set(known)].filter((ip) => /^[0-9.]+$/.test(ip));
+    const port = os === 'windows' ? 5985 : 22;
+    let host = candidates[0];
+    const until = Date.now() + (config.mock ? 3000 : 15 * MINUTE());
+    while (candidates.length && !config.mock) {
+      if (signal.aborted) throw new Cancelled();
+      const open = await Promise.all(candidates.map((ip) => new Promise<boolean>((res) => {
+        const sk = net.connect({ host: ip, port });
+        const done = (v: boolean) => { sk.destroy(); res(v); };
+        sk.setTimeout(4000, () => done(false)); sk.once('connect', () => done(true)); sk.once('error', () => done(false));
+      })));
+      const i = open.indexOf(true);
+      if (i >= 0) { host = candidates[i]; break; }
+      if (Date.now() > until) break;
+      this.setStep(job, 'agent', { detail: `Waiting for ${os === 'windows' ? 'WinRM' : 'SSH'} on ${candidates.join(', ')}` });
+      await new Promise((res) => setTimeout(res, 15_000));
+    }
+    const lines: string[] = [];
+    const out = await agentInstall({
+      vme, serverId, account, host, mode: 'install', askManager: true, signal,
+      say: (l) => { lines.push(l); if (/^\s*\[(FAIL|WARN|FIXED)\]/.test(l)) this.log(job, /\[FAIL\]/.test(l) ? 'warn' : 'info', `VME agent: ${l.trim()}`); },
+    }).catch((e: Error) => {
+      if (signal.aborted || e.message === 'cancelled') throw new Cancelled();
+      return { installed: false, reason: e.message, host };
+    });
+    if (out.installed) {
+      r.agent = { serverId, status: 'installed', host: out.host };
+      this.log(job, 'info', 'VME agent installed.');
+      this.setStep(job, 'agent', { detail: 'Agent installed' });
+      return;
+    }
+    r.agent = { serverId, status: 'failed', reason: out.reason, host: out.host };
+    this.log(job, 'warn', `VME agent not installed: ${(out.reason ?? 'see the lines above').replace(/\.$/, '')}. Download the agent script from this job and run it in the VM, or retry from Toolkit, VME agents.`);
+    this.setStep(job, 'agent', { status: 'warning', detail: out.reason ?? 'Not installed' });
+  }
+
   /** Wait until the new instance runs (in VME, or on the HVM host), then stop it if the host step or the user needs that. */
   private async afterProvision(job: MigrationJob, vm: VmDetail, id: number, name: string, signal: AbortSignal) {
     if (job.result!.networkHeld) {
@@ -1749,7 +1830,16 @@ export class Engine {
 
   // State helpers.
 
-  private getStep(job: MigrationJob, id: StepId) { return job.steps.find((s) => s.id === id)!; }
+  private getStep(job: MigrationJob, id: StepId) {
+    let st = job.steps.find((s) => s.id === id);
+    if (!st) {
+      // Jobs from before 0.9.2 have no agent step: insert it in its place when a resume reaches it.
+      st = { id, status: 'pending' };
+      const at = job.steps.findIndex((s) => STEP_ORDER.indexOf(s.id) > STEP_ORDER.indexOf(id));
+      job.steps.splice(at < 0 ? job.steps.length : at, 0, st);
+    }
+    return st;
+  }
 
   private setStep(job: MigrationJob, id: StepId, patch: Partial<JobStep>) {
     Object.assign(this.getStep(job, id), patch);

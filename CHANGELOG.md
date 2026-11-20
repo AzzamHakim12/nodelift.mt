@@ -2,6 +2,22 @@
 
 Versions before 0.6.0 were not recorded here.
 
+## 0.9.2
+- VME agent after migration: a new job step installs the agent from the worker over WinRM (Windows) or
+  SSH (Linux) with the job's guest account, after checking TLS 1.2, DNS and port 443 to the Appliance URL
+  from inside the VM. Options: install, prepare the script only, off. It never fails the job; on a
+  problem the job ends with a warning, the reason, and a Download agent script link. When the worker
+  cannot reach the VM, VME Manager is asked to install it.
+- Toolkit, VME agents (new tab): every VM in VME with its agent state; check or install on several VMs
+  at once (five in parallel), any VM on VME, migrated by Nodelift or not. The IP can be typed when VME
+  does not know it. The apiKey is never shown in logs or run output.
+- Network check reads the interfaces from the server object when the instance has none (VME 9.0.1), and
+  the IPs VME reports there too.
+- The duration estimate uses the space the VM really uses on its datastore instead of the disk size.
+- OVA build: chroot mounts are bound as slaves and unmounted recursively, and processes left in the
+  chroot are stopped first, so the build no longer stops at `umount sys` on an EFI build host.
+- Release key `hfzhakim-2026.pub` is shipped in `release-keys/`.
+
 ## 0.9.1
 - Updates from the web: System page (new) takes a signed bundle (.nlu), checks the signature, checksum
   and Node.js version, and installs it after the admin password is entered again. Progress on the page,

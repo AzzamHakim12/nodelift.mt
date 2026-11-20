@@ -121,3 +121,22 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   (zstd). Azzam asked for speeds in megabits.
 - Video prompt for an intro motion piece written (DESIGN.md colours and fonts).
 - Agreed and built 0.9.1: web and console updates from a signed bundle with password confirm (H), plus the fixes above.
+
+## 2026-11-13 to 2026-11-21
+
+- Lab: appliance updated to 0.9.1, password hashed, key `hfzhakim-2026.pub` installed (System page shows it). The first
+  key pair is void (its private key was shared in a chat); never reuse it.
+- Lab: OVA build on the EFI build host stopped at `umount sys` (efivarfs under the chroot). Fixed by hand, then in the
+  repo in 0.9.2.
+- Hard test: 1 TB disk with about 600 GB data took about 3 h over 1 Gb; NIC and IP came over correctly (2019 on its
+  network, 2008 R2 on e1000). Asked for estimates by used data: done in 0.9.2.
+- VME agent: Install Agent from VME fails in the lab on Windows (WinRMAuthorizationError) and Linux even with the
+  credential filled in. Found from the server JSON: `apiKey`, `sshUsername`/`sshPassword`/`sshPort` 5985, `interfaces`
+  on the server object. Azzam asked for the tool to install the agent itself, in the job and as a Toolkit tool for many
+  VMs. Built in 0.9.2.
+- Zerto (10.12.130.242) requests an OAuth token every 5 minutes on VME; advice: own service account, report to the vendor.
+- Discussed without building: ESXi without vCenter or with an expired license (write APIs blocked), more sources
+  (Proxmox, Nutanix, Sangfor), DB migration, wizard redesign (draft only). Version table proposed in ROADMAP.
+- Azzam approved batch 0.9.2. Done: agent job step and Toolkit tab, network check from the server, estimate by used data,
+  OVA unmount fix, release key. Moved to 0.9.3: precheck over WinRM/SSH, no-license mode, SSH from ESXi, Linux QEMU GA.
+

@@ -36,9 +36,60 @@ export interface VmeApi {
   startInstance(id: number): Promise<void>;
   /** Virtual images whose name contains `phrase` (the tool names its images "<vm>-mig-<job id>"). */
   listVirtualImages(phrase: string): Promise<Array<{ id: number; name: string; sizeBytes?: number; createdAt?: string }>>;
+  /** VMs managed by VME (hypervisor hosts left out), for the agent page. Never carries the apiKey. */
+  listServers(): Promise<VmeServer[]>;
+  getServer(id: number): Promise<VmeServer & { apiKey?: string }>;
+  /** The server (VM) behind an instance. */
+  serverOfInstance(instanceId: number): Promise<number | undefined>;
+  /** Saves the guest login on the server record, so VME can reach the VM later (sshUsername/sshPassword/sshHost). */
+  setServerLogin(id: number, l: { username: string; password: string; host?: string; port: number }): Promise<void>;
+  /** Asks VME Manager to install its agent itself (over WinRM or SSH from the Manager). */
+  requestAgentInstall(id: number, l: { username: string; password: string }): Promise<void>;
+  /** The Appliance URL the agent connects back to. */
+  applianceUrl(): Promise<string>;
 }
 
 export interface InstanceState { status: string; ips: string[]; networks?: Array<{ id: number; name?: string }> }
+
+export interface VmeServer {
+  id: number;
+  name: string;
+  os: 'windows' | 'linux' | 'other';
+  osName?: string;
+  ips: string[];
+  powerState?: string;
+  status?: string;
+  agentInstalled: boolean;
+  agentVersion?: string;
+  instanceId?: number;
+  guestAgent?: string;   // QEMU guest agent status, when VME reports it
+}
+
+type ServerRaw = {
+  id: number; name: string; osType?: string; platform?: string; serverOs?: { name?: string; category?: string };
+  internalIp?: string | null; externalIp?: string | null; sshHost?: string | null; powerState?: string; status?: string;
+  agentInstalled?: boolean; agentVersion?: string | null; instance?: { id?: number } | null; guestAgentStatus?: string | null;
+  apiKey?: string; interfaces?: Array<{ ipAddress?: string | null; network?: { id?: number | string; name?: string } }>;
+  computeServerType?: { vmHypervisor?: boolean; containerHypervisor?: boolean; nodeType?: string; code?: string };
+};
+
+export function toServer(s: ServerRaw): VmeServer {
+  const cat = `${s.osType ?? ''} ${s.platform ?? ''} ${s.serverOs?.category ?? ''}`.toLowerCase();
+  const ips = [s.internalIp, s.externalIp, s.sshHost, ...(s.interfaces ?? []).map((i) => i.ipAddress)]
+    .filter((x): x is string => !!x && /^[0-9a-fA-F.:]+$/.test(x));
+  return {
+    id: s.id, name: s.name, os: cat.includes('windows') ? 'windows' : /linux|ubuntu|rhel|centos|suse|debian|oracle|rocky|alma/.test(cat) ? 'linux' : 'other',
+    osName: s.serverOs?.name, ips: [...new Set(ips)], powerState: s.powerState, status: s.status,
+    agentInstalled: !!s.agentInstalled, agentVersion: s.agentVersion ?? undefined, instanceId: s.instance?.id, guestAgent: s.guestAgentStatus ?? undefined,
+  };
+}
+
+/** Network ids of a server's interfaces; VME 9.0.1 lists them on the server, not on the instance. */
+export function serverNetworks(s: ServerRaw) {
+  return (s.interfaces ?? [])
+    .map((i) => ({ id: Number(String(i.network?.id ?? '').replace(/^network-/, '')), name: i.network?.name }))
+    .filter((n) => Number.isFinite(n.id) && n.id > 0);
+}
 
 /** Body for POST /api/instances. Exported so the UI can show it before anything runs. */
 export function buildProvisionPayload(req: ProvisionRequest) {
@@ -278,15 +329,53 @@ export class RealVme implements VmeApi {
 
   async getInstance(id: number): Promise<InstanceState> {
     type Iface = { network?: { id?: number | string; name?: string } };
-    const r = await this.api<{ instance: { status: string; connectionInfo?: Array<{ ip?: string }>; interfaces?: Iface[] } }>(`/api/instances/${id}`);
-    // VERIFY on 8.0.x: interfaces[].network.id on the instance (Morpheus lists them once the server exists).
-    const networks = (r.instance.interfaces ?? [])
-      .map((i) => ({ id: Number(String(i.network?.id ?? '').replace(/^network-/, '')), name: i.network?.name }))
-      .filter((n) => Number.isFinite(n.id) && n.id > 0);
-    return {
-      status: r.instance.status,
-      ips: (r.instance.connectionInfo ?? []).map((c) => c.ip).filter((x): x is string => !!x),
-      networks,
-    };
+    const r = await this.api<{ instance: { status: string; connectionInfo?: Array<{ ip?: string }>; interfaces?: Iface[]; containers?: number[] } }>(`/api/instances/${id}`);
+    let networks = serverNetworks({ id, name: '', interfaces: r.instance.interfaces });
+    const ips = (r.instance.connectionInfo ?? []).map((c) => c.ip).filter((x): x is string => !!x);
+    // VME 9.0.1 lists the interfaces (and the IPs QEMU guest agent reports) on the server object only.
+    if (!networks.length) {
+      const sid = await this.serverOfInstance(id, r.instance.containers).catch(() => undefined);
+      const s = sid ? await this.api<{ server: ServerRaw }>(`/api/servers/${sid}`).then((x) => x.server).catch(() => null) : null;
+      if (s) {
+        networks = serverNetworks(s);
+        for (const ip of toServer(s).ips) if (!ips.includes(ip)) ips.push(ip);
+      }
+    }
+    return { status: r.instance.status, ips, networks };
+  }
+
+  async listServers() {
+    // VERIFY on 9.0.x: hypervisor nodes carry computeServerType.vmHypervisor; VMs do not.
+    const r = await this.api<{ servers?: ServerRaw[] }>('/api/servers?max=1000');
+    return (r.servers ?? [])
+      .filter((s) => !s.computeServerType?.vmHypervisor && !s.computeServerType?.containerHypervisor && s.computeServerType?.nodeType !== 'morpheus-node')
+      .map(toServer);
+  }
+
+  async getServer(id: number) {
+    const r = await this.api<{ server: ServerRaw }>(`/api/servers/${id}`);
+    return { ...toServer(r.server), apiKey: r.server.apiKey };
+  }
+
+  async serverOfInstance(instanceId: number, containers?: number[]) {
+    const ids = containers ?? (await this.api<{ instance: { containers?: number[] } }>(`/api/instances/${instanceId}`)).instance.containers ?? [];
+    if (!ids.length) return undefined;
+    const c = await this.api<{ container?: { server?: { id?: number } } }>(`/api/containers/${ids[0]}`);
+    return c.container?.server?.id;
+  }
+
+  async setServerLogin(id: number, l: { username: string; password: string; host?: string; port: number }) {
+    // VERIFY on 9.0.x: sshHost and internalIp are accepted by PUT /api/servers/:id.
+    await this.api(`/api/servers/${id}`, 'PUT', { server: { sshUsername: l.username, sshPassword: l.password, sshPort: l.port, ...(l.host ? { sshHost: l.host, internalIp: l.host } : {}) } });
+  }
+
+  async requestAgentInstall(id: number, l: { username: string; password: string }) {
+    // VERIFY on 9.0.x: the "Install Agent" action of the server page.
+    await this.api(`/api/servers/${id}/install-agent`, 'PUT', { server: { sshUsername: l.username, sshPassword: l.password } });
+  }
+
+  async applianceUrl() {
+    const r = await this.api<{ applianceSettings?: { applianceUrl?: string } }>('/api/appliance-settings').catch(() => null);
+    return (r?.applianceSettings?.applianceUrl || this.base).replace(/\/+$/, '');
   }
 }

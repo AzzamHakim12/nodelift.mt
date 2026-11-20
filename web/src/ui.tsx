@@ -174,6 +174,7 @@ export function stepLabel(id: StepId, job?: MigrationJob): string {
       const sles = (!!job?.snapshot && /^SLES_?11/i.test(job.snapshot.guestOS) && job.options.slesConvert !== false) || !!job?.result?.legacyBus;
       return many && sles ? 'Data disks + SATA' : many ? 'Write data disks' : sles ? 'SATA + e1000' : 'HVM host';
     }
+    case 'agent': return 'VME agent';
     case 'cleanup': return 'Clean up';
   }
 }

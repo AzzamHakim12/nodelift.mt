@@ -10,7 +10,8 @@ import { QemuImgConverter, type Converter } from './convert.js';
 import { Engine } from './engine.js';
 import { MockConverter, MockHvmHost, MockSource, MockVme } from './mock.js';
 import { RealHvmHost, type HvmHostApi } from './hvm.js';
-import { guestAfter, guestBefore, listRuns, removeRuns, setToolkitEmitter, slesConvert, slesSwitchAll } from './toolkit.js';
+import { agentRuns, guestAfter, guestBefore, listRuns, removeRuns, setToolkitEmitter, slesConvert, slesSwitchAll } from './toolkit.js';
+import { agentScript } from './agent.js';
 import * as update from './update.js';
 import { activate, activeLabels, activeVersion, addUpload, kitUploadLimit, listVersions, removeVersion, uploadDir, type KitKind } from './kit.js';
 import { createPrecheck, kitStatus } from './precheck.js';
@@ -634,6 +635,43 @@ app.post('/api/toolkit/sles', h(async (req) => {
   if (mode === 'apply' && b.virtioDisks) return slesSwitchAll({ api: hvmApi(host), vm: String(b.vm ?? ''), forceOff: !!b.forceOff, start: !!b.start });
   return slesConvert({ api: hvmApi(host), vm: String(b.vm ?? ''), mode, forceOff: !!b.forceOff, start: !!b.start });
 }));
+
+// VME agent: the servers VME manages, check or install from the worker, and the script for a manual run.
+app.get('/api/vme/servers', h(async () => vme().listServers()));
+app.post('/api/toolkit/agent', h(async (req) => {
+  const b = req.body as { servers?: Array<{ id: number; host?: string }>; accountWindows?: string; accountLinux?: string; mode?: string; reinstall?: boolean };
+  const picked = Array.isArray(b.servers) ? b.servers.slice(0, 200) : [];
+  if (!picked.length) throw new Error('Pick at least one VM.');
+  const all = await vme().listServers();
+  const servers = picked.map((p) => {
+    const s = all.find((x) => x.id === Number(p.id));
+    if (!s) throw new Error(`Server #${p.id} is not in VME any more. Refresh the list.`);
+    const host = String(p.host ?? '').trim();
+    if (host && !/^[A-Za-z0-9.:-]+$/.test(host)) throw new Error(`"${host}" is not an IP address or host name.`);
+    return { id: s.id, name: s.name, os: s.os, host: host || undefined };
+  });
+  const accounts = {
+    windows: b.accountWindows ? accountFor(b.accountWindows, 'windows') : undefined,
+    linux: b.accountLinux ? accountFor(b.accountLinux, 'linux') : undefined,
+  };
+  return agentRuns({ vme: vme(), servers, accounts, mode: b.mode === 'install' ? 'install' : 'check', reinstall: !!b.reinstall });
+}));
+// The script holds the server's apiKey: it is built on request and never written to disk or logs.
+app.get('/api/vme/servers/:id/agent-script', async (req, res) => {
+  try {
+    const s = await vme().getServer(Number(req.params.id));
+    if (!s.apiKey) throw new Error('VME did not return the apiKey of this server.');
+    const os = s.os === 'other' ? (req.query.os === 'linux' ? 'linux' : 'windows') : s.os;
+    const f = agentScript(os, await vme().applianceUrl(), s.apiKey);
+    const name = `${s.name.replace(/[^A-Za-z0-9-]/g, '_')}-${f.name.replace('nodelift-', '')}`;
+    res.setHeader('content-type', 'application/octet-stream');
+    res.setHeader('content-disposition', `attachment; filename="${name}"`);
+    res.setHeader('cache-control', 'no-store');
+    res.send(os === 'windows' ? f.body.replace(/\r?\n/g, '\r\n') : f.body);
+  } catch (e) {
+    res.status(400).json({ error: (e as Error).message });
+  }
+});
 
 // Leftovers: job folders in the work location and virtual images the tool uploaded to VME.
 

@@ -149,3 +149,27 @@ Why things are the way they are. Check here before "fixing" something that looks
 - **Windows first boot:** the service deletes itself only when every adapter got its address (EnableStatic 0 or 1),
   otherwise it counts attempts in `attempts.txt` and gives up after five boots.
 - **Speeds in Mb/s** (decimal bits) everywhere, to compare with link speeds and iperf3; sizes stay in bytes.
+
+## VME agent (0.9.2)
+
+- **Pushed from the worker, not from the Manager.** VME's own Install Agent connects from the Manager and failed in the
+  lab without a reason (WinRMAuthorizationError, also on Linux). The worker already reaches guests over WinRM and SSH
+  (Toolkit), so it signs in, checks from inside the VM and installs; each stage reports what it found.
+- **Same install as VME's script:** Windows downloads `MorpheusAgentSetup-4_5.msi` from the Appliance URL and runs
+  msiexec with apiKey, host, `.\LocalSystem`, vmMode, verifySsl false; Linux runs the Manager's `agentInstall` script.
+  Templates in `server/scripts/vme-agent-*`, filled per server; the file is removed from the VM after the run.
+- **apiKey:** read from `GET /api/servers/:id`, kept in memory for the run, replaced by `***` in every output line, and
+  never sent to the browser in lists. Only the Download agent script response carries it (the user needs it there).
+- **Job step never fails the job:** the migration is done by then. A problem is a warning with the reason and the script.
+  Only when the worker cannot reach the VM at all is VME Manager asked (`install-agent`), since it may sit on another
+  network. Skipped when the instance is left off. Missing option on older jobs means off; new jobs default to install.
+- **Five installs at once** in the Toolkit: enough for a batch, light on the worker and the Manager.
+- **Network check source:** VME 9.0.1 lists interfaces on the server, not the instance, so `getInstance` falls back to
+  the server (through the instance's container).
+- **Estimate by used data:** the hard test (1 TB disk, about 600 GB used, about 3 h on 1 Gb) showed disk size overstates
+  the time; learned speed and estimate both use committed space when vCenter reports it.
+- **Not done in 0.9.2** (moved to 0.9.3 to keep the batch shippable): precheck over WinRM/SSH, the no-license VMware
+  mode, the SSH-from-ESXi read method, QEMU Guest Agent for Linux at convert.
+- **Release key:** the first key pair is void because its private key was sent in a chat; `hfzhakim-2026` (fingerprint
+  2b6b9fc2aeb070ff) replaces it. Only the .pub is in the repo.
+

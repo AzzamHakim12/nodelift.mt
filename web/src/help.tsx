@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Dialog } from './ui';
 
 export type HelpTopic = 'flow' | 'read' | 'work' | 'compress' | 'choose' | 'multidisk' | 'windows' | 'legacywin' | 'staticip' | 'sles' | 'legacy'
-  | 'clusters' | 'limits' | 'toolkit' | 'worker' | 'about';
+  | 'clusters' | 'limits' | 'toolkit' | 'agent' | 'worker' | 'about';
 
 const EVENT = 'vmm-help';
 
@@ -43,6 +43,7 @@ const TOPICS: Array<{ id: HelpTopic; title: string }> = [
   { id: 'clusters', title: 'Clusters and shared disks' },
   { id: 'limits', title: 'Large VMs: waits, space, resume' },
   { id: 'toolkit', title: 'Toolkit' },
+  { id: 'agent', title: 'VME agent' },
   { id: 'worker', title: 'Sizing the worker' },
   { id: 'about', title: 'About' },
 ];
@@ -317,6 +318,29 @@ const CONTENT: Record<HelpTopic, (p: { version: string; demo: boolean }) => Reac
         <li>Never: VirtIO for all. Only sensible after SP1, KB4474419 and an older virtio-win version that still has drivers for this Windows.</li>
       </ul>
       <p>SATA and e1000 are slower than VirtIO. For a busy server, plan an upgrade of the guest OS later. Try a clone of the VM first.</p>
+    </>
+  ),
+  agent: () => (
+    <>
+      <H>VME agent</H>
+      <p>
+        VME Manager installs its agent from the Manager, over WinRM or SSH, and often stops without saying why. Nodelift installs it from the
+        worker instead, with the guest account you pick, and reports each check on the way.
+      </p>
+      <h4>What happens</h4>
+      <ul>
+        <li>The worker reads the server from the VME API: OS, IP and the server's apiKey. The key stays on the worker and is masked in every log.</li>
+        <li>It signs in to the VM (WinRM 5985 for Windows, SSH 22 for Linux) and checks from inside: TLS 1.2 for .NET on Windows, curl or wget on Linux, name resolution and port 443 to the Appliance URL, and QEMU Guest Agent.</li>
+        <li>Install: Windows downloads <code>MorpheusAgentSetup</code> from the Manager and runs msiexec; Linux runs the Manager's install script. The guest login is saved on the server record in VME.</li>
+        <li>VME is asked again until it shows the agent. Up to five VMs run at once.</li>
+        <li>In a migration job, when the worker cannot reach the VM, VME Manager is asked to install it from its side.</li>
+      </ul>
+      <h4>When it fails</h4>
+      <ul>
+        <li>"Download agent script" gives the script for that VM. Run it in the VM as Administrator (PowerShell) or root (bash), then delete it: it holds the VM's agent key.</li>
+        <li>The VM must reach the Appliance URL on port 443. The worker can only report this, not fix it.</li>
+        <li>No IP in VME: install QEMU Guest Agent, or type the IP in the list.</li>
+      </ul>
     </>
   ),
   staticip: () => (

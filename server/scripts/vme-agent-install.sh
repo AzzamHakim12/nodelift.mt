@@ -1,0 +1,27 @@
+#!/bin/bash
+# Nodelift: installs the HPE VME (Morpheus) Linux agent with the install script the Manager serves for this VM.
+# The worker fills in __MANAGER__ and __APIKEY__ and removes this file after the run.
+# Ends with RESULT=ok or RESULT=fail:<reason>. Bash 3.2 safe. Runs as root.
+M=__MANAGER__
+K=__APIKEY__
+U="$M/api/server-script/agentInstall?apiKey=$K"
+T=$(mktemp /tmp/nodelift-agent.XXXXXX) || { echo "RESULT=fail:mktemp failed"; exit 0; }
+trap 'rm -f "$T"' EXIT
+if command -v curl >/dev/null 2>&1; then curl -kfsS --retry 2 -o "$T" "$U"; rc=$?
+elif command -v wget >/dev/null 2>&1; then wget --no-check-certificate -q -O "$T" "$U"; rc=$?
+else echo "RESULT=fail:Neither curl nor wget is installed on this VM."; exit 0; fi
+if [ "$rc" -ne 0 ] || [ ! -s "$T" ]; then
+  echo "RESULT=fail:Could not download the install script from the Manager (exit $rc). Check that this VM reaches it on port 443."
+  exit 0
+fi
+echo "Install script downloaded from the Manager, running it"
+bash "$T"
+rc=$?
+echo "Install script exit code: $rc"
+i=0
+while [ $i -lt 12 ]; do
+  if pgrep -f morphd >/dev/null 2>&1 || pgrep -f morpheus-node >/dev/null 2>&1; then echo "RESULT=ok"; exit 0; fi
+  sleep 5
+  i=$((i + 1))
+done
+echo "RESULT=fail:The install script ended (exit $rc) but no agent process runs."

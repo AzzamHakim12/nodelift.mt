@@ -30,6 +30,7 @@ const DEFAULT_OPTIONS: JobOptions = {
   keepStaticIp: true,
   windowsLegacy: 'auto',
   pauseEntraSync: true,
+  vmeAgent: 'auto',
 };
 
 const EMPTY_TARGET: TargetSpec = {
@@ -935,6 +936,17 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
                 options={[['on', 'Leave it on'], ['off', 'Stop it']]} />
               <p className="hint">VME always starts an instance when it is created; "Stop it" stops it once it reports running.</p>
             </div>
+            <div className="option-block">
+              <p className="option-title">VME agent {dryNote}</p>
+              <Segmented label="VME agent" value={options.vmeAgent ?? 'off'} onChange={(v) => setOpt('vmeAgent', v)} disabled={options.dryRun}
+                options={[['auto', 'Install from the worker'], ['script', 'Prepare the script only'], ['off', 'Off']]} />
+              <p className="hint">{options.vmeAgent === 'script'
+                ? 'The job page offers the install script for this VM; you run it in the VM yourself.'
+                : options.vmeAgent === 'off'
+                  ? 'No agent. You can install it later from Toolkit, VME agents.'
+                  : 'Once the instance runs, the worker signs in to it with the guest account above (WinRM 5985 or SSH 22) and installs the agent. The VM must reach the VME Manager on port 443. If it fails, the job ends with a warning and the script to run by hand.'}
+                {options.powerAfter === 'off' && options.vmeAgent !== 'off' ? ' Skipped while "Stop it" is chosen.' : ''}</p>
+            </div>
             <details className="advanced">
               <summary>Advanced</summary>
               <Field label="Image config key in the provisioning payload" hint="Default imageId. Match the payload of an HVM instance created in the VME UI.">
@@ -979,6 +991,7 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
             {slesVms.length > 0 && <><dt>SLES 11</dt><dd>{options.slesConvert !== false ? 'SATA disks and e1000 NIC on the HVM host' : 'Left on VirtIO (will most likely not boot)'}</dd></>}
             {withMedia.length > 0 && <><dt>CD-ROM</dt><dd>{options.ejectCdrom && !options.dryRun ? `Ejected before shutdown (${vmCount(withMedia.length)})` : `Media in ${vmCount(withMedia.length)}, left as is`}</dd></>}
             <dt>After creation</dt><dd>{options.powerAfter === 'off' ? 'Instance stopped' : 'Instance left on'}</dd>
+            <dt>VME agent</dt><dd>{options.vmeAgent === 'auto' ? (options.powerAfter === 'off' ? 'Skipped (instance stopped)' : 'Installed from the worker') : options.vmeAgent === 'script' ? 'Script prepared, run by hand' : 'Off'}</dd>
           </dl>
         </div>
       </aside>

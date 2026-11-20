@@ -1,6 +1,6 @@
 # Nodelift Migration Tools
 
-Version 0.9.1. Tool idea by hfzhakim.
+Version 0.9.2. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
@@ -21,6 +21,8 @@ New in 0.9.0:
 - **Shared disks and clusters** (multi-writer disks, Pacemaker, SBD) are blocked with the partner VM named. **Domain controllers, DNS and Entra Connect** are detected; Entra sync can be paused before shutdown, and a DC's source NICs are disconnected so the old copy cannot come back on the network.
 - **Disks left on the worker** that this tool does not track are listed under Worker and can be detached.
 - **Admin password stored as a hash**, saved credentials can be removed in one step (Connections), and the appliance gets per-person accounts, a GRUB lock, SSH that turns itself off and a lab or production size at deployment.
+
+New in 0.9.2: the **VME agent** is installed from the worker after a migration (WinRM or SSH, with the guest account of the job), and **Toolkit, VME agents** installs it into any VM on VME, several at once. See [VME agent](#vme-agent).
 
 New in 0.8.0: an **appliance OVA** with a console on the VM screen (network, host name, password, network test, time, SSH), built with `appliance/build-ova.sh`. See [appliance/README.md](appliance/README.md).
 
@@ -385,10 +387,33 @@ A menu for the kit scripts outside a migration job: VMs moved by Veeam, Zerto or
 | Multi-disk check, After | `vme-disks-*` phase after, in the VM on VME | SSH port 22 (Linux, root or sudo) or WinRM port 5985 (Windows, built-in Administrator, needs `python3-winrm` on the worker) |
 | Older Linux, Before / After | `vme-linux-legacy.sh`, Linux only | VMware Tools (before), SSH (after) |
 | SLES 11 convert | `hvm-sles11-rhellold-convert.sh` preview, apply, roll back | SSH to the HVM node |
+| VME agents | agent check and install, any VM on VME | WinRM 5985 or SSH 22 from the worker; the VM reaches the Manager on 443 |
 
 The kit's convert script changes **SCSI** disks only, which is what a Veeam restore creates. For an instance VME created (VirtIO disks), tick **Also switch VirtIO disks**: the same switch as the job runs, with the same backup file.
 
 SSH host keys (HVM nodes and Linux guests) are pinned on first use. A changed key is refused until it is removed (HVM host dialog, or the button on the failed run).
+
+## VME agent
+
+VME Manager installs its agent from the Manager and often fails without a reason (WinRMAuthorizationError in the lab,
+also on Linux). Nodelift installs it from the worker instead.
+
+- **In a job** (wizard, Instance step, VME agent): *Install from the worker* (default for new jobs), *Prepare the
+  script only*, or *Off*. The step runs after the host step, waits up to 15 min for WinRM or SSH, and never fails the
+  job: a problem ends as a warning with the reason, and the job page offers **Download agent script**. When the worker
+  cannot reach the VM at all, VME Manager is asked to install it from its side. Skipped when the instance is left off.
+- **Toolkit, VME agents**: every VM VME manages, with its OS, IP (editable, needed when VME knows none) and agent
+  state. Tick VMs, pick a Windows and a Linux account, then **Check only** or **Install**. Up to five run at once.
+
+Each run: read the server from the VME API (OS, IP, apiKey), reach WinRM or SSH, sign in, check inside the VM (TLS 1.2
+for .NET on Windows, curl or wget on Linux, DNS and port 443 to the Appliance URL, QEMU Guest Agent), save the guest
+login on the server record, install (Windows: `MorpheusAgentSetup-4_5.msi` from the Manager with msiexec, like VME's own
+script; Linux: the Manager's `agentInstall` script), then wait until VME shows the agent. The apiKey never appears in
+logs or run output. The downloaded script holds it: delete the script after use.
+
+VERIFY in the lab (`server/src/vme.ts`, `server/scripts/vme-agent-install.sh`): `PUT /api/servers/:id` accepting
+`sshHost`, `PUT /api/servers/:id/install-agent`, `/api/appliance-settings`, the hypervisor filter of `/api/servers`, the
+Linux `agentInstall` URL and the agent process name, and the MSI file name on other VME versions (`VMM_AGENT_MSI`).
 
 ## qcow2 compression
 
@@ -486,7 +511,9 @@ server/src/
   update.ts     signed update bundles: verify, status, history, backups (update-cli.ts for scripts)
   ssh.ts        SSH sessions: pinned host keys, sudo, script runs with nohup, reverse port forwarding
   hvm.ts        HVM node: domains, volumes, data disk writes (qemu-nbd + tunnel), SATA/e1000 switch
-  toolkit.ts    Toolkit runs: vme-disks before/after, SLES 11 convert (WinRM: scripts/winrm-run.py)
+  toolkit.ts    Toolkit runs: vme-disks before/after, SLES 11 convert, VME agents
+  agent.ts      VME agent check and install from the worker (scripts/vme-agent-*.ps1/.sh)
+  winrm.ts      WinRM runs through scripts/winrm-run.py
   store.ts      JSON state and credential encryption (sources, VME, guest accounts)
   mock.ts       simulated data and transfers
   report.ts     CSV export

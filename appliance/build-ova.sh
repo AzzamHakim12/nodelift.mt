@@ -75,9 +75,29 @@ LOG="$BUILD/build.log"
 mkdir -p "$OUT" "$ROOT"
 OUT="$(cd "$OUT" && pwd)"
 
+# Processes left running in the chroot (a package's daemon) keep its mounts busy.
+kill_chroot() {
+  local p r
+  for p in /proc/[0-9]*; do
+    r="$(readlink "$p/root" 2>/dev/null)" || continue
+    [[ "$r" == "$ROOT" || "$r" == "$ROOT"/* ]] && kill -9 "${p#/proc/}" 2>/dev/null
+  done
+  return 0
+}
+
+# On an EFI build host, efivarfs (and other mounts) can appear under the chroot's /sys: unmount recursively.
+unmount_chroot() {
+  kill_chroot
+  for m in dev/pts dev proc sys run; do
+    mountpoint -q "$ROOT/$m" || continue
+    umount -R "$ROOT/$m" 2>/dev/null || umount -R -l "$ROOT/$m"
+  done
+}
+
 cleanup() {
   set +e
-  for m in boot/efi dev/pts dev proc sys run; do mountpoint -q "$ROOT/$m" && umount -l "$ROOT/$m"; done
+  unmount_chroot
+  mountpoint -q "$ROOT/boot/efi" && umount -l "$ROOT/boot/efi"
   mountpoint -q "$ROOT" && umount -l "$ROOT"
   for l in ${EXTRA_LOOPS:-}; do losetup -d "$l" 2>/dev/null; done
   [[ -n "$LOOP" ]] && losetup -d "$LOOP" 2>/dev/null
@@ -159,7 +179,7 @@ ok "GPT: EFI 512 MB, root ext4"
 
 step "Ubuntu 24.04 base"
 run "debootstrap" debootstrap --variant=minbase --include=systemd-sysv,ca-certificates,curl,gnupg "$SUITE" "$ROOT" "$MIRROR"
-for m in dev dev/pts proc sys run; do mount --bind "/$m" "$ROOT/$m"; done
+for m in dev dev/pts proc sys run; do mount --bind "/$m" "$ROOT/$m"; mount --make-rslave "$ROOT/$m"; done
 cat > "$ROOT/etc/apt/sources.list" <<EOF
 deb $MIRROR $SUITE main restricted universe
 deb $MIRROR $SUITE-updates main restricted universe
@@ -291,7 +311,7 @@ find "$ROOT/var/log" -type f -exec truncate -s 0 {} +
 : > "$ROOT/etc/machine-id"; rm -f "$ROOT/var/lib/dbus/machine-id"
 rm -f "$ROOT/var/lib/nodelift/firstboot.done" "$ROOT/etc/nodelift/console-auth.json" "$ROOT/boot/grub/nodelift-password.cfg"
 sed -i '/^VMM_ADMIN_PASSWORD=/d; /^VMM_ADMIN_PASSWORD_HASH=/d' "$ROOT/etc/vme-migrator.env"
-for m in dev/pts dev proc sys run; do umount "$ROOT/$m"; done
+unmount_chroot
 if [[ $EFI_COPY == 1 ]]; then
   run "copy EFI files" mcopy -s -o -i "$P1" "$ROOT"/boot/efi/* ::/
   find "$ROOT/boot/efi" -mindepth 1 -delete

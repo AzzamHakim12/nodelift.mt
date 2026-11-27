@@ -74,7 +74,9 @@ export function releaseKeys(): Array<{ name: string; key: crypto.KeyObject }> {
     for (const f of names) {
       try {
         const key = crypto.createPublicKey(fs.readFileSync(path.join(dir, f)));
-        if (key.asymmetricKeyType === 'ed25519' && !out.some((k) => k.name === f)) out.push({ name: f, key });
+        // The same key under two names (renamed in the app, old copy in /etc) is listed once, by its first name.
+        const der = key.export({ type: 'spki', format: 'der' });
+        if (key.asymmetricKeyType === 'ed25519' && !out.some((k) => k.name === f || k.key.export({ type: 'spki', format: 'der' }).equals(der))) out.push({ name: f, key });
       } catch { /* not a usable key: ignored */ }
     }
   }

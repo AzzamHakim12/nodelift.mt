@@ -140,3 +140,14 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - Azzam approved batch 0.9.2. Done: agent job step and Toolkit tab, network check from the server, estimate by used data,
   OVA unmount fix, release key. Moved to 0.9.3: precheck over WinRM/SSH, no-license mode, SSH from ESXi, Linux QEMU GA.
 
+## 2026-11-25 to 2026-11-28
+
+- 0.9.2 packaged (virtio-win 0.1.285, unchanged), pushed, signed on Azzam's laptop and installed from the System page:
+  the first real signed update, about half a minute. The open tab showed the old UI until a reload (0.9.4: no-cache and a
+  reload banner).
+- Asked whether to name keys per version: no, one key per year (`nodelift-2026`), signing stays on his laptop for now;
+  GitHub Actions signing discussed as an option.
+- Lab look at Toolkit, VME agents: the list held VMware cloud VMs, vCLS and ESXi hosts, all without agent, and missed
+  RA-Win2025. Fixed in 0.9.3 (HVM only, paging, host column, power filter, QEMU GA state). The planned 0.9.3 batch became 0.9.4.
+- No GitHub tags or releases exist yet; Azzam creates v0.9.1 to v0.9.3 by hand.
+

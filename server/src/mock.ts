@@ -729,13 +729,13 @@ export class MockVme implements VmeApi {
 
   // Agent page demo: a few VMs that exist in VME, plus every instance created by a demo job (server id = instance id + 1000).
   private servers = new Map<number, VmeServer>([
-    [801, { id: 801, name: 'MIR-APP01', os: 'windows', osName: 'windows server 2019', ips: ['10.20.40.11'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'running' }],
-    [802, { id: 802, name: 'MIR-DB01', os: 'linux', osName: 'rocky 9', ips: ['10.20.40.12'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'running' }],
-    [803, { id: 803, name: 'RA-Win2025', os: 'windows', osName: 'windows server 2025', ips: [], powerState: 'on', status: 'provisioned', agentInstalled: false }],
-    [804, { id: 804, name: 'MIR-WEB02', os: 'linux', osName: 'ubuntu 22.04', ips: ['10.20.40.14'], powerState: 'on', status: 'provisioned', agentInstalled: true, agentVersion: '5.4.2', guestAgent: 'running' }],
-    [805, { id: 805, name: 'MIR-LEGACY08', os: 'windows', osName: 'windows server 2008 r2', ips: ['10.20.40.15'], powerState: 'on', status: 'provisioned', agentInstalled: false }],
-    [806, { id: 806, name: 'MIR-FILE02', os: 'windows', osName: 'windows server 2016', ips: ['10.20.40.19'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'running' }],
-    [807, { id: 807, name: 'MIR-TEST03', os: 'linux', osName: 'debian 12', ips: ['10.20.40.20'], powerState: 'off', status: 'stopped', agentInstalled: false }],
+    [801, { id: 801, name: 'MIR-APP01', os: 'windows', osName: 'windows server 2019', ips: ['10.20.40.11'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'connected', host: 'hvm01', cloud: 'VME DC' }],
+    [802, { id: 802, name: 'MIR-DB01', os: 'linux', osName: 'rocky 9', ips: ['10.20.40.12'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'connected', host: 'hvm01', cloud: 'VME DC' }],
+    [803, { id: 803, name: 'RA-Win2025', os: 'windows', osName: 'windows server 2025', ips: [], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'disconnected', host: 'hvm01', cloud: 'VME DC' }],
+    [804, { id: 804, name: 'MIR-WEB02', os: 'linux', osName: 'ubuntu 22.04', ips: ['10.20.40.14'], powerState: 'on', status: 'provisioned', agentInstalled: true, agentVersion: '5.4.2', guestAgent: 'connected', host: 'hvm02', cloud: 'VME DC' }],
+    [805, { id: 805, name: 'MIR-LEGACY08', os: 'windows', osName: 'windows server 2008 r2', ips: ['10.20.40.15'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'disconnected', host: 'hvm01', cloud: 'VME DC' }],
+    [806, { id: 806, name: 'MIR-FILE02', os: 'windows', osName: 'windows server 2016', ips: ['10.20.40.19'], powerState: 'on', status: 'provisioned', agentInstalled: false, guestAgent: 'connected', host: 'hvm01', cloud: 'VME DC' }],
+    [807, { id: 807, name: 'MIR-TEST03', os: 'linux', osName: 'debian 12', ips: ['10.20.40.20'], powerState: 'off', status: 'stopped', agentInstalled: false, host: 'hvm02', cloud: 'VME DC' }],
   ]);
 
   private serverFor(id: number): VmeServer | undefined {
@@ -744,7 +744,7 @@ export class MockVme implements VmeApi {
     const inst = id - 1000;
     const name = this.names.get(inst);
     if (!name) return undefined;
-    const s: VmeServer = { id, name, os: this.osOf.get(inst) ?? 'linux', ips: ['10.20.40.' + (inst % 250)], powerState: this.stopped.has(inst) ? 'off' : 'on', status: 'provisioned', agentInstalled: false, instanceId: inst, guestAgent: 'running' };
+    const s: VmeServer = { id, name, os: this.osOf.get(inst) ?? 'linux', ips: ['10.20.40.' + (inst % 250)], powerState: this.stopped.has(inst) ? 'off' : 'on', status: 'provisioned', agentInstalled: false, instanceId: inst, guestAgent: 'connected', host: 'hvm01', cloud: 'VME DC' };
     this.servers.set(id, s);
     return s;
   }

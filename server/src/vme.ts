@@ -63,6 +63,8 @@ export interface VmeServer {
   agentVersion?: string;
   instanceId?: number;
   guestAgent?: string;   // QEMU guest agent status, when VME reports it
+  host?: string;         // HVM node the VM runs on
+  cloud?: string;
 }
 
 type ServerRaw = {
@@ -70,8 +72,20 @@ type ServerRaw = {
   internalIp?: string | null; externalIp?: string | null; sshHost?: string | null; powerState?: string; status?: string;
   agentInstalled?: boolean; agentVersion?: string | null; instance?: { id?: number } | null; guestAgentStatus?: string | null;
   apiKey?: string; interfaces?: Array<{ ipAddress?: string | null; network?: { id?: number | string; name?: string } }>;
-  computeServerType?: { vmHypervisor?: boolean; containerHypervisor?: boolean; nodeType?: string; code?: string };
+  computeServerType?: { vmHypervisor?: boolean; containerHypervisor?: boolean; nodeType?: string; code?: string; provisionTypeCode?: string; format?: string };
+  parentServer?: { name?: string } | null; zone?: { name?: string } | null;
 };
+
+/**
+ * A VM that runs on an HVM node. VME also lists VMs and hosts of connected VMware clouds; those have another
+ * provision type (vmware) and cannot get the agent from here. VME 9.0.1: provisionTypeCode "kvm", code morpheus*Vm.
+ */
+export function isHvmVm(s: ServerRaw) {
+  const t = s.computeServerType;
+  if (!t || t.vmHypervisor || t.containerHypervisor) return false;
+  if (t.provisionTypeCode) return /^(kvm|mvm)$/i.test(t.provisionTypeCode);
+  return /^(morpheus|kvm|mvm)/i.test(t.code ?? '') && !/hypervisor|node$/i.test(t.code ?? '');
+}
 
 export function toServer(s: ServerRaw): VmeServer {
   const cat = `${s.osType ?? ''} ${s.platform ?? ''} ${s.serverOs?.category ?? ''}`.toLowerCase();
@@ -81,6 +95,7 @@ export function toServer(s: ServerRaw): VmeServer {
     id: s.id, name: s.name, os: cat.includes('windows') ? 'windows' : /linux|ubuntu|rhel|centos|suse|debian|oracle|rocky|alma/.test(cat) ? 'linux' : 'other',
     osName: s.serverOs?.name, ips: [...new Set(ips)], powerState: s.powerState, status: s.status,
     agentInstalled: !!s.agentInstalled, agentVersion: s.agentVersion ?? undefined, instanceId: s.instance?.id, guestAgent: s.guestAgentStatus ?? undefined,
+    host: s.parentServer?.name ?? undefined, cloud: s.zone?.name ?? undefined,
   };
 }
 
@@ -345,11 +360,16 @@ export class RealVme implements VmeApi {
   }
 
   async listServers() {
-    // VERIFY on 9.0.x: hypervisor nodes carry computeServerType.vmHypervisor; VMs do not.
-    const r = await this.api<{ servers?: ServerRaw[] }>('/api/servers?max=1000');
-    return (r.servers ?? [])
-      .filter((s) => !s.computeServerType?.vmHypervisor && !s.computeServerType?.containerHypervisor && s.computeServerType?.nodeType !== 'morpheus-node')
-      .map(toServer);
+    // VME pages the list (its max can be lower than asked), so read until a page comes back short.
+    const all: ServerRaw[] = [];
+    for (let offset = 0; offset < 20_000;) {
+      const r = await this.api<{ servers?: ServerRaw[]; meta?: { total?: number } }>(`/api/servers?max=200&offset=${offset}`);
+      const page = r.servers ?? [];
+      all.push(...page);
+      offset += page.length;
+      if (!page.length || (r.meta?.total !== undefined && offset >= r.meta.total)) break;
+    }
+    return all.filter(isHvmVm).map(toServer);
   }
 
   async getServer(id: number) {

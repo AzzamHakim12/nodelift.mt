@@ -63,7 +63,7 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
           </button>
         ))}
       </div>
-      <div role="tabpanel" id={`tk-panel-${tab}`} aria-labelledby={`tk-tab-${tab}`} className="toolkit">
+      <div role="tabpanel" id={`tk-panel-${tab}`} aria-labelledby={`tk-tab-${tab}`} className={tab === 'agent' ? 'toolkit wide-form' : 'toolkit'}>
         {tab === 'sles'
           ? <SlesForm status={status} view={view} onRun={show} />
           : tab === 'agent'
@@ -259,6 +259,7 @@ function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: T
   const [loadErr, setLoadErr] = useState('');
   const [loading, setLoading] = useState(false);
   const [show, setShow] = useState<'missing' | 'all'>('missing');
+  const [onlyOn, setOnlyOn] = useState(true);
   const [picked, setPicked] = useState<number[]>([]);
   const [hosts, setHosts] = useState<Record<number, string>>({});
   const [winId, setWinId] = useState('');
@@ -279,7 +280,9 @@ function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: T
   const seen = useRef(doneCount);
   useEffect(() => { if (doneCount > seen.current) load(); seen.current = doneCount; }, [doneCount]);
 
-  const list = (servers ?? []).filter((s) => show === 'all' || !s.agentInstalled).sort((a, b) => a.name.localeCompare(b.name));
+  const list = (servers ?? []).filter((s) => (show === 'all' || !s.agentInstalled) && (!onlyOn || !s.powerState || s.powerState === 'on'))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const offCount = (servers ?? []).filter((s) => (show === 'all' || !s.agentInstalled) && s.powerState && s.powerState !== 'on').length;
   const chosen = (servers ?? []).filter((s) => picked.includes(s.id));
   const needWin = chosen.some((s) => s.os !== 'linux');
   const needLin = chosen.some((s) => s.os === 'linux');
@@ -313,15 +316,25 @@ function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: T
   return (
     <section className="panel" aria-labelledby="tk-agent" aria-busy={loading}>
       <h2 className="panel-title with-help" id="tk-agent">VME agents <HelpButton topic="agent" label="VME agent" /></h2>
-      <p className="muted small">Installs the VME agent from the worker into VMs that already run on VME, migrated by Nodelift or not. The worker signs in over WinRM (Windows) or SSH (Linux); the VM must reach the VME Manager on port 443.</p>
+      <p className="muted small">Installs the VME agent from the worker into VMs that run on the HVM nodes, migrated by Nodelift or not. VMs of a VMware cloud connected to VME are not listed. The worker signs in over WinRM (Windows) or SSH (Linux); the VM must reach the VME Manager on port 443.</p>
       <div className="stage-head">
         <Segmented label="Show" value={show} onChange={setShow} options={[['missing', 'Without agent'], ['all', 'All VMs']]} />
+        <label className="check compact"><input type="checkbox" checked={onlyOn} onChange={(e) => setOnlyOn(e.target.checked)} /><span>Powered on only</span></label>
         <button type="button" className="btn small" onClick={load} disabled={loading}>{loading ? 'Loading...' : 'Reload'}</button>
       </div>
+      {servers && (
+        <p className="muted small" role="status">
+          {servers.length} VMs on HVM, {servers.filter((s) => s.agentInstalled).length} with an agent.
+          {onlyOn && offCount > 0 ? ` ${offCount} powered off ${offCount === 1 ? 'is' : 'are'} hidden.` : ''}
+          {' '}The IP comes from QEMU Guest Agent; where VME knows none, type it.
+        </p>
+      )}
       {loadErr && <Notice tone="bad" title="Could not read the VMs from VME">{loadErr} Check the VME Manager connection under <a href="#/connections">Connections</a>.</Notice>}
       {!servers && !loadErr && <Loading>Reading VMs from VME...</Loading>}
       {servers && list.length === 0 && (
-        <Empty title={show === 'missing' ? 'Every VM has an agent' : 'No VMs in VME'}>{show === 'missing' && servers.length ? 'Switch to All VMs to install one again.' : 'VME lists no VMs for this account.'}</Empty>
+        <Empty title={!servers.length ? 'No VMs on the HVM nodes' : onlyOn && offCount ? 'No powered-on VMs to show' : show === 'missing' ? 'Every VM has an agent' : 'No VMs to show'}>
+          {!servers.length ? 'VME lists no HVM VMs for this account.' : onlyOn && offCount ? 'Untick "Powered on only" to see the others.' : 'Switch to All VMs to install one again.'}
+        </Empty>
       )}
       {list.length > 0 && (
         <div className="table-wrap agent-list">
@@ -329,7 +342,7 @@ function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: T
             <caption className="sr-only">VMs in VME</caption>
             <thead><tr>
               <th className="col-check"><input type="checkbox" checked={allShown} onChange={(e) => (e.target.checked ? setPicked((p) => [...new Set([...p, ...list.map((s) => s.id)])]) : setPicked((p) => p.filter((id) => !list.some((s) => s.id === id))))} aria-label="Tick all shown VMs" /></th>
-              <th>VM</th><th>IP</th><th>Agent</th>
+              <th>VM</th><th className="col-host">Host</th><th>IP</th><th>Agent</th>
             </tr></thead>
             <tbody>
               {list.map((s) => (
@@ -339,10 +352,14 @@ function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: T
                     <span className="strong">{s.name}</span>
                     <span className="muted small block">{s.osName ?? s.os}{s.powerState && s.powerState !== 'on' ? `, ${s.powerState}` : ''}</span>
                   </td>
+                  <td className="col-host">
+                    <span className="mono small">{s.host ?? '?'}</span>
+                    {s.cloud && <span className="muted small block">{s.cloud}</span>}
+                  </td>
                   <td>
                     <input className="ip-input mono" value={ipOf(s)} onChange={(e) => setHosts((h) => ({ ...h, [s.id]: e.target.value }))}
                       placeholder="type the IP" aria-label={`IP of ${s.name}${s.ips[0] ? `, VME knows ${s.ips[0]}` : ', VME knows none'}`} autoComplete="off" />
-                    {!s.ips.length && <span className="muted small block">Not known to VME</span>}
+                    <span className="muted small block">{s.ips.length ? `QEMU GA ${s.guestAgent ?? 'unknown'}` : s.guestAgent && s.guestAgent !== 'connected' ? `Not known: QEMU GA ${s.guestAgent}` : 'Not known to VME'}</span>
                   </td>
                   <td>
                     {s.agentInstalled ? <Tag tone="ok">{s.agentVersion ? `v${s.agentVersion}` : 'Installed'}</Tag> : <Tag tone="neutral">None</Tag>}

@@ -172,4 +172,13 @@ Why things are the way they are. Check here before "fixing" something that looks
   mode, the SSH-from-ESXi read method, QEMU Guest Agent for Linux at convert.
 - **Release key:** the first key pair is void because its private key was sent in a chat; `hfzhakim-2026` (fingerprint
   2b6b9fc2aeb070ff) replaces it. Only the .pub is in the repo.
+- **0.9.3, which VMs are listed:** `computeServerType.provisionTypeCode` "kvm" (RA-Win2025: code `morpheusWindowsVm`,
+  "KVM Windows Instance", parent `hvm01`). VMware cloud VMs and ESXi hosts that VME also returns are left out. Without
+  a provision type, the code must start with morpheus, kvm or mvm. The list pages through `/api/servers` until a page
+  is empty or `meta.total` is reached, since VME may cap `max`.
+- **0.9.3, key name:** release keys are named after the product and year (`nodelift-2026.pub`), one key per year,
+  replaced early only when it leaks. Not one key per version: an appliance accepts only keys it already has, so each new
+  key would have to ship one release earlier, and a skipped release would block updates. The key is the same as
+  `hfzhakim-2026`; keys are matched by content, so the old file name in `/etc/vme-migrator/release-keys/` is listed once
+  and can be removed.
 

@@ -630,6 +630,7 @@ input::placeholder { color: var(--muted); opacity: .85; }
 .tab.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 4px; }
 .toolkit { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; align-items: start; }
+.toolkit.wide-form { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }  /* the VM table needs the room */
 .toolkit-side { display: grid; gap: 16px; min-width: 0; align-content: start; }
 .field-action { align-content: end; }
 .dom-list { max-height: 320px; overflow: auto; }
@@ -641,6 +642,7 @@ input::placeholder { color: var(--muted); opacity: .85; }
 @media (max-width: 560px) {
   .agent-list .grid th, .agent-list .grid td { padding: 8px 6px; }
   .agent-list .grid .col-check { width: 32px; }
+  .agent-list .grid .col-host { display: none; }  /* phones: the IP and agent columns matter more */
   .grid .ip-input { width: calc(15ch + 14px); font-size: 13px; }
 }
 .hostkey { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -669,7 +671,7 @@ legend.option-title { padding: 0; margin-bottom: 6px; }
 .findings .tag { justify-content: center; }
 .run-log { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; max-height: 460px; }
 
-@media (max-width: 1100px) { .toolkit { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1100px) { .toolkit, .toolkit.wide-form { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 900px) {
   .tab { min-height: 44px; }
   .findings li { grid-template-columns: minmax(0, 1fr); }

@@ -1,6 +1,6 @@
 # Nodelift Migration Tools
 
-Version 0.9.2. Tool idea by hfzhakim.
+Version 0.9.3. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
@@ -412,7 +412,7 @@ script; Linux: the Manager's `agentInstall` script), then wait until VME shows t
 logs or run output. The downloaded script holds it: delete the script after use.
 
 VERIFY in the lab (`server/src/vme.ts`, `server/scripts/vme-agent-install.sh`): `PUT /api/servers/:id` accepting
-`sshHost`, `PUT /api/servers/:id/install-agent`, `/api/appliance-settings`, the hypervisor filter of `/api/servers`, the
+`sshHost`, `PUT /api/servers/:id/install-agent`, `/api/appliance-settings`, the HVM filter of `/api/servers` (provisionTypeCode kvm), the
 Linux `agentInstall` URL and the agent process name, and the MSI file name on other VME versions (`VMM_AGENT_MSI`).
 
 ## qcow2 compression

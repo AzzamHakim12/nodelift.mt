@@ -1,14 +1,19 @@
 # Roadmap
 
-Current release: **0.9.2** (VME agent from the worker: job step and Toolkit tab; network check from the server
-object; estimate by used data; OVA build unmount fix; release key shipped), on top of 0.9.1 (signed updates).
+Current release: **0.9.3** (VME agents list limited to HVM VMs, all API pages, host column, power filter; release key
+renamed `nodelift-2026.pub`), on top of 0.9.2 (VME agent from the worker) and 0.9.1 (signed updates).
 Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
+
+## Done in 0.9.3
+
+Hotfix after the first lab look at Toolkit, VME agents (2026-11-28): HVM-only list, paging, Host column, Powered on only,
+QEMU GA state, key renamed. The batch first planned as 0.9.3 is now 0.9.4.
 
 ## Done in 0.9.2
 
 VME agent (job step with install / script only / off, Toolkit VME agents for many VMs, pre-checks, apiKey masked,
 download script), network check from the server's interfaces, estimate by used data, `build-ova.sh` unmount fix,
-`release-keys/hfzhakim-2026.pub`.
+`release-keys/hfzhakim-2026.pub` (renamed `nodelift-2026.pub` in 0.9.3).
 
 ## Lab checks for 0.9.2
 
@@ -21,7 +26,7 @@ download script), network check from the server's interfaces, estimate by used d
 - OVA build on the EFI host with the repo's `build-ova.sh` (no local edit needed any more).
 - First signed `.nlu` (0.9.2) installed from the System page, then Restore.
 
-## Moved to 0.9.3 (not done in 0.9.2)
+## Next batch: 0.9.4 (moved from 0.9.2)
 
 - Precheck over WinRM/SSH as an automatic fallback when VMware Tools Guest Operations is not available.
 - Mode for VMware without API license (ESXi free or expired): manual shutdown and manual static IP.
@@ -32,7 +37,7 @@ download script), network check from the server's interfaces, estimate by used d
 
 | Version | Content |
 |---|---|
-| 0.9.3 | The items above, qcow2 appliance, Import VMDK/OVA source, regression tests, `.nlu` that also updates the appliance layer |
+| 0.9.4 | The items above, `index.html` without cache and a reload banner after an update, qcow2 appliance, Import VMDK/OVA source, regression tests, `.nlu` that also updates the appliance layer |
 | 0.10.0 | New UI framework (draft first) and warm migration |
 | 0.11.0 | Proxmox source |
 | 0.12.0 | Nutanix source |

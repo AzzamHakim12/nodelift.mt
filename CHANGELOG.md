@@ -2,6 +2,15 @@
 
 Versions before 0.6.0 were not recorded here.
 
+## 0.9.3
+- Toolkit, VME agents lists only VMs that run on the HVM nodes. VME also returns the VMs and ESXi hosts of
+  a connected VMware cloud (vCLS, vCenter, nested ESXi); those are left out.
+- The VM list reads every page of the VME API, so large environments are no longer cut short.
+- New Host column (HVM node and cloud), a "Powered on only" filter (on by default), a count line, and the
+  QEMU Guest Agent state under the IP, so an empty IP explains itself.
+- The release key is named `nodelift-2026.pub` (same key as `hfzhakim-2026.pub`). One key saved under two
+  names is listed once.
+
 ## 0.9.2
 - VME agent after migration: a new job step installs the agent from the worker over WinRM (Windows) or
   SSH (Linux) with the job's guest account, after checking TLS 1.2, DNS and port 443 to the Appliance URL

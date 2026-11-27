@@ -1,8 +1,14 @@
 # Roadmap
 
-Current release: **0.9.3** (VME agents list limited to HVM VMs, all API pages, host column, power filter; release key
-renamed `nodelift-2026.pub`), on top of 0.9.2 (VME agent from the worker) and 0.9.1 (signed updates).
+Current release: **0.9.4** (WinRM MD4 fix, no-cache page and reload notice, first `npm test`), on top of 0.9.3 (HVM-only
+agent list), 0.9.2 (VME agent from the worker) and 0.9.1 (signed updates).
 Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
+
+## Done in 0.9.4
+
+WinRM "unsupported hash type md4" fixed (own MD4 in `winrm-run.py`, reproduced with Ubuntu 24.04's python3-winrm 0.4.3
+and ntlm-auth 1.5.0 against a fake WinRM server), worker-side error hint, `index.html` no-cache, update reload notice,
+first regression tests (`npm test`, 8 tests). The feature batch moves to 0.9.5.
 
 ## Done in 0.9.3
 
@@ -26,7 +32,7 @@ download script), network check from the server's interfaces, estimate by used d
 - OVA build on the EFI host with the repo's `build-ova.sh` (no local edit needed any more).
 - First signed `.nlu` (0.9.2) installed from the System page, then Restore.
 
-## Next batch: 0.9.4 (moved from 0.9.2)
+## Next batch: 0.9.5 (moved from 0.9.2)
 
 - Precheck over WinRM/SSH as an automatic fallback when VMware Tools Guest Operations is not available.
 - Mode for VMware without API license (ESXi free or expired): manual shutdown and manual static IP.
@@ -37,7 +43,7 @@ download script), network check from the server's interfaces, estimate by used d
 
 | Version | Content |
 |---|---|
-| 0.9.4 | The items above, `index.html` without cache and a reload banner after an update, qcow2 appliance, Import VMDK/OVA source, regression tests, `.nlu` that also updates the appliance layer |
+| 0.9.5 | The items above, qcow2 appliance, Import VMDK/OVA source, regression tests, `.nlu` that also updates the appliance layer |
 | 0.10.0 | New UI framework (draft first) and warm migration |
 | 0.11.0 | Proxmox source |
 | 0.12.0 | Nutanix source |
@@ -61,7 +67,8 @@ download script), network check from the server's interfaces, estimate by used d
 
 ## Also open
 
-- Regression tests in the repo (the 0.8.0 checks lived in a scratch folder and are gone).
+- More regression tests: `npm test` covers MD4, the HVM filter, paging, apiKey masking and key names; the engine and the
+  wizard flows are not covered yet.
 - Why VME stays in Finalizing (needs the instance History tab from the lab).
 - Tested in demo mode and with mocks only: API flows and UI click-through. Anything against a real vCenter, VME or HVM
   host needs the lab.

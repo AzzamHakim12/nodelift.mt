@@ -22,7 +22,9 @@ export function winrmRun(input: Record<string, unknown>, limitMs = 20 * 60_000):
         ? 'Use the built-in Administrator (.\\Administrator) or a domain admin.'
         : j.kind === 'connect'
           ? 'On the VM, run as Administrator: Enable-PSRemoting -Force -SkipNetworkProfileCheck, then Set-NetFirewallRule -Name "WINRM-HTTP-In-TCP*" -RemoteAddress Any. Check that port 5985 is reachable from the worker.'
-          : undefined;
+          : j.kind === 'worker'
+            ? 'This is a problem on the Nodelift worker, not in the VM. Report it with the Nodelift version.'
+            : undefined;
       reject(new SshError(`WinRM: ${j.error}`, hint));
     });
     p.stdin.end(JSON.stringify(input));

@@ -244,6 +244,12 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
       {menuOpen && <div className="rail-scrim" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
 
       <main className="main" id="main" tabIndex={-1}>
+        {status?.version && status.version !== __APP_VERSION__ && (
+          <Notice tone="info" title={`Nodelift was updated to ${status.version}`} role="status">
+            This page still runs {__APP_VERSION__}. <button type="button" className="btn small" onClick={() => window.location.reload()}>Reload the page</button>
+            {' '}Jobs keep running; nothing is lost.
+          </Notice>
+        )}
         {!online && (
           <Notice tone="bad" title="Lost connection to the server">
             Progress on this page has stopped updating. Check the service on the worker with <code>systemctl status vme-migrator</code>. The page reconnects by itself.

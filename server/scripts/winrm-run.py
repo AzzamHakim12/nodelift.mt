@@ -7,14 +7,86 @@ Prints one JSON object on stdout: {"ok", "code", "output"} or {"ok": false, "err
 The script is uploaded in base64 chunks to C:\\Windows\\Temp\\nodelift\\ and removed afterwards.
 """
 import base64
+import hashlib
 import json
+import struct
 import sys
 
 DIR = r'C:\Windows\Temp\nodelift'
 
 
+class MD4:
+    """MD4 (RFC 1320) for NTLM. OpenSSL 3 (Ubuntu 22.04 and later) disables it, so the winrm library fails with
+    "unsupported hash type md4" before it can log in. Used only when hashlib has no md4."""
+    name = 'md4'
+    digest_size = 16
+    block_size = 64
+
+    def __init__(self, data=b''):
+        self._h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476]
+        self._buf = b''
+        self._len = 0
+        self.update(data)
+
+    def update(self, data):
+        data = bytes(data)
+        self._len += len(data)
+        self._buf += data
+        while len(self._buf) >= 64:
+            self._block(self._buf[:64])
+            self._buf = self._buf[64:]
+
+    def _block(self, chunk):
+        x = struct.unpack('<16I', chunk)
+        a, b, c, d = self._h
+        rol = lambda v, s: ((v << s) | (v >> (32 - s))) & 0xFFFFFFFF
+        for i in range(16):
+            k, s = i, (3, 7, 11, 19)[i % 4]
+            f = (b & c) | (~b & d)
+            a, b, c, d = d, rol((a + f + x[k]) & 0xFFFFFFFF, s), b, c
+        for i in range(16):
+            k, s = (0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15)[i], (3, 5, 9, 13)[i % 4]
+            g = (b & c) | (b & d) | (c & d)
+            a, b, c, d = d, rol((a + g + x[k] + 0x5A827999) & 0xFFFFFFFF, s), b, c
+        for i in range(16):
+            k, s = (0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15)[i], (3, 9, 11, 15)[i % 4]
+            h = b ^ c ^ d
+            a, b, c, d = d, rol((a + h + x[k] + 0x6ED9EBA1) & 0xFFFFFFFF, s), b, c
+        self._h = [(v + w) & 0xFFFFFFFF for v, w in zip(self._h, (a, b, c, d))]
+
+    def copy(self):
+        c = MD4()
+        c._h, c._buf, c._len = list(self._h), self._buf, self._len
+        return c
+
+    def digest(self):
+        c = self.copy()
+        n = c._len
+        c.update(b'\x80' + b'\x00' * ((55 - n) % 64) + struct.pack('<Q', n * 8))
+        return struct.pack('<4I', *c._h)
+
+    def hexdigest(self):
+        return self.digest().hex()
+
+
+def ensure_md4():
+    try:
+        hashlib.new('md4')
+        return
+    except ValueError:
+        pass
+    original = hashlib.new
+
+    def new(name, data=b'', **kw):
+        if str(name).lower() == 'md4':
+            return MD4(data)
+        return original(name, data, **kw)
+    hashlib.new = new
+
+
 def main():
     cfg = json.load(sys.stdin)
+    ensure_md4()
     try:
         import winrm
     except ImportError:
@@ -36,7 +108,12 @@ def main():
         ps(f"New-Item -ItemType Directory -Force -Path '{DIR}' | Out-Null; Remove-Item '{dest}*' -Force -ErrorAction SilentlyContinue")
     except Exception as e:  # first call: connection and login problems show up here
         msg = str(e)
-        kind = 'auth' if any(k in msg for k in ('401', 'credentials were rejected', 'Unauthorized')) else 'connect'
+        if 'unsupported hash type' in msg or 'digital envelope' in msg:
+            kind = 'worker'
+        elif any(k in msg for k in ('401', 'credentials were rejected', 'Unauthorized')):
+            kind = 'auth'
+        else:
+            kind = 'connect'
         return {'ok': False, 'kind': kind, 'error': msg}
     try:
         data = cfg['script_b64']

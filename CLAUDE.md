@@ -59,8 +59,8 @@ PYTHONPATH=appliance/rootfs/usr/lib/nodelift/console python3 -m nodelift_console
 bash -n precheck-kit/*.sh      # and keep the legacy script bash 3.2 compatible
 ```
 
-There is no automated test suite in the repo yet (earlier regression scripts lived in a scratch
-folder). Test in mock mode through the API and the UI, and say plainly what could only be tested
+`npm test` runs the regression tests in `server/test/` (node:test, against the built server); add one with
+each bug fix. Beyond that, test in mock mode through the API and the UI, and say plainly what could only be tested
 with mocks. Anything that talks to a real vCenter, VME or HVM host needs Azzam's lab.
 
 ## Release

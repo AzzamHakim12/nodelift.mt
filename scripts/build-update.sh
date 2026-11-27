@@ -32,7 +32,7 @@ cp "$EXE" "$TMP/app/$EXE"
   npm ci --no-audit --no-fund --loglevel=error
   npm run build >/dev/null
   npm prune --omit=dev --no-audit --no-fund --loglevel=error
-  rm -rf server/src web/src web/public web/index.html web/vite.config.ts server/tsconfig.json web/tsconfig.json
+  rm -rf server/src server/test web/src web/public web/index.html web/vite.config.ts server/tsconfig.json web/tsconfig.json
 )
 chmod +x "$TMP"/app/precheck-kit/*.sh "$TMP"/app/scripts/*.sh "$TMP/app/install.sh"
 tar -czf "$TMP/nodelift-update/payload.tar.gz" -C "$TMP" app

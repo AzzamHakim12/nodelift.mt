@@ -2,6 +2,16 @@
 
 Versions before 0.6.0 were not recorded here.
 
+## 0.9.4
+- Fixed: WinRM login from the worker failed with "unsupported hash type md4" on Ubuntu 22.04/24.04 (OpenSSL 3
+  disables MD4, which NTLM needs). The WinRM helper now carries its own MD4 and uses it only when OpenSSL has
+  none. This affected the VME agent install and Toolkit, Multi-disk check, After migration on Windows.
+- Such worker-side errors no longer tell you to run Enable-PSRemoting in the VM.
+- The page is never served from the browser cache after an update, and an open page shows "Nodelift was
+  updated to X" with a Reload button when the server runs a newer version.
+- First regression tests in the repo: `npm test` (MD4, HVM filter and paging, apiKey masking, script
+  quoting, release key names).
+
 ## 0.9.3
 - Toolkit, VME agents lists only VMs that run on the HVM nodes. VME also returns the VMs and ESXi hosts of
   a connected VMware cloud (vCLS, vCenter, nested ESXi); those are left out.

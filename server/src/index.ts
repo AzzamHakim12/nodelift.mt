@@ -927,8 +927,11 @@ app.get('/api/report.csv', (_req, res) => {
 // Static web UI.
 
 if (fs.existsSync(config.webDist)) {
-  app.use(express.static(config.webDist));
-  app.get(/^(?!\/api|\/socket\.io).*/, (_req, res) => res.sendFile(path.join(config.webDist, 'index.html')));
+  // index.html is asked again on every load, so a browser picks up a new version right after an update; the
+  // hashed files in assets/ never change under one name and may be cached.
+  const noCache = (res: express.Response) => res.setHeader('cache-control', 'no-cache');
+  app.use(express.static(config.webDist, { setHeaders: (res, file) => { if (file.endsWith('.html')) noCache(res); } }));
+  app.get(/^(?!\/api|\/socket\.io).*/, (_req, res) => { noCache(res); res.sendFile(path.join(config.webDist, 'index.html')); });
 }
 
 // Keep the server (and other running jobs) alive if one code path throws outside its promise.

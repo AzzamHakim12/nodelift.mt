@@ -150,4 +150,8 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - Lab look at Toolkit, VME agents: the list held VMware cloud VMs, vCLS and ESXi hosts, all without agent, and missed
   RA-Win2025. Fixed in 0.9.3 (HVM only, paging, host column, power filter, QEMU GA state). The planned 0.9.3 batch became 0.9.4.
 - No GitHub tags or releases exist yet; Azzam creates v0.9.1 to v0.9.3 by hand.
+- 0.9.3 installed (signed on the laptop after a first try on a half-downloaded file). Toolkit, VME agents on
+  FM-WS2019-migrated: WinRM 5985 answered, login failed with "unsupported hash type md4". Cause: OpenSSL 3 on the
+  appliance; Azzam's own Go tool works because Go has its own MD4. Fixed in 0.9.4 with a reproduced test.
+- Releases are kept on the laptop in `C:\Users\azzam\nodelift-releases\<version>`, keys separately in `nodelift-keys`.
 

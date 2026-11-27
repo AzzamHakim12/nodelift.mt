@@ -181,4 +181,13 @@ Why things are the way they are. Check here before "fixing" something that looks
   key would have to ship one release earlier, and a skipped release would block updates. The key is the same as
   `hfzhakim-2026`; keys are matched by content, so the old file name in `/etc/vme-migrator/release-keys/` is listed once
   and can be removed.
+- **0.9.4, MD4 for NTLM:** Ubuntu 24.04 ships python3-winrm 0.4.3 with ntlm-auth 1.5.0, which calls
+  `hashlib.new('md4')`; OpenSSL 3 refuses it. Enabling OpenSSL's legacy provider would change the whole appliance, so
+  `winrm-run.py` carries a pure-Python MD4 (RFC 1320 vectors in `npm test`) and patches `hashlib.new` for 'md4' only,
+  only inside that helper process, and only when OpenSSL has no MD4. Azzam's Go precheck app never had the problem: Go
+  brings its own MD4.
+- **0.9.4, cache:** `index.html` is sent with `no-cache`; hashed assets keep normal caching. The web build carries its
+  version (`__APP_VERSION__`); when `/api/status` reports another one, a notice offers a reload.
+- **Tests:** `npm test` builds the server and runs `server/test/*.test.mjs` with node:test against the built files. No
+  test framework dependency.
 

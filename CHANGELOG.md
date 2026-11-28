@@ -2,6 +2,26 @@
 
 Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
+## 0.9.8
+
+### Fixed
+- The VME agent step and Toolkit, VME agents never use an address that cannot be the VM: 0.0.0.0, 127.x,
+  169.254.x, broadcast, multicast, or an address of the worker itself. VME lists 0.0.0.0 for a VM without
+  QEMU Guest Agent; on Linux that address reaches the worker, so the job tried SSH to its own appliance.
+  Such addresses are dropped from VME data and the job's candidates, and an entered one is refused with
+  the reason. Without a usable address the run stops before anything is changed.
+- A lost VME API call while the job waits for the new instance no longer fails the job. Since 0.9.0 the
+  error text became the status and "Connect Timeout Error" matched the failure check. Now the call is
+  retried, logged, and the step fails only on a status VME reports, or when VME Manager has not answered
+  for the stall limit. Stopping an instance after provisioning retries the same way.
+- Linux precheck kit: when installing qemu-guest-agent fails it no longer suggests skipping guest tools. It
+  says why the agent matters (VME needs it to see the VM IP) and gives the repository fix; for SUSE that is
+  registration, or the Full ISO's Module-Basesystem (SLE 15) or the install ISO (SLE 12) as a repository.
+
+### Tests
+- The address check, VME server and instance data with 0.0.0.0, an entered 0.0.0.0, a demo job with the
+  lab's exact timeout text, and the kit wording (27 tests).
+
 ## 0.9.7
 
 ### Fixed

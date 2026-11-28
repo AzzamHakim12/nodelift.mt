@@ -214,7 +214,7 @@ elif ask agent "$(T 'qemu-guest-agent belum ada. Install sekarang (butuh akses r
     fixed "$(T 'qemu-guest-agent terpasang (aktif otomatis setelah jalan di VME)' 'qemu-guest-agent installed (starts automatically once running on VME)')"
     rm -f "$PKGLOG"
   else
-    warn "$(T 'Install qemu-guest-agent gagal. Tidak menghalangi boot; bisa di-skip di migration plan.' 'qemu-guest-agent install failed. This does not block booting; you can skip guest tools in the migration plan.')"
+    warn "$(T 'Install qemu-guest-agent gagal. Tidak menghalangi boot, tapi tanpa agent ini VME tidak tahu IP VM, dan install VME agent butuh IP itu. Perbaiki repo lalu jalankan lagi:' 'qemu-guest-agent install failed. This does not block booting, but without it VME cannot see the VM IP, which the VME agent install needs. Fix the repository and run this again:')"
     info "$(T 'Pesan terakhir package manager:' 'Last package manager output:')"
     grep -v '^[[:space:]]*$' "$PKGLOG" | tail -3 | sed 's/^/             /'
     case "$FAM" in
@@ -222,7 +222,8 @@ elif ask agent "$(T 'qemu-guest-agent belum ada. Install sekarang (butuh akses r
         if [ -z "$(zypper -q lr 2>/dev/null)" ] || grep -qiE 'no repositories|not found in package names' "$PKGLOG"; then
           info "$(T 'Penyebab umum: SUSE belum diregistrasi, jadi tidak ada repo. Pilihan:' 'Common cause: SUSE is not registered, so there are no repositories. Options:')"
           info "  - $(T registrasi register): SUSEConnect -r <registration-code>"
-          info "  - $(T 'pakai media instalasi' 'use the install media'): zypper ar -c -t yast2 \"iso:/?iso=/dev/sr0\" sle-iso"
+          info "  - $(T 'SLE 15, pakai ISO Full (attach ke VM)' 'SLE 15, use the Full ISO (attach it to the VM)'): zypper ar -c \"dvd:/Module-Basesystem?devices=/dev/sr0\" sle-basesystem"
+          info "  - $(T 'SLE 12, pakai ISO instalasi' 'SLE 12, use the install ISO'): zypper ar -c \"dvd:/?devices=/dev/sr0\" sle-dvd"
         fi ;;
       rhel)
         if grep -qiE 'not registered|no match for argument|no package|no enabled repositor' "$PKGLOG"; then

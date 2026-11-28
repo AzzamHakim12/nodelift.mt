@@ -1,7 +1,8 @@
 # Roadmap
 
-Current release: **0.9.7** (lab fixes: SLES detection, ISO eject after power-off, btrfs roots, agent power lag), on top of
-0.9.6 (WinRM upload command length fix, reinstall without Win32_Product), 0.9.5 (Windows check port fix, strict
+Current release: **0.9.8** (lab fixes: agent never uses 0.0.0.0 or the worker's own address, VME API timeout retried while
+waiting, kit wording for qemu-guest-agent), on top of 0.9.7 (SLES detection, ISO eject after power-off, btrfs roots, agent
+power lag), 0.9.6 (WinRM upload command length fix, reinstall without Win32_Product), 0.9.5 (Windows check port fix, strict
 templates), 0.9.4 (WinRM MD4 fix, reload notice, `npm test`), 0.9.3 (HVM-only agent list),
 0.9.2 (VME agent) and 0.9.1 (signed updates).
 Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
@@ -56,24 +57,29 @@ download script), network check from the server's interfaces, estimate by used d
 - OVA build on the EFI host with the repo's `build-ova.sh` (no local edit needed any more).
 - First signed `.nlu` (0.9.2) installed from the System page, then Restore.
 
-## Batch 0.9.8
+## Done in 0.9.8
 
-Fixes first:
-- **Agent step tried 0.0.0.0** (FM-TestSUSE, 2026-11-28): VME reports 0.0.0.0 for a VM without QEMU Guest Agent, the job
-  took it as the VM's address, and on Linux 0.0.0.0 reaches the worker itself, so the worker tried SSH as root to its own
-  appliance (refused, nothing changed). Accept only unicast IPv4 (no 0.0.0.0, 127.x, 169.254.x, broadcast) from VME, the
-  job and typed input; never connect to the worker's own addresses; with no valid address, stop the agent step with a
-  clear message. Hide 0.0.0.0 in the Toolkit table. Tests for each case. Until then: VME agent Off or Script only for DHCP
-  VMs without QEMU Guest Agent, and install from the Toolkit with the IP typed in.
-- A short loss of the VME API while waiting for the instance must not fail the job. Since 0.9.0 the error text is turned
-  into status "unreachable (...)", then matched against `fail|error|denied`; "Connect Timeout Error" matched
-  (FM-TestSUSE, 2026-11-28, Resume worked). Only a status reported by VME may fail the step; a test with that exact text.
-- Precheck kit wording: "you can skip guest tools in the migration plan" refers to VME's own migration plan; say what
-  to do instead (register SUSE or add the installation media as a repository).
+The three lab fixes of 2026-11-28 (FM-TestSUSE) with tests: the agent never tries 0.0.0.0, loopback, link-local,
+broadcast, multicast or the worker's own addresses (from VME data, the job and typed input); a lost VME API call while
+waiting for the instance is retried, and only a status VME reports fails the step; the Linux kit gives the repository
+fix for qemu-guest-agent instead of "skip guest tools". The feature items moved to 0.9.9, because none of them can be
+proven in a build session and Azzam asked for no mistakes:
+- Precheck over WinRM/SSH needs real guests without VMware Tools Guest Operations.
+- The qcow2 appliance is more than a format: the first boot reads its settings from VMware Tools (OVF properties), the
+  image carries open-vm-tools, and the worker's hot-add and ISO steps expect to run as a vCenter VM. It needs a design
+  for running on HVM first, then a loop-device build and a boot on HVM.
+- Import VMDK/OVA as a source is a new source type (upload, storage, the convert path without vCenter).
+- `.nlu` for the appliance layer is the riskiest item and stays last.
 
-Features:
+Lab checks for 0.9.8: the agent step on a DHCP VM without QEMU Guest Agent now says "VME knows no usable IP address"
+(log line "not trying 0.0.0.0 ..."), and the SUSE repository commands from the kit (`zypper ar` with the Full ISO).
+
+## Batch 0.9.9
+
+Features (each needs the lab, so one at a time):
 - Precheck over WinRM/SSH (check mode) when VMware Tools Guest Operations is not available.
-- qcow2 appliance build for HVM (the OVA stays as it is).
+- qcow2 appliance for HVM (the OVA stays): design first (settings without OVF properties, which worker features work
+  on HVM), then the build.
 - Import VMDK/OVA as a source.
 - `.nlu` that also updates the appliance layer (last: highest risk).
 

@@ -17,6 +17,7 @@ import { datastoreAccess, engineSettings, getWorkDir, guestAccounts, jobs, lease
 import type { ScsiSlot, WorkerVmInfo } from './vim.js';
 import { fmtRate } from './units.js';
 import { agentInstall } from './agent.js';
+import { guestIpProblem, usableGuestIps } from './guestip.js';
 import net from 'node:net';
 import { buildProvisionPayload, buildVirtualImagePayload, type InstanceState, type VmeApi } from './vme.js';
 import {
@@ -1476,7 +1477,9 @@ export class Engine {
     }
     // The guest may still be booting (first-boot network script, reboots): wait for WinRM or SSH before the checks.
     const known = [...(r.instanceIps ?? []), ...(r.network ?? []).flatMap((n) => n.ipv4.map((a) => a.address)), ...(vm.ipAddress ? [vm.ipAddress] : [])];
-    const candidates = [...new Set(known)].filter((ip) => /^[0-9.]+$/.test(ip));
+    const candidates = usableGuestIps(known).filter((ip) => /^[0-9.]+$/.test(ip));
+    const dropped = [...new Set(known)].filter((ip) => !candidates.includes(ip) && /^[0-9.]+$/.test(ip));
+    if (dropped.length) this.log(job, 'info', `VME agent: not trying ${dropped.map((ip) => `${ip} (${guestIpProblem(ip) ?? 'not usable'})`).join(', ')}.`);
     const port = os === 'windows' ? 5985 : 22;
     let host = candidates[0];
     const until = Date.now() + (config.mock ? 3000 : 15 * MINUTE());
@@ -1544,9 +1547,38 @@ export class Engine {
     let lastHost = 0;
     let hostRunningSince = 0;
     let netChecked = !expectNets.length;
+    let apiDownSince = 0;
+    let apiWarned = false;
     for (;;) {
       if (signal.aborted) throw new Cancelled();
-      const st: InstanceState = await vme.getInstance(id).catch((e: Error) => ({ status: `unreachable (${e.message})`, ips: [] as string[] }));
+      let st: InstanceState;
+      try {
+        st = await vme.getInstance(id);
+      } catch (e) {
+        // A failed API call says nothing about the instance: retry it, and only VME's own status can fail the step.
+        if (signal.aborted) throw new Cancelled();
+        const msg = (e as Error).message;
+        const down = apiDownSince ? Date.now() - apiDownSince : 0;
+        if (!apiDownSince) {
+          apiDownSince = Date.now();
+          this.log(job, 'info', `VME Manager did not answer (${msg}). Retrying.`);
+        } else if (!apiWarned && down >= 5 * m) {
+          apiWarned = true;
+          this.log(job, 'warn', `VME Manager has not answered for ${Math.round(down / m)} min (${msg}). Still retrying.`);
+        }
+        if (down >= set.stallMinutes * m) {
+          throw new StepFailure(`VME Manager did not answer for ${set.stallMinutes} min (last error: ${msg}). Check that the worker reaches VME Manager; when it does, click Resume on this job.`);
+        }
+        this.setStep(job, phase, { detail: `VME Manager not answering, retrying (${Math.round(down / m)} min)` });
+        await new Promise((r) => setTimeout(r, config.mock ? 800 : 10_000));
+        continue;
+      }
+      if (apiDownSince) {
+        this.log(job, 'info', `VME Manager answers again after ${Math.max(1, Math.round((Date.now() - apiDownSince) / 1000))} s.`);
+        apiDownSince = 0;
+        apiWarned = false;
+        lastChange = Date.now();
+      }
       job.result!.instanceStatus = st.status;
       if (!netChecked && st.networks?.length) {
         netChecked = true;
@@ -1630,9 +1662,10 @@ export class Engine {
     const deadline = Date.now() + 10 * 60_000;
     while (Date.now() < deadline) {
       if (signal.aborted) throw new Cancelled();
-      const st = await vme.getInstance(id);
-      job.result!.instanceStatus = st.status;
-      if (st.status === 'stopped') {
+      // A failed API call is retried until the deadline.
+      const st = await vme.getInstance(id).catch(() => null);
+      if (st) job.result!.instanceStatus = st.status;
+      if (st?.status === 'stopped') {
         job.result!.powerAfter = 'off';
         this.setStep(job, 'provision', { detail: 'Instance created, then stopped' });
         this.log(job, 'info', 'Instance stopped as requested. Power it on from VME Manager after checking its configuration.');

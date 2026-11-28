@@ -179,4 +179,8 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - FM-TestSUSE after Resume: no SATA/e1000 (0.9.7 fix confirmed), but the agent step logged in to 0.0.0.0, which is the
   worker itself; root password login is refused there, so nothing happened. Unregistered SUSE has no QEMU Guest Agent, so
   VME knows no IP. Azzam: fix in 0.9.8, first item.
-
+- Azzam asked how GitHub release notes are made; release notes 0.9.1 to 0.9.7 written in Added/Changed/Fixed, plus
+  `create-releases.ps1` (gh CLI, tags pinned to each version commit) for him to run after `gh auth login`.
+- 0.9.8 built ("make no mistake"): the three lab fixes with tests (27). The four features moved to 0.9.9 because none
+  can be proven in a build session; the qcow2 appliance needs a design for HVM first (VMware-only first boot settings,
+  open-vm-tools, hot-add). Release notes and the release script got a 0.9.8 entry.

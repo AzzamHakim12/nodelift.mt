@@ -218,3 +218,13 @@ Why things are the way they are. Check here before "fixing" something that looks
 - **QEMU Guest Agent for Linux at convert:** skipped. Offline installation needs the package and its dependencies for
   each distribution and release; virt-v2v also takes them from the guest's repositories.
 
+## 0.9.8
+
+- **Guest addresses:** one check (`server/src/guestip.ts`) for every address the worker may connect to for a guest:
+  no 0.x, 127.x, 169.254.x, 224.x and above, `::`, `::1`, fe80::, ff00::, `localhost`, and none of the worker's own
+  interface addresses. VME data is filtered where it is read (`toServer`, instance connection info), so the Toolkit never
+  shows 0.0.0.0; the job logs which addresses it skipped and why. A typed host name is still allowed (not resolved).
+- **VME API errors while waiting:** an exception from `getInstance` is never a status. It is retried every 10 s, logged
+  once (info), warned after 5 min, and fails the step only after the stall limit (Worker page, Job limits) with a message
+  about reaching VME Manager. Only a status string returned by VME can fail provisioning.
+- **Features moved to 0.9.9:** none could be proven here, and each would ship untested (see ROADMAP).

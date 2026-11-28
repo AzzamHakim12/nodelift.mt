@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { usableGuestIps } from './guestip.js';
 import { HttpError, json, request, uploadFile } from './http.js';
 import type { ProgressFn } from './source.js';
 import type { ResolvedSizing, TargetSpec, VmDetail, VmeCloudOptions, VmeConnection, VmeTargetOptions } from './types.js';
@@ -89,11 +90,10 @@ export function isHvmVm(s: ServerRaw) {
 
 export function toServer(s: ServerRaw): VmeServer {
   const cat = `${s.osType ?? ''} ${s.platform ?? ''} ${s.serverOs?.category ?? ''}`.toLowerCase();
-  const ips = [s.internalIp, s.externalIp, s.sshHost, ...(s.interfaces ?? []).map((i) => i.ipAddress)]
-    .filter((x): x is string => !!x && /^[0-9a-fA-F.:]+$/.test(x));
+  const ips = usableGuestIps([s.internalIp, s.externalIp, s.sshHost, ...(s.interfaces ?? []).map((i) => i.ipAddress)]);
   return {
     id: s.id, name: s.name, os: cat.includes('windows') ? 'windows' : /linux|ubuntu|rhel|centos|suse|debian|oracle|rocky|alma/.test(cat) ? 'linux' : 'other',
-    osName: s.serverOs?.name, ips: [...new Set(ips)], powerState: s.powerState, status: s.status,
+    osName: s.serverOs?.name, ips, powerState: s.powerState, status: s.status,
     agentInstalled: !!s.agentInstalled, agentVersion: s.agentVersion ?? undefined, instanceId: s.instance?.id, guestAgent: s.guestAgentStatus ?? undefined,
     host: s.parentServer?.name ?? undefined, cloud: s.zone?.name ?? undefined,
   };
@@ -346,7 +346,7 @@ export class RealVme implements VmeApi {
     type Iface = { network?: { id?: number | string; name?: string } };
     const r = await this.api<{ instance: { status: string; connectionInfo?: Array<{ ip?: string }>; interfaces?: Iface[]; containers?: number[] } }>(`/api/instances/${id}`);
     let networks = serverNetworks({ id, name: '', interfaces: r.instance.interfaces });
-    const ips = (r.instance.connectionInfo ?? []).map((c) => c.ip).filter((x): x is string => !!x);
+    const ips = usableGuestIps((r.instance.connectionInfo ?? []).map((c) => c.ip));
     // VME 9.0.1 lists the interfaces (and the IPs QEMU guest agent reports) on the server object only.
     if (!networks.length) {
       const sid = await this.serverOfInstance(id, r.instance.containers).catch(() => undefined);

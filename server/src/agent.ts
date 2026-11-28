@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { config } from './config.js';
+import { guestIpProblem } from './guestip.js';
 import { shq, SshError, SshSession } from './ssh.js';
 import type { GuestAccount } from './types.js';
 import type { VmeApi, VmeServer } from './vme.js';
@@ -158,9 +159,11 @@ export async function agentInstall(r: AgentRequest): Promise<AgentOutcome> {
   say(''); say('== 2. Address');
   const host = r.host?.trim() || srv.ips[0];
   if (!host) {
-    return end('Nothing was changed.', { installed: false, server, reason: fail('VME knows no IP address for this VM. Enter the IP, or install QEMU Guest Agent in the VM so VME can see it.') });
+    return end('Nothing was changed.', { installed: false, server, reason: fail('VME knows no usable IP address for this VM. Enter the IP, or install QEMU Guest Agent in the VM so VME can see it.') });
   }
   if (!/^[A-Za-z0-9.:-]+$/.test(host)) return end('Nothing was changed.', { installed: false, server, reason: fail(`"${host}" is not an IP address or host name.`) });
+  const bad = guestIpProblem(host);
+  if (bad) return end('Nothing was changed.', { installed: false, server, reason: fail(`${host} ${bad}, so the VM cannot be reached there. Enter the VM's own IP address.`) });
   ok(`Reaching the VM at ${host}${r.host ? ' (entered)' : ' (from VME)'}`);
 
   let manager = '';

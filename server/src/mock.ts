@@ -772,6 +772,8 @@ export class MockVme implements VmeApi {
   async getInstance(id: number) {
     const n = (this.instances.get(id) ?? 0) + 1;
     this.instances.set(id, n);
+    // Test hook: one lost API call while the job waits, with the text VME Manager gave in the lab.
+    if (n === 2 && process.env.VMM_MOCK_VME_TIMEOUT === '1') throw new Error('Could not connect to 10.12.130.169: Connect Timeout Error (attempted address: 10.12.130.169:443, timeout: 15000ms)');
     const d = mockDomains.get(this.names.get(id) ?? '');
     const networks = n > 1 ? this.nets.get(id) ?? [] : [];
     if (this.stopped.has(id) || d?.state === 'shut off') return { status: 'stopped', ips: [], networks };

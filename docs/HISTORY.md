@@ -169,4 +169,4 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - FM-TestSUSE job: the ISO eject hit a locked CD-ROM, vSphere asked a question and froze the VM until it was answered;
   SLES 15 got the SLES 11 SATA/e1000 switch; static IP skipped ("2 operating systems"); the agent step saw the VM as off.
   All four go into 0.9.7 (see ROADMAP), with the low-risk features. 0.9.8 holds the lab-dependent items.
-
+- No unlicensed ESXi is available to test on: the no-license mode and "SSH from ESXi" are skipped (ROADMAP, Skipped).

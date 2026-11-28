@@ -62,12 +62,9 @@ Low-risk features:
 7. qcow2 appliance build for HVM (the OVA stays as it is).
 8. More `npm test`: the job flow in mock mode and the ISO step.
 
-## Batch 0.9.8 (needs lab tests first)
+## Batch 0.9.8
 
 - Import VMDK/OVA as a source.
-- Mode for VMware without API license (ESXi free or expired): manual shutdown and manual static IP. After Azzam's test
-  on an ESXi with an expired license.
-- Read method "SSH from ESXi". Same condition.
 - `.nlu` that also updates the appliance layer (last: highest risk).
 
 ## Proposed later versions (not approved yet)
@@ -80,6 +77,7 @@ Low-risk features:
 | 0.13.0 | PostgreSQL DB cutover |
 | 0.14.0 | Nutanix target (only on demand) |
 | Unscheduled | Storage snapshots, Sangfor, parallel data-disk write, ora2pg report |
+| Skipped | Mode for VMware without API license and read method "SSH from ESXi": no unlicensed ESXi to test on (Azzam, 2026-11-28) |
 
 ## Lab checks still open from 0.9.1 and 0.9.0
 

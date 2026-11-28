@@ -734,7 +734,7 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
       <div className="review-main">
         <section className="panel stage" aria-labelledby="st-precheck">
           <div className="stage-head"><h2 className="panel-title" id="st-precheck"><span className="stage-num">1</span> Precheck in the source VM</h2></div>
-          <p className="muted small">The precheck kit runs inside the VM through VMware Tools, before the VM is shut down.</p>
+          <p className="muted small">The precheck kit runs inside the VM through VMware Tools, before the VM is shut down. Without Guest Operations it checks over WinRM or SSH instead, and applies no fixes.</p>
           <Segmented label="Precheck mode" value={pcMode} onChange={(v) => setOpt('precheckMode', v)}
             options={[['required', 'Required'], ['warn', 'Warn only'], ['skip', 'Skip']]} />
           <p className="hint">{pcMode === 'required'

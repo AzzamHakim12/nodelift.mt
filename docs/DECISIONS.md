@@ -228,3 +228,17 @@ Why things are the way they are. Check here before "fixing" something that looks
   once (info), warned after 5 min, and fails the step only after the stall limit (Worker page, Job limits) with a message
   about reaching VME Manager. Only a status string returned by VME can fail provisioning.
 - **Features moved to 0.9.9:** none could be proven here, and each would ship untested (see ROADMAP).
+
+## 0.9.9
+
+- **Kit advice lines:** the kit prints its advice as indented lines under a WARN or FAIL. They are kept with the finding
+  (up to 12, entries starting with two spaces in `lines`) and logged as info right after it; lines under OK and the
+  summary are dropped. The Toolkit shows them under the finding in the mono face, since they hold commands.
+- **Precheck over the network:** only when VMware Tools reports it cannot run Guest Operations (`ToolsNotReady`), and only
+  the check. The fixes stay on the VMware Tools path: the Windows ones need the 30 MB guest tools installer in the VM,
+  and a fix the job cannot verify the same way is worse than a listed one. The address is the first usable IPv4 vCenter
+  reports; without one the job says so instead of guessing.
+- **qcow2 appliance:** same image as the OVA, converted from the same raw disk (compressed). First boot already falls
+  back to DHCP without OVF properties, and open-vm-tools does nothing off VMware, so the image needs no second variant.
+  On VME the worker loses HotAdd and the temporary vdisk; Stream, Export and NFS mount cover the read.
+

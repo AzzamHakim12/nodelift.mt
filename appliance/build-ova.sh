@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Nodelift Migration Tools appliance (OVA) on an Ubuntu 24.04 machine.
+# Build the Nodelift Migration Tools appliance (OVA for vCenter, qcow2 for HVM) on an Ubuntu 24.04 machine.
 #
 #   sudo ./appliance/build-ova.sh                       # uses the app in this folder
 #   sudo ./appliance/build-ova.sh --out /srv/ova --work-gb 300
@@ -8,10 +8,13 @@
 # and registry.npmjs.org (or --node-tar with an official Node 22 linux-x64 tarball instead of nodejs.org).
 # Nothing on this machine changes except the packages the build needs and the output folder.
 #
-# Result: nodelift-<version>.ova
-#   Ubuntu 24.04 minimal, EFI, VM hardware version 17 (ESXi 7.0 and later), PVSCSI, VMXNET3, a system disk
-#   and an empty thin work disk. Size picked at deployment: Lab (4 vCPU, 8 GB) or Production (8 vCPU, 16 GB). The console on the VM screen asks for
-#   the password on first start; the web interface starts after that.
+# Result, in the output folder:
+#   nodelift-<version>.ova    Ubuntu 24.04 minimal, EFI, VM hardware version 17 (ESXi 7.0 and later), PVSCSI, VMXNET3,
+#                             a system disk and an empty thin work disk. Size picked at deployment: Lab (4 vCPU, 8 GB)
+#                             or Production (8 vCPU, 16 GB).
+#   nodelift-<version>.qcow2  the same system disk for a VME/HVM virtual image (UEFI). Add the work disk to the VM.
+#   SHA256SUMS                checksums of both.
+#   The console on the VM screen asks for the password on first start; the web interface starts after that.
 #
 # Options:
 #   --out DIR         where the .ova goes (default: ./dist-appliance)
@@ -21,6 +24,7 @@
 #   --node-tar FILE   node-v22.x-linux-x64.tar.xz to use instead of downloading it from nodejs.org
 #   --proxy URL       HTTP proxy for the downloads during the build (not kept in the image)
 #   --ca-cert FILE    extra CA certificate for a TLS-inspecting proxy, used during the build only
+#   --formats LIST    ova, qcow2 or ova,qcow2 (default ova,qcow2)
 #   --keep            keep the build folder (raw image, rootfs) for inspection
 
 set -euo pipefail
@@ -36,6 +40,7 @@ KEEP=0
 PROXY=""
 CA_CERT=""
 SUITE=noble
+FORMATS="ova,qcow2"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -46,6 +51,7 @@ while [[ $# -gt 0 ]]; do
     --node-tar) NODE_TAR="$(readlink -f "$2")"; shift 2 ;;
     --proxy) PROXY="$2"; shift 2 ;;
     --ca-cert) CA_CERT="$(readlink -f "$2")"; shift 2 ;;
+    --formats) FORMATS="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
     -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1"; exit 2 ;;
@@ -62,6 +68,8 @@ die()  { printf '   %sFAIL%s  %s\n' "$R" "$N" "$*" >&2; exit 1; }
 [[ "$WORK_GB" =~ ^[0-9]+$ && "$WORK_GB" -ge 20 ]] || die "--work-gb must be 20 or more."
 [[ -z "$NODE_TAR" || -f "$NODE_TAR" ]] || die "--node-tar: $NODE_TAR not found."
 [[ -z "$CA_CERT" || -f "$CA_CERT" ]] || die "--ca-cert: $CA_CERT not found."
+[[ "$FORMATS" =~ ^(ova|qcow2|ova,qcow2|qcow2,ova)$ ]] || die "--formats must be ova, qcow2 or ova,qcow2."
+want() { [[ ",$FORMATS," == *",$1,"* ]]; }
 if [[ -n "$PROXY" ]]; then export http_proxy="$PROXY" https_proxy="$PROXY" HTTP_PROXY="$PROXY" HTTPS_PROXY="$PROXY"; fi
 VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$APP_SRC/package.json" | head -1)"
 [[ -n "$VERSION" ]] || die "Cannot read the app version from $APP_SRC/package.json."
@@ -126,7 +134,7 @@ in_root() {
 
 step "Nodelift appliance $VERSION"
 echo "   App:    $APP_SRC"
-echo "   Output: $OUT/$NAME.ova"
+echo "   Output: $OUT ($FORMATS)"
 echo "   Disks:  system ${OS_GB} GB, work ${WORK_GB} GB (thin, empty)"
 echo "   Log:    $LOG"
 
@@ -326,6 +334,7 @@ for l in $EXTRA_LOOPS; do losetup -d "$l"; done; EXTRA_LOOPS=""
 losetup -d "$LOOP"; LOOP=""
 ok "machine-id, SSH host keys, logs and the password removed"
 
+if want ova; then
 step "OVA"
 STAGE="$BUILD/ova"; mkdir -p "$STAGE"
 DISK="$NAME-system.vmdk"
@@ -340,7 +349,22 @@ sed -e "s/@NAME@/$NAME/g" -e "s/@VERSION@/$VERSION/g" -e "s/@DISK@/$DISK/g" -e "
 ( cd "$STAGE" && for f in "$NAME.ovf" "$DISK"; do printf 'SHA256(%s)= %s\n' "$f" "$(sha256sum "$f" | cut -d' ' -f1)"; done > "$NAME.mf" )
 # The descriptor must be the first file in an OVA, then the manifest, then the disk.
 ( cd "$STAGE" && tar --format=ustar -cf "$OUT/$NAME.ova" "$NAME.ovf" "$NAME.mf" "$DISK" )
+rm -rf "$STAGE"
 ok "$OUT/$NAME.ova ($(du -h "$OUT/$NAME.ova" | cut -f1))"
+fi
+
+if want qcow2; then
+step "qcow2 (VME / HVM)"
+# Compressed: the free space is already holes in the raw image, so the file holds only the used blocks.
+run "qcow2" qemu-img convert -p -f raw -O qcow2 -c "$RAW" "$OUT/$NAME.qcow2"
+ok "$OUT/$NAME.qcow2 ($(du -h "$OUT/$NAME.qcow2" | cut -f1))"
+fi
+
+( cd "$OUT" && sha256sum $(want ova && echo "$NAME.ova") $(want qcow2 && echo "$NAME.qcow2") > SHA256SUMS )
+ok "$OUT/SHA256SUMS"
 echo
-echo "   Deploy it in vCenter: Deploy OVF Template, pick the file, fill in Customize template (or leave it"
-echo "   empty for DHCP), power on, then open the VM console: it asks for the password."
+want ova && echo "   vCenter: Deploy OVF Template with $NAME.ova, fill in Customize template (or leave it empty for DHCP),"
+want ova && echo "   power on, then open the VM console: it asks for the password."
+want qcow2 && echo "   VME: add $NAME.qcow2 as a virtual image (UEFI), create an instance with a second disk of 100 GB or more"
+want qcow2 && echo "   for the work folder, power on, then open the console: it asks for the password and sets the network."
+true

@@ -184,3 +184,10 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - 0.9.8 built ("make no mistake"): the three lab fixes with tests (27). The four features moved to 0.9.9 because none
   can be proven in a build session; the qcow2 appliance needs a design for HVM first (VMware-only first boot settings,
   open-vm-tools, hot-add). Release notes and the release script got a 0.9.8 entry.
+- 0.9.8 in the lab (FM-TestSUSE): job done, agent 3.2.7 installed with the carried static IP; the new kit wording
+  shows, but its advice lines did not reach the job log (fixed in 0.9.9). The 0.0.0.0 and API timeout paths were not
+  hit. GitHub releases v0.9.1 to v0.9.8 created with `create-releases.ps1` (0.9.4 onwards carry the files).
+- No OVA had been built since 0.8.x and none is on GitHub. Azzam: OVA and qcow2 in 0.9.9.
+- 0.9.9 built: kit advice in the log, precheck over WinRM/SSH (check only), qcow2 next to the OVA. The appliance build
+  ran in the session with a repacked Node 22 and the session CA (`--ca-cert`); booting either image needs the lab.
+

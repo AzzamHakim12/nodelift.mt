@@ -6,7 +6,7 @@ import { parseVmdkDescriptor, SUPPORTED_EXTENT_TYPES, type Converter } from './c
 import { ALL_FIX_KEYS } from './fixkeys.js';
 import { describeVirtio, runV2v, v2vStatus, type V2vResult } from './v2v.js';
 import { runWinFix, winfixAvailable, type WinFixResult } from './winfix.js';
-import { detectGuestRoles, guestOsOf, guestOsWarning, isOldWindows, pauseEntraSync, runGuestDisks, runGuestLegacy, runGuestPrecheck, type PrecheckProvider } from './precheck.js';
+import { detectGuestRoles, guestOsOf, guestOsWarning, isOldWindows, pauseEntraSync, runGuestDisks, runGuestLegacy, runGuestPrecheck, runNetworkPrecheck, ToolsNotReady, type PrecheckProvider } from './precheck.js';
 import { describeNic, runGuestNet, staticNics } from './netfix.js';
 import { activeLabels } from './kit.js';
 import { cleanName, instanceNameFor, instanceNameProblem, type NameOptions } from './naming.js';
@@ -775,8 +775,10 @@ export class Engine {
     } catch (e) {
       if (e instanceof StepFailure) throw e;
       if (signal.aborted || (e as Error).message === 'cancelled') throw new Cancelled();
-      if (mode === 'required') throw new StepFailure(`Precheck: ${spec.word} check could not run: ${(e as Error).message}`);
-      this.log(job, 'warn', `${spec.name} check could not run (warn-only mode, job continues): ${(e as Error).message}`);
+      const why = e instanceof ToolsNotReady ? `${e.message} This check has no SSH or WinRM path yet: run the kit script in the VM by hand.` : (e as Error).message;
+      if (mode === 'required') throw new StepFailure(`Precheck: ${spec.word} check could not run: ${why}`);
+      this.log(job, 'warn', `${spec.name} check could not run (warn-only mode, job continues): ${why}`);
+      this.setStep(job, 'precheck', { detail: `${prior}${prior ? '; ' : ''}${spec.word} check not run` });
     }
   }
 
@@ -831,19 +833,28 @@ export class Engine {
     };
 
     let res: GuestPrecheckResult;
+    let overNetwork = false;
     try {
       this.setStep(job, 'precheck', { detail: `Running precheck inside the VM as ${account.username}...` });
-      res = await run();
+      try {
+        res = await run();
+      } catch (e) {
+        if (!(e instanceof ToolsNotReady)) throw e;
+        res = await this.networkPrecheck(job, vm, account, os, e.message, signal);
+        overNetwork = true;
+      }
       const allowed = job.options.precheckFixKeys ?? ALL_FIX_KEYS;
       const offered = (res.fixable ?? []).map((f) => f.key);
       const pick = offered.filter((k) => allowed.includes(k));
       const notPicked = offered.filter((k) => !allowed.includes(k));
-      if (offered.length) {
+      if (offered.length && overNetwork) {
+        this.log(job, 'warn', `Fixes offered (${offered.join(', ')}) are not applied over ${os === 'windows' ? 'WinRM' : 'SSH'}: they run only through VMware Tools. Run the kit in the VM by hand, or make VMware Tools Guest Operations available and start the job again.`);
+      } else if (offered.length) {
         if (!job.options.precheckFix) this.log(job, 'info', `The kit offers fixes: ${offered.join(', ')}. Auto-fix is off, so none were applied.`);
         else if (job.options.dryRun) this.log(job, 'info', `Dry run: fixes that a real migration would apply: ${pick.join(', ') || 'none'}${notPicked.length ? `; not picked: ${notPicked.join(', ')}` : ''}.`);
         else if (notPicked.length) this.log(job, 'info', `Fixes not picked, skipped: ${notPicked.join(', ')}.`);
       }
-      if (pick.length && job.options.precheckFix && !job.options.dryRun) {
+      if (pick.length && job.options.precheckFix && !job.options.dryRun && !overNetwork) {
         this.setStep(job, 'precheck', { detail: `Applying fixes: ${pick.join(', ')}...` });
         this.log(job, 'warn', `Applying fixes from the precheck kit: ${pick.join(', ')}.`);
         const fixRun = await run(pick, res.script);
@@ -873,7 +884,7 @@ export class Engine {
     if (res.status === 'fail') return problem(`${res.counts.fail} item(s) FAIL${firstFail ? `: ${firstFail}` : ''}. Open the precheck output on the Jobs page.`);
     this.setStep(job, 'precheck', {
       status: res.status === 'warn' ? 'warning' : 'done',
-      detail: `${res.fixed ? 'Fixed, ' : ''}OK ${res.counts.ok}${res.counts.warn ? `, ${res.counts.warn} warning(s)` : ''}`,
+      detail: `${res.fixed ? 'Fixed, ' : ''}OK ${res.counts.ok}${res.counts.warn ? `, ${res.counts.warn} warning(s)` : ''}${overNetwork ? ` (over ${os === 'windows' ? 'WinRM' : 'SSH'})` : ''}`,
     });
   }
 
@@ -891,7 +902,7 @@ export class Engine {
       roles = await detectGuestRoles(this.deps.source(job.sourceId ?? 'vc').guest(), vm, account, signal);
     } catch (e) {
       if (signal.aborted) throw new Cancelled();
-      this.log(job, 'warn', `Role check could not run: ${(e as Error).message}. If this VM is a domain controller, Entra Connect server or cluster node, stop here and read the Guide first.`);
+      this.log(job, 'warn', `Role check could not run: ${(e as Error).message.replace(/\.$/, '')}. If this VM is a domain controller, Entra Connect server or cluster node, stop here and read the Guide first.`);
       return;
     }
     job.result!.roles = { dc: roles.dc, dns: roles.dns, adsync: roles.adsync, cluster: roles.cluster };
@@ -1513,6 +1524,22 @@ export class Engine {
     r.agent = { serverId, status: 'failed', reason: out.reason, host: out.host };
     this.log(job, 'warn', `VME agent not installed: ${(out.reason ?? 'see the lines above').replace(/\.$/, '')}. Download the agent script from this job and run it in the VM, or retry from Toolkit, VME agents.`);
     this.setStep(job, 'agent', { status: 'warning', detail: out.reason ?? 'Not installed' });
+  }
+
+  /**
+   * The precheck in check mode over WinRM or SSH when VMware Tools cannot run it. The address is the one vCenter
+   * reports for the VM; without one (VMware Tools not running at all) there is nothing to connect to.
+   */
+  private async networkPrecheck(job: MigrationJob, vm: VmDetail, account: GuestAccount, os: 'windows' | 'linux', why: string, signal: AbortSignal): Promise<GuestPrecheckResult> {
+    const how = os === 'windows' ? 'WinRM' : 'SSH';
+    const host = usableGuestIps([vm.ipAddress, ...(vm.guestNet ?? []).flatMap((n) => n.ipv4.map((a) => a.address))]).find((ip) => /^[0-9.]+$/.test(ip));
+    if (!host) throw new Error(`${why} vCenter knows no IP address for this VM either, so the check cannot run over ${how}. Start VMware Tools in the VM, or run the kit there by hand.`);
+    this.log(job, 'warn', `${why} Running the check over ${how} on ${host} instead (check only, no fixes).`);
+    this.setStep(job, 'precheck', { detail: `Running precheck over ${how} on ${host} as ${account.username}...` });
+    const res = await runNetworkPrecheck({ vm, account, host, signal, log: (m) => this.log(job, 'info', m) });
+    this.log(job, 'info', `Precheck check over ${how} (${res.script}): OK ${res.counts.ok}, FIXED ${res.counts.fixed}, WARN ${res.counts.warn}, FAIL ${res.counts.fail}.`);
+    for (const l of res.lines) this.log(job, l.startsWith('[FAIL]') ? 'error' : l.startsWith('[WARN]') ? 'warn' : 'info', l);
+    return res;
   }
 
   /** Wait until the new instance runs (in VME, or on the HVM host), then stop it if the host step or the user needs that. */

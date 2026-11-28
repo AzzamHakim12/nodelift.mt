@@ -2,6 +2,27 @@
 
 Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
+## 0.9.9
+
+### Added
+- Precheck over WinRM or SSH: when VMware Tools runs in the source VM but Guest Operations are not available,
+  the job runs the kit's check over WinRM (Windows) or SSH (Linux) on the IP vCenter reports. Check only: the
+  fixes it offers are listed, not applied, because they need VMware Tools. The multi-disk and older-Linux checks
+  still need Guest Operations and say so.
+- The appliance build writes a qcow2 next to the OVA, for a VME virtual image (UEFI), plus `SHA256SUMS`.
+  `--formats ova` or `--formats qcow2` writes one of them. On VME the worker reads with Stream, Export or an
+  NFS mount; HotAdd and the temporary vdisk need a worker VM in vCenter.
+
+### Fixed
+- The kit's advice under a WARN or FAIL (for example the SUSEConnect and `zypper ar` lines for qemu-guest-agent)
+  now reaches the job log and shows under its finding in the Toolkit. Before, the WARN line ended in a colon
+  with nothing after it.
+- A precheck extra check (multi-disk, older Linux) that could not run left "check inside the VM..." as the
+  step detail; it now says the check was not run.
+
+### Tests
+- The advice lines with the lab output, and a demo job on a VM without Guest Operations (29 tests).
+
 ## 0.9.8
 
 ### Fixed

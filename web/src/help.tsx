@@ -105,7 +105,8 @@ const CONTENT: Record<HelpTopic, (p: { version: string; demo: boolean }) => Reac
       <ol className="help-steps">
         <li><strong>Preflight.</strong> Checks the VM (no snapshots, every disk readable), the network mapping, the VME target, the work space and, for data disks or SLES 11, the HVM host.</li>
         <li><strong>Precheck.</strong> Runs the precheck kit inside the running VM through VMware Tools. It confirms the VirtIO drivers
-          and, if you allow it, fixes what it offers. Needs a guest account from Connections.</li>
+          and, if you allow it, fixes what it offers. Needs a guest account from Connections. When VMware Tools runs but Guest Operations
+          are not available, the check runs over WinRM (Windows) or SSH (Linux) on the IP vCenter reports, without fixes.</li>
         <li><strong>Shutdown.</strong> Guest shutdown, optionally forced after a timeout. CD-ROM media can be ejected once the VM is off.</li>
         <li><strong>Read the disk.</strong> With the method you picked: NFS mount, HotAdd, Stream or Export.</li>
         <li><strong>Convert.</strong> <code>qemu-img</code> writes a qcow2. For Windows, virt-v2v then adds the VirtIO storage driver to that copy.</li>

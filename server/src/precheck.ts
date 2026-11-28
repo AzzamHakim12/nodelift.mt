@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { config } from './config.js';
 import { resolveKitFile } from './kit.js';
+import { SshSession } from './ssh.js';
+import { winrmRun } from './winrm.js';
 import { kitFileInfo } from './kitinfo.js';
 import type { GuestOps } from './vim.js';
 import type { GuestAccount, GuestPrecheckResult, PrecheckResult, VmDetail } from './types.js';
@@ -111,7 +114,7 @@ export function parsePrecheckOutput(raw: string, script: string): GuestPrecheckR
   const text = raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/\r/g, '');
   const m = /OK:\s*(\d+)\s+FIXED:\s*(\d+)\s+WARN:\s*(\d+)\s+FAIL:\s*(\d+)/.exec(text);
   const all = text.split('\n').map((l) => l.trim());
-  const lines = all.filter((l) => /^\[(FAIL|WARN|FIXED|FIX)\]/.test(l));
+  const lines = findingLines(text);
   // "[FIX]   agent: question" marks a fix the kit offers; the key is what -Fix / --fix= accepts.
   const fixable = all.map((l) => /^\[FIX\]\s+([a-z0-9]+):\s*(.*)$/.exec(l)).filter((x): x is RegExpExecArray => !!x)
     .map((x) => ({ key: x[1], text: x[2].replace(/\s*\((tidak dipilih|not selected)\)$/, '') }))
@@ -122,6 +125,22 @@ export function parsePrecheckOutput(raw: string, script: string): GuestPrecheckR
   }
   const counts = { ok: +m[1], fixed: +m[2], warn: +m[3], fail: +m[4] };
   return { status: counts.fail ? 'fail' : counts.warn ? 'warn' : 'pass', counts, lines, output, script, fixable };
+}
+
+/**
+ * The tagged findings, each WARN or FAIL followed by the kit's indented lines under it (what to do about it),
+ * as entries that start with two spaces. Up to 12 such lines per finding.
+ */
+export function findingLines(text: string): string[] {
+  const out: string[] = [];
+  let under = 0;
+  for (const raw of text.split('\n')) {
+    const l = raw.trim();
+    if (/^\[(FAIL|WARN|FIXED|FIX)\]/.test(l)) { out.push(l); under = /^\[(FAIL|WARN)\]/.test(l) ? 12 : 0; continue; }
+    if (!l || !/^\s/.test(raw) || /^(\[|==|OK:)/.test(l)) { under = 0; continue; }
+    if (under-- > 0) out.push(`  ${l.slice(0, 300)}`);
+  }
+  return out;
 }
 
 function explainNoSummary(text: string) {
@@ -195,7 +214,7 @@ async function runKitInGuest(o: {
 async function withGuestDir<T>(guest: GuestOps, vm: VmDetail, account: GuestAccount, fn: (dir: string) => Promise<T>): Promise<T> {
   const auth = { username: account.username, password: account.password };
   const st = await guest.status(vm.id);
-  if (!st.toolsRunning || !st.opsReady) throw new Error('VMware Tools in the source VM is not running or not ready for Guest Operations.');
+  if (!st.toolsRunning || !st.opsReady) throw new ToolsNotReady('VMware Tools in the source VM is not running or not ready for Guest Operations.');
   const os = guestOsOf(vm);
   if (os !== account.os) throw new Error(`Account "${account.name}" is for ${account.os}, but this VM runs ${os}.`);
   const dir = await guest.makeTempDir(vm.id, auth, 'vmm-precheck-');
@@ -229,6 +248,59 @@ export async function runGuestPrecheck(r: GuestPrecheckRun): Promise<GuestPreche
     }
     return parsePrecheckOutput(out, script);
   });
+}
+
+/** VMware Tools cannot run anything in the guest: the precheck can still check over WinRM or SSH. */
+export class ToolsNotReady extends Error {}
+
+/**
+ * The precheck in check mode over the network, for a source VM whose Guest Operations are not available: WinRM
+ * (5985) on Windows, SSH (22) on Linux. Fixes are never applied this way; the Windows fixes need the guest tools
+ * installer in the VM, which only the VMware Tools path uploads.
+ */
+export async function runNetworkPrecheck(r: { vm: VmDetail; account: GuestAccount; host: string; signal: AbortSignal; log: (msg: string) => void }): Promise<GuestPrecheckResult> {
+  const { vm, account, host, signal } = r;
+  const os = guestOsOf(vm);
+  if (os !== account.os) throw new Error(`Account "${account.name}" is for ${account.os}, but this VM runs ${os}.`);
+  if (config.mock) {
+    await new Promise((res) => setTimeout(res, 1500));
+    if (account.password === 'salah') throw new Error(`Login to ${host} failed: wrong username or password.`);
+    return parsePrecheckOutput(mockNetworkOutput(os, host), os === 'windows' ? KIT_SCRIPTS.windows : KIT_SCRIPTS.linux);
+  }
+  if (os === 'windows') {
+    const out = await winrmRun({
+      host, port: 5985, username: account.username, password: account.password, script_name: KIT_SCRIPTS.windows,
+      script_b64: readKit(KIT_SCRIPTS.windows).toString('base64'), args: ['-CheckOnly', '-GuestToolsBundled', '-Lang', 'en'],
+    }, 10 * 60_000);
+    return parsePrecheckOutput(out, KIT_SCRIPTS.windows);
+  }
+  const s = await SshSession.open({ host, port: 22, username: account.username, password: account.password });
+  try {
+    const runLinux = async (script: string) => (await s.runScript(script, readKit(script), '--check --lang=en', { sudo: !s.root, signal })).output;
+    let script: string = KIT_SCRIPTS.linux;
+    let out = await runLinux(script);
+    if (/SLES 11/.test(out) && !/OK:\s*\d+\s+FIXED/.test(out)) {
+      r.log('SLES 11 detected, using the SLES 11 precheck script.');
+      script = KIT_SCRIPTS.sles11;
+      out = await runLinux(script);
+    }
+    return parsePrecheckOutput(out, script);
+  } finally { s.close(); }
+}
+
+function mockNetworkOutput(os: 'windows' | 'linux', host: string) {
+  if (os === 'windows') {
+    return [`VME pre-migration check | DEMO over WinRM ${host} | mode: check`, '== 4. VirtIO storage drivers (vioscsi, viostor)',
+      '   [FAIL]  VirtIO storage drivers are not ready. The VM will BSOD with INACCESSIBLE_BOOT_DEVICE on VME.', '   [FIX]   storage: Install and register as boot-start?',
+      '', 'Summary', '   OK: 5   FIXED: 0   WARN: 0   FAIL: 1'].join('\n');
+  }
+  return [`VME pre-migration check | DEMO over SSH ${host} | mode: check`, '== 4. VirtIO drivers in initramfs',
+    '   [OK]    virtio_pci, virtio_blk, virtio_scsi, virtio_net present in every kernel', '== 5. QEMU guest agent',
+    '   [FIX]   agent: qemu-guest-agent missing. Install it now (needs repository access)?',
+    '   [WARN]  qemu-guest-agent missing (does not block booting, but VME cannot read IP/status).',
+    '           Common cause: RHEL is not registered or the AppStream repo is disabled. Options:',
+    '           - register: subscription-manager register',
+    '', 'Summary', '   OK: 6   FIXED: 0   WARN: 1   FAIL: 0'].join('\n');
 }
 
 /** The kit's multi-disk script, before phase, in the source VM through VMware Tools. */

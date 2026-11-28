@@ -1,9 +1,10 @@
-# Nodelift appliance (OVA)
+# Nodelift appliance (OVA and qcow2)
 
-The same app, packaged as a VM for vSphere: Ubuntu 24.04, the web interface, and a console on the VM
-screen for the first settings, the way an ESXi host has one. No commands are needed to deploy it.
+The same app, packaged as a VM: Ubuntu 24.04, the web interface, and a console on the VM screen for the first
+settings, the way an ESXi host has one. No commands are needed to deploy it. One build writes both files: an
+OVA for vCenter and a qcow2 for a VME (HVM) virtual image.
 
-## Build the OVA
+## Build
 
 On an Ubuntu 22.04 or 24.04 machine (a VM is fine) with root, about 25 GB free, and access to the Ubuntu
 package mirror, `nodejs.org` and `registry.npmjs.org`. Build from a release package (it carries a MANIFEST,
@@ -14,8 +15,8 @@ tar xzf vme-migrator-<version>.tar.gz
 sudo ./vme-migrator/appliance/build-ova.sh
 ```
 
-The result is `dist-appliance/nodelift-<version>.ova`. A build takes about 15 to 25 minutes, mostly
-package downloads. Options (`--help` lists them all):
+The result is in `dist-appliance/`: `nodelift-<version>.ova`, `nodelift-<version>.qcow2` and `SHA256SUMS`. A
+build takes about 15 to 25 minutes, mostly package downloads. Options (`--help` lists them all):
 
 | Option | Default | |
 |---|---|---|
@@ -24,6 +25,8 @@ package downloads. Options (`--help` lists them all):
 | `--work-gb N` | 200 | empty work disk, thin; formatted on first start |
 | `--mirror URL` | `http://archive.ubuntu.com/ubuntu` | a local mirror if the machine has one |
 | `--node-tar FILE` | | an official `node-v22.x-linux-x64.tar.xz` when nodejs.org is not reachable |
+| `--formats LIST` | `ova,qcow2` | `ova` or `qcow2` alone to write only one |
+| `--ca-cert FILE` | | CA certificate of a TLS-inspecting proxy, trusted during the build only |
 | `--keep` | | keep the build folder for inspection |
 
 The build changes nothing on the machine except installing `debootstrap`, `qemu-utils`, `gdisk`,
@@ -66,6 +69,21 @@ change settings later from the console.
 
 On a standalone ESXi host the Customize template page is often missing: the appliance then starts with
 DHCP, and the network is set from the console.
+
+## Deploy on VME (qcow2)
+
+1. VME Manager, **Library**, **Virtual Images**: add a QCOW2 image with `nodelift-<version>.qcow2`, OS Ubuntu
+   64-bit, UEFI on. The appliance does not use cloud-init.
+2. Create an instance from it on an HVM cluster: 4 vCPU and 8 GB for a lab, 8 vCPU and 16 GB for production.
+   Add a second disk of 100 GB or more: the first start formats it as the work disk. Without it the work folder
+   stays on the 40 GB system disk.
+3. Power on and open the console. It asks for the password, as above, and the network is set there (DHCP
+   until then): there is no Customize template page on VME.
+
+What differs from the OVA: **HotAdd** and the **temporary vdisk** need the worker to be a VM in the vCenter it
+reads from, so on VME the job reads with **Stream**, **Export** or an **NFS mount** (Storage page). The Worker
+page then reports that no worker VM was found in vCenter; that is expected. Everything else (precheck through
+VMware Tools, shutdown, convert, upload, the HVM host step, the VME agent) works the same.
 
 ## The console
 

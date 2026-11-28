@@ -541,6 +541,16 @@ const LINE_TONE: Array<[RegExp, Tone, string]> = [[/^\[FAIL\]/, 'bad', 'FAIL'], 
 
 /** One run: summary, findings, the fixes the kit offers, and the full output. */
 function RunView({ run, onRun }: { run: ToolkitRun; onRun: (r: ToolkitRun) => void }) {
+  // Lines that start with two spaces are the kit's advice under the WARN or FAIL before them.
+  const findings = useMemo(() => {
+    const out: Array<{ line: string; how: string[] }> = [];
+    if (run.status !== 'done' || !run.result) return out;
+    for (const l of run.result.lines) {
+      if (l.startsWith('  ')) out[out.length - 1]?.how.push(l.trim());
+      else if (!l.startsWith('[FIX]')) out.push({ line: l, how: [] });
+    }
+    return out;
+  }, [run]);
   const [picked, setPicked] = useState<string[]>([]);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -583,11 +593,17 @@ function RunView({ run, onRun }: { run: ToolkitRun; onRun: (r: ToolkitRun) => vo
           {run.hostKey && <ForgetKey host={run.hostKey.host} port={run.hostKey.port} />}
         </Notice>
       )}
-      {run.status === 'done' && run.result && run.result.lines.filter((l) => !l.startsWith('[FIX]')).length > 0 && (
+      {findings.length > 0 && (
         <ul className="findings">
-          {run.result.lines.filter((l) => !l.startsWith('[FIX]')).map((l, i) => {
-            const m = LINE_TONE.find(([re]) => re.test(l));
-            return <li key={i}>{m && <Tag tone={m[1]}>{m[2]}</Tag>}<span>{l.replace(/^\[\w+\]\s*/, '')}</span></li>;
+          {findings.map((f, i) => {
+            const m = LINE_TONE.find(([re]) => re.test(f.line));
+            return (
+              <li key={i}>{m && <Tag tone={m[1]}>{m[2]}</Tag>}
+                <span>{f.line.replace(/^\[\w+\]\s*/, '')}
+                  {f.how.length > 0 && <span className="finding-how">{f.how.map((h, j) => <span key={j}>{h}</span>)}</span>}
+                </span>
+              </li>
+            );
           })}
         </ul>
       )}

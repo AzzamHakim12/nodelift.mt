@@ -1,9 +1,9 @@
 # Roadmap
 
-Current release: **0.9.8** (lab fixes: agent never uses 0.0.0.0 or the worker's own address, VME API timeout retried while
-waiting, kit wording for qemu-guest-agent), on top of 0.9.7 (SLES detection, ISO eject after power-off, btrfs roots, agent
-power lag), 0.9.6 (WinRM upload command length fix, reinstall without Win32_Product), 0.9.5 (Windows check port fix, strict
-templates), 0.9.4 (WinRM MD4 fix, reload notice, `npm test`), 0.9.3 (HVM-only agent list),
+Current release: **0.9.9** (precheck over WinRM/SSH without Guest Operations, qcow2 appliance for VME, kit advice in the
+job log), on top of 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
+eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
+0.9.5 (Windows check port, strict templates), 0.9.4 (WinRM MD4, reload notice, `npm test`), 0.9.3 (HVM-only agent list),
 0.9.2 (VME agent) and 0.9.1 (signed updates).
 Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
 
@@ -74,12 +74,26 @@ proven in a build session and Azzam asked for no mistakes:
 Lab checks for 0.9.8: the agent step on a DHCP VM without QEMU Guest Agent now says "VME knows no usable IP address"
 (log line "not trying 0.0.0.0 ..."), and the SUSE repository commands from the kit (`zypper ar` with the Full ISO).
 
-## Batch 0.9.9
+## Done in 0.9.9
 
-Features (each needs the lab, so one at a time):
-- Precheck over WinRM/SSH (check mode) when VMware Tools Guest Operations is not available.
-- qcow2 appliance for HVM (the OVA stays): design first (settings without OVF properties, which worker features work
-  on HVM), then the build.
+- Kit advice under WARN/FAIL in the job log and the Toolkit (lab, FM-TestSUSE: the WARN ended in a colon).
+- Precheck over WinRM/SSH, check only, when VMware Tools runs but Guest Operations are not available; it uses the IP
+  vCenter reports. Not covered yet: a VM where VMware Tools does not run at all (vCenter then knows no IP), and the
+  multi-disk and older-Linux checks over the network.
+- `build-ova.sh` writes the OVA and a qcow2 for VME, with `SHA256SUMS`. Design for a worker on VME: HotAdd and the
+  temporary vdisk need a worker VM in vCenter, every other step works over the network (appliance/README.md).
+
+Lab checks for 0.9.9:
+- Deploy the OVA in vCenter (first OVA since 0.8.x): console, password, work disk, a test job.
+- The qcow2 as a VME virtual image (UEFI) with a second disk: boot, console network, work disk, a job with Stream or
+  Export.
+- Precheck over SSH and WinRM on a VM with Guest Operations disabled (`guest.commands.enabled = "FALSE"` in its
+  advanced settings).
+
+## Batch 0.9.10 (proposed, not approved yet)
+
+- Precheck with a typed address (Toolkit) for VMs where VMware Tools does not run, and the multi-disk and older-Linux
+  checks over WinRM/SSH.
 - Import VMDK/OVA as a source.
 - `.nlu` that also updates the appliance layer (last: highest risk).
 

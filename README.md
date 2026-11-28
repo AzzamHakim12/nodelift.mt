@@ -1,6 +1,6 @@
 # Nodelift Migration Tools
 
-Version 0.9.8. Tool idea by hfzhakim.
+Version 0.9.9. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
@@ -109,9 +109,9 @@ A **dry run** (the default for every new plan) runs only preflight and precheck.
 
 ## Installation
 
-Two ways: the **appliance OVA** (deploy in vCenter, set the password on the VM console, done; build it with
-`sudo ./appliance/build-ova.sh`, see [appliance/README.md](appliance/README.md)), or **install.sh** on a Linux VM you
-prepare yourself, below.
+Two ways: the **appliance** (the OVA in vCenter, or the qcow2 as a VME virtual image; set the password on the VM
+console, done; build both with `sudo ./appliance/build-ova.sh`, see [appliance/README.md](appliance/README.md)), or
+**install.sh** on a Linux VM you prepare yourself, below.
 
 Everything on a prepared VM goes through one script, `install.sh` (Ubuntu 22.04/24.04, Debian 12, Rocky/RHEL 9; needs internet access for OS and npm packages).
 

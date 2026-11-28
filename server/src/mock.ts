@@ -76,6 +76,8 @@ const VMS: VmDetail[] = [
   vm('vm-115', 'MIR-FS2008R2', 'WINDOWS_7_SERVER_64', 'Microsoft Windows Server 2008 R2 (64-bit)', 'POWERED_ON', [[80]], ['VLAN-130-MGMT']),
   vm('vm-116', 'MIR-ADSYNC01', 'WINDOWS_9_SERVER_64', 'Microsoft Windows Server 2019 (64-bit)', 'POWERED_ON', [[90]], ['VLAN-130-MGMT']),
   // A 9 TB file server: 120 GB system disk and a 9 TB data disk.
+  // VMware Tools runs, but Guest Operations are disabled in its VMX: the precheck checks over SSH instead.
+  vm('vm-118', 'MIR-BATCH01', 'RHEL_8_64', 'Red Hat Enterprise Linux 8 (64-bit)', 'POWERED_ON', [[40]], ['VLAN-110-APP']),
   vm('vm-117', 'MIR-FILE9T', 'WINDOWS_9_SERVER_64', 'Microsoft Windows Server 2019 (64-bit)', 'POWERED_OFF', [[120], [9216]], ['VLAN-110-APP']),
 ];
 for (const id of ['vm-113', 'vm-114']) {
@@ -186,7 +188,7 @@ export class MockGuestOps implements GuestOps {
   async status(vmId: string) {
     await sleep(100);
     const on = this.power(vmId) === 'POWERED_ON' && (this.rebootingUntil.get(vmId) ?? 0) < Date.now();
-    return { toolsRunning: on, opsReady: on };
+    return { toolsRunning: on, opsReady: on && vmId !== 'vm-118' };
   }
   async makeTempDir(vmId: string) { await sleep(100); return this.isWindows(vmId) ? 'C:\\Windows\\Temp\\vmm-precheck-1' : '/tmp/vmm-precheck-1'; }
   private snippets = new Map<string, string>();

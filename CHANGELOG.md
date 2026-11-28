@@ -1,61 +1,92 @@
 # Changelog
 
-Versions before 0.6.0 were not recorded here.
+Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
 ## 0.9.7
+
+### Fixed
 - SLES 11 is decided by the OS VMware Tools reports before the guest type set in vCenter. A SLES 15 VM
   whose vCenter type was left at SLES 11 no longer gets the SATA/e1000 switch.
-- CD-ROM media is ejected after the source VM is powered off, not before: a running Linux guest could lock
-  the tray, and vSphere then paused the VM on an "override the lock?" question until someone answered it.
-  If vSphere still asks a question, it is answered Yes, or with its default choice when no Yes is
-  offered, so the VM is never left paused.
 - Static IP on SLES/openSUSE with btrfs snapshots: the snapper snapshots are no longer counted as more
   operating systems ("found 2"); the live root is used.
 - The job's VME agent step no longer stops at "The VM is not powered on" while VME's power state lags
   behind an instance the job just started; the SSH/WinRM check decides.
-- Tests: the four fixes, and a whole demo migration job through the API (21 tests).
+
+### Changed
+- CD-ROM media is ejected after the source VM is powered off, not before: a running Linux guest could lock
+  the tray, and vSphere then paused the VM on an "override the lock?" question until someone answered it.
+  If vSphere still asks a question, it is answered Yes, or with its default choice when no Yes is
+  offered, so the VM is never left paused.
+
+### Tests
+- The four fixes, and a whole demo migration job through the API (21 tests).
 
 ## 0.9.6
-- Fixed: running a script over WinRM failed with "The command line is too long" once the script was
-  larger than about 2 KB (the agent install, Multi-disk check After on Windows). Each upload piece became a
-  command line of 10895 characters after pywinrm's UTF-16 base64 encoding; Windows allows 8191. Pieces are
-  now 2000 characters (about 5600 on the command line), and a longer command is refused before it is sent.
+
+### Fixed
+- Running a script over WinRM failed with "The command line is too long" once the script was larger than
+  about 2 KB (the agent install, Multi-disk check After on Windows). Each upload piece became a command
+  line of 10895 characters after pywinrm's UTF-16 base64 encoding; Windows allows 8191. Pieces are now
+  2000 characters (about 5600 on the command line), and a longer command is refused before it is sent.
+
+### Changed
 - Reinstall over an old agent no longer uses Win32_Product (reading it makes Windows re-check every MSI
   product on the VM). Only the uninstall entry in the registry is used; without one, the install stops and
   says to uninstall by hand. The downloaded MSI is removed on every exit.
-- Tests: WinRM uploads of 300 B, 3.7 KB and 60 KB through the real pywinrm encoding (16 tests).
+
+### Tests
+- WinRM uploads of 300 B, 3.7 KB and 60 KB through the real pywinrm encoding (16 tests).
 
 ## 0.9.5
-- Fixed: the Windows agent check always reported "The VM cannot reach the Manager on port 443". The port
-  was never filled into the check script (the first match of its placeholder sat in a comment), so the
-  install stopped before it began. The check now also confirms the connection with EndConnect.
+
+### Fixed
+- The Windows agent check always reported "The VM cannot reach the Manager on port 443". The port was never
+  filled into the check script (the first match of its placeholder sat in a comment), so the install
+  stopped before it began. The check now also confirms the connection with EndConnect.
+
+### Changed
 - Script templates are filled line by line and refuse to run with any value left unfilled.
-- Reinstall over an existing agent: when the uninstall entry is missing, the old agent is removed through
-  WMI (as VME's own script does); if it cannot be removed, the install stops with a clear message instead
-  of repairing the old agent with its old key.
-- Tests: the filled templates, and the Linux check and install scripts run for real against local fake
-  servers (13 tests).
+- Reinstall over an existing agent removes the old agent first; if it cannot be removed, the install stops
+  with a clear message instead of repairing the old agent with its old key.
+
+### Tests
+- The filled templates, and the Linux check and install scripts run for real against local fake servers
+  (13 tests).
 
 ## 0.9.4
-- Fixed: WinRM login from the worker failed with "unsupported hash type md4" on Ubuntu 22.04/24.04 (OpenSSL 3
+
+### Fixed
+- WinRM login from the worker failed with "unsupported hash type md4" on Ubuntu 22.04/24.04 (OpenSSL 3
   disables MD4, which NTLM needs). The WinRM helper now carries its own MD4 and uses it only when OpenSSL has
   none. This affected the VME agent install and Toolkit, Multi-disk check, After migration on Windows.
 - Such worker-side errors no longer tell you to run Enable-PSRemoting in the VM.
-- The page is never served from the browser cache after an update, and an open page shows "Nodelift was
-  updated to X" with a Reload button when the server runs a newer version.
+
+### Added
+- An open page shows "Nodelift was updated to X" with a Reload button when the server runs a newer version.
 - First regression tests in the repo: `npm test` (MD4, HVM filter and paging, apiKey masking, script
   quoting, release key names).
 
+### Changed
+- The page is never served from the browser cache after an update.
+
 ## 0.9.3
+
+### Fixed
 - Toolkit, VME agents lists only VMs that run on the HVM nodes. VME also returns the VMs and ESXi hosts of
   a connected VMware cloud (vCLS, vCenter, nested ESXi); those are left out.
 - The VM list reads every page of the VME API, so large environments are no longer cut short.
-- New Host column (HVM node and cloud), a "Powered on only" filter (on by default), a count line, and the
-  QEMU Guest Agent state under the IP, so an empty IP explains itself.
+
+### Added
+- Toolkit, VME agents: a Host column (HVM node and cloud), a "Powered on only" filter (on by default), a
+  count line, and the QEMU Guest Agent state under the IP, so an empty IP explains itself.
+
+### Changed
 - The release key is named `nodelift-2026.pub` (same key as `hfzhakim-2026.pub`). One key saved under two
   names is listed once.
 
 ## 0.9.2
+
+### Added
 - VME agent after migration: a new job step installs the agent from the worker over WinRM (Windows) or
   SSH (Linux) with the job's guest account, after checking TLS 1.2, DNS and port 443 to the Appliance URL
   from inside the VM. Options: install, prepare the script only, off. It never fails the job; on a
@@ -64,14 +95,20 @@ Versions before 0.6.0 were not recorded here.
 - Toolkit, VME agents (new tab): every VM in VME with its agent state; check or install on several VMs
   at once (five in parallel), any VM on VME, migrated by Nodelift or not. The IP can be typed when VME
   does not know it. The apiKey is never shown in logs or run output.
+- Release key `hfzhakim-2026.pub` is shipped in `release-keys/`.
+
+### Changed
 - Network check reads the interfaces from the server object when the instance has none (VME 9.0.1), and
   the IPs VME reports there too.
 - The duration estimate uses the space the VM really uses on its datastore instead of the disk size.
+
+### Fixed
 - OVA build: chroot mounts are bound as slaves and unmounted recursively, and processes left in the
   chroot are stopped first, so the build no longer stops at `umount sys` on an EFI build host.
-- Release key `hfzhakim-2026.pub` is shipped in `release-keys/`.
 
 ## 0.9.1
+
+### Added
 - Updates from the web: System page (new) takes a signed bundle (.nlu), checks the signature, checksum
   and Node.js version, and installs it after the admin password is entered again. Progress on the page,
   the replaced version saved, and an automatic rollback when the new version does not start. The three
@@ -79,16 +116,20 @@ Versions before 0.6.0 were not recorded here.
   menu, and `install.sh --update file.nlu` works too.
 - Bundles are built with `scripts/build-update.sh` and signed with `scripts/sign-update.mjs`; only keys in
   `release-keys/` or `/etc/vme-migrator/release-keys/` are trusted.
-- Remove saved credentials asks for the admin password instead of typing FORGET.
-- Fixed: `install.sh --update` stopped without a message after the backup (and left the service stopped)
-  when no old files had to be removed. Any unexpected stop now says where and how to start the service.
-  The update also converts a plain admin password to a hash, as documented.
 - Network check after provisioning: when VME puts a NIC on another network than the one chosen, the
   instance is stopped before the guest takes a DHCP address there; fix the network in VME, then Resume.
+
+### Changed
+- Remove saved credentials asks for the admin password instead of typing FORGET.
 - Windows static IP: the first-boot step keeps trying on the next boots (up to 5) until every adapter is
   set, instead of removing itself after the first boot. That first boot can come before the e1000 NIC
   of legacy mode exists.
 - Speeds are shown in Mb/s and Gb/s (decimal bits, like switches and iperf3) instead of MB/s.
+
+### Fixed
+- `install.sh --update` stopped without a message after the backup (and left the service stopped) when no
+  old files had to be removed. Any unexpected stop now says where and how to start the service. The update
+  also converts a plain admin password to a hash, as documented.
 
 ## 0.9.0
 - Provisioning wait fails only on no progress, with an upper bound scaled by the OS disk, and

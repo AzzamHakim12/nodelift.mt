@@ -45,18 +45,35 @@ download script), network check from the server's interfaces, estimate by used d
 - OVA build on the EFI host with the repo's `build-ova.sh` (no local edit needed any more).
 - First signed `.nlu` (0.9.2) installed from the System page, then Restore.
 
-## Next batch: 0.9.7 (moved from 0.9.2)
+## Next batch: 0.9.7 (fixes from the 2026-11-28 lab runs, then low-risk features)
 
-- Precheck over WinRM/SSH as an automatic fallback when VMware Tools Guest Operations is not available.
-- Mode for VMware without API license (ESXi free or expired): manual shutdown and manual static IP.
-- Read method "SSH from ESXi".
-- QEMU Guest Agent for Linux at convert (Windows already gets it through virt-v2v).
+Fixes, in order:
+1. SLES 11 detection uses the OS VMware Tools reports (guestFullName) before the configured guest type: FM-TestSUSE runs
+   SLES 15 but was switched to SATA and e1000.
+2. The job's VME agent step waits for the instance to be really on (VME's power state lags after the host step) and
+   relies on the WinRM/SSH port answering.
+3. Static IP on SUSE with btrfs snapshots: inspection found "2 operating systems"; pick the root that is mounted as /.
+4. ISO eject after the source VM is off, so the guest cannot lock the CD-ROM; if vSphere still asks a question, answer it
+   through the API or stop the job with a clear message. The VM must never be left frozen.
+
+Low-risk features:
+5. QEMU Guest Agent for Linux at convert, so an unregistered SLES without repositories still gets it.
+6. Precheck over WinRM/SSH (check mode) when VMware Tools Guest Operations is not available.
+7. qcow2 appliance build for HVM (the OVA stays as it is).
+8. More `npm test`: the job flow in mock mode and the ISO step.
+
+## Batch 0.9.8 (needs lab tests first)
+
+- Import VMDK/OVA as a source.
+- Mode for VMware without API license (ESXi free or expired): manual shutdown and manual static IP. After Azzam's test
+  on an ESXi with an expired license.
+- Read method "SSH from ESXi". Same condition.
+- `.nlu` that also updates the appliance layer (last: highest risk).
 
 ## Proposed later versions (not approved yet)
 
 | Version | Content |
 |---|---|
-| 0.9.7 | The items above, qcow2 appliance, Import VMDK/OVA source, regression tests, `.nlu` that also updates the appliance layer |
 | 0.10.0 | New UI framework (draft first) and warm migration |
 | 0.11.0 | Proxmox source |
 | 0.12.0 | Nutanix source |

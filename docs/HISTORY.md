@@ -163,4 +163,10 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   the install script. Cause: 4000-character upload pieces grow to 10895 on the command line (limit 8191); it hid behind
   the small check script. Fixed in 0.9.6 and measured in a test with the real pywinrm. Also dropped Win32_Product from the
   reinstall path (it makes Windows re-check every MSI product). Multi-disk check After on Windows had the same upload bug.
+- 0.9.6 in the lab: VME agent installed from the worker on FM-WS2019-migrated (old stopped agent 2.6.1 removed, new one
+  shown by VME) and on FM-TestSUSE-NMTtest (morpheus-node 3.2.7; confirms the Linux agentInstall URL and process name).
+  QEMU Guest Agent missing on that SLED 15: unregistered, so zypper has no repository.
+- FM-TestSUSE job: the ISO eject hit a locked CD-ROM, vSphere asked a question and froze the VM until it was answered;
+  SLES 15 got the SLES 11 SATA/e1000 switch; static IP skipped ("2 operating systems"); the agent step saw the VM as off.
+  All four go into 0.9.7 (see ROADMAP), with the low-risk features. 0.9.8 holds the lab-dependent items.
 

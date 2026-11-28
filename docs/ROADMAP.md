@@ -59,6 +59,12 @@ download script), network check from the server's interfaces, estimate by used d
 ## Batch 0.9.8
 
 Fixes first:
+- **Agent step tried 0.0.0.0** (FM-TestSUSE, 2026-11-28): VME reports 0.0.0.0 for a VM without QEMU Guest Agent, the job
+  took it as the VM's address, and on Linux 0.0.0.0 reaches the worker itself, so the worker tried SSH as root to its own
+  appliance (refused, nothing changed). Accept only unicast IPv4 (no 0.0.0.0, 127.x, 169.254.x, broadcast) from VME, the
+  job and typed input; never connect to the worker's own addresses; with no valid address, stop the agent step with a
+  clear message. Hide 0.0.0.0 in the Toolkit table. Tests for each case. Until then: VME agent Off or Script only for DHCP
+  VMs without QEMU Guest Agent, and install from the Toolkit with the IP typed in.
 - A short loss of the VME API while waiting for the instance must not fail the job. Since 0.9.0 the error text is turned
   into status "unreachable (...)", then matched against `fail|error|denied`; "Connect Timeout Error" matched
   (FM-TestSUSE, 2026-11-28, Resume worked). Only a status reported by VME may fail the step; a test with that exact text.

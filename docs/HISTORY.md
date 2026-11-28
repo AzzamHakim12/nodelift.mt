@@ -176,4 +176,7 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - 0.9.7 in the lab, FM-TestSUSE again: no SATA/e1000 switch (fix works), CD-ROM checked after power-off. The job failed
   at Provision on a 15 s connect timeout to the Manager API: an old gap from 0.8.0/0.9.0, not from 0.9.7. Resume worked.
   Fix queued for 0.9.8.
+- FM-TestSUSE after Resume: no SATA/e1000 (0.9.7 fix confirmed), but the agent step logged in to 0.0.0.0, which is the
+  worker itself; root password login is refused there, so nothing happened. Unregistered SUSE has no QEMU Guest Agent, so
+  VME knows no IP. Azzam: fix in 0.9.8, first item.
 

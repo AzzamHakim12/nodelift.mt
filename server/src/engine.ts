@@ -46,9 +46,15 @@ export const TRANSFER_LABEL: Record<ResolvedTransfer, string> = {
 class StepFailure extends Error {}
 class Cancelled extends Error {}
 
-/** SLES 11 has no virtio_scsi; it boots on VME with SATA disks and an e1000 NIC (kit runbook phase 3). */
+/**
+ * SLES 11 has no virtio_scsi; it boots on VME with SATA disks and an e1000 NIC (kit runbook phase 3).
+ * The OS VMware Tools reports wins over the guest type set in vCenter, which is often left at an older release:
+ * FM-TestSUSE was set to SLES 11 but runs SLES 15, and got the SATA/e1000 switch it did not need.
+ */
 export function isSles11(vm: Pick<VmDetail, 'guestOS' | 'guestFullName'>) {
-  return /^SLES_?11/i.test(vm.guestOS) || /SUSE Linux Enterprise( Server)? 11\b/i.test(vm.guestFullName ?? '');
+  const full = vm.guestFullName ?? '';
+  if (/SUSE|SLES/i.test(full)) return /SUSE Linux Enterprise( Server| Desktop)? 11\b|\bSLES ?11\b/i.test(full);
+  return /^SLES_?11/i.test(vm.guestOS);
 }
 
 /** Windows legacy mode: SATA disks and an e1000 NIC instead of VirtIO (auto: Windows older than Server 2012). */
@@ -1026,9 +1032,11 @@ export class Engine {
         throw new StepFailure(`Could not pause the Entra Connect sync scheduler: ${(e as Error).message}. Pause it by hand (Set-ADSyncScheduler -SyncCycleEnabled $false), or untick that option, then Retry.`);
       }
     }
-    if (job.options.ejectCdrom) await this.ejectCdroms(job, vm);
+    // The ISO is ejected only once the VM is off: a running Linux guest can lock the CD-ROM, and vSphere then
+    // pauses the whole VM on an "override the lock?" question (FM-TestSUSE, 2026-11-28).
     let state = await src.getPowerState(vm.id);
     if (state === 'POWERED_OFF') {
+      if (job.options.ejectCdrom) await this.ejectCdroms(job, vm);
       this.setStep(job, 'shutdown', { status: 'skipped', detail: 'VM already powered off' });
       return;
     }
@@ -1055,6 +1063,7 @@ export class Engine {
     job.result!.sourcePoweredOff = true;
     this.setStep(job, 'shutdown', { detail: 'Source VM powered off' });
     this.log(job, 'info', 'The source VM is powered off.');
+    if (job.options.ejectCdrom) await this.ejectCdroms(job, vm);
     if (job.result!.roles?.dc) {
       try {
         const n = await src.workerOps().setNicsConnected(vm.id, false);
@@ -1486,7 +1495,7 @@ export class Engine {
     }
     const lines: string[] = [];
     const out = await agentInstall({
-      vme, serverId, account, host, mode: 'install', askManager: true, signal,
+      vme, serverId, account, host, mode: 'install', askManager: true, justStarted: true, signal,
       say: (l) => { lines.push(l); if (/^\s*\[(FAIL|WARN|FIXED)\]/.test(l)) this.log(job, /\[FAIL\]/.test(l) ? 'warn' : 'info', `VME agent: ${l.trim()}`); },
     }).catch((e: Error) => {
       if (signal.aborted || e.message === 'cancelled') throw new Cancelled();

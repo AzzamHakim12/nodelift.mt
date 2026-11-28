@@ -27,6 +27,7 @@ export interface AgentRequest {
   mode: 'check' | 'install';
   reinstall?: boolean;         // install even when VME already shows an agent
   askManager?: boolean;        // when the worker cannot reach the VM, let VME Manager try its own install
+  justStarted?: boolean;       // the job just started the instance: VME's power state can lag, the port check decides
   say: (line: string) => void;
   signal?: AbortSignal;
 }
@@ -141,7 +142,10 @@ export async function agentInstall(r: AgentRequest): Promise<AgentOutcome> {
   const os = srv.os === 'other' ? r.account.os : srv.os;
   if (srv.os === 'other') warn(`VME does not say which OS this is; using the ${os} account.`);
   if (r.account.os !== os) return end('Nothing was changed.', { installed: false, server, reason: fail(`The VM runs ${os}, but account "${r.account.name}" is for ${r.account.os}.`) });
-  if (srv.powerState && srv.powerState !== 'on') return end('Nothing was changed.', { installed: false, server, reason: fail('The VM is not powered on.') });
+  if (srv.powerState && srv.powerState !== 'on') {
+    if (!r.justStarted) return end('Nothing was changed.', { installed: false, server, reason: fail('The VM is not powered on.') });
+    info(`VME still shows power "${srv.powerState}" for the instance just started; the VM itself is checked below.`);
+  }
   if (srv.agentInstalled && !r.reinstall) {
     ok(`VME already shows an agent${srv.agentVersion ? ` (version ${srv.agentVersion})` : ''}.`);
     return end('Nothing to do. Tick "Install again" to replace it.', { installed: true, server });

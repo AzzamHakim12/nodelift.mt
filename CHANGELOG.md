@@ -2,6 +2,19 @@
 
 Versions before 0.6.0 were not recorded here.
 
+## 0.9.7
+- SLES 11 is decided by the OS VMware Tools reports before the guest type set in vCenter. A SLES 15 VM
+  whose vCenter type was left at SLES 11 no longer gets the SATA/e1000 switch.
+- CD-ROM media is ejected after the source VM is powered off, not before: a running Linux guest could lock
+  the tray, and vSphere then paused the VM on an "override the lock?" question until someone answered it.
+  If vSphere still asks a question, it is answered Yes, or with its default choice when no Yes is
+  offered, so the VM is never left paused.
+- Static IP on SLES/openSUSE with btrfs snapshots: the snapper snapshots are no longer counted as more
+  operating systems ("found 2"); the live root is used.
+- The job's VME agent step no longer stops at "The VM is not powered on" while VME's power state lags
+  behind an instance the job just started; the SSH/WinRM check decides.
+- Tests: the four fixes, and a whole demo migration job through the API (21 tests).
+
 ## 0.9.6
 - Fixed: running a script over WinRM failed with "The command line is too long" once the script was
   larger than about 2 KB (the agent install, Multi-disk check After on Windows). Each upload piece became a

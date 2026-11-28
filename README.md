@@ -1,6 +1,6 @@
 # Nodelift Migration Tools
 
-Version 0.9.6. Tool idea by hfzhakim.
+Version 0.9.7. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
@@ -293,7 +293,7 @@ When nothing changed, the reboot is skipped. Offered items that are not ticked a
 
 Running the kit by hand on a Windows VM: after the storage fix, **do not reboot** before migrating. Shut the VM down directly. If it did reboot (Windows Update, for example), run the storage fix again before shutdown.
 
-**Eject CD-ROM media** (Review and run option, off by default): an ISO or host drive in the source VM's CD-ROM is ejected through `ReconfigVM_Task` right before shutdown, after the precheck (the kit can use a mounted virtio-win ISO as a driver source). If a Linux guest locks the tray, vSphere asks "override the lock?" and the tool answers Yes. The previous ISO path is written to the job log. A failed eject does not stop the job, since CD-ROMs are not migrated. Needs `VirtualMachine.Config.EditDevice` (vCenter) or `VirtualMachine.Interact.DeviceConnection`.
+**Eject CD-ROM media** (Review and run option, off by default): an ISO or host drive in the source VM's CD-ROM is ejected through `ReconfigVM_Task` once the VM is powered off, after the precheck (the kit can use a mounted virtio-win ISO as a driver source). With the VM off no guest can lock the tray. Before 0.9.7 the eject ran before shutdown: a Linux guest that locked the tray made vSphere pause the VM on an "override the lock?" question. If vSphere still asks a question, the tool answers Yes, or the default choice when no Yes is offered, so the VM is never left paused. The previous ISO path is written to the job log. A failed eject does not stop the job, since CD-ROMs are not migrated. Needs `VirtualMachine.Config.EditDevice` (vCenter) or `VirtualMachine.Interact.DeviceConnection`.
 
 The full precheck output opens from the job page, **Precheck output**.
 

@@ -50,6 +50,13 @@ def mask(prefix):
     return '.'.join(str((m >> s) & 255) for s in (24, 16, 8, 0))
 
 
+def pick_root(roots):
+    """The one operating system to change. SLES and openSUSE on btrfs keep snapper snapshots as subvolumes, and
+    libguestfs reports each as another root (btrfsvol:/dev/sda2/@/.snapshots/1/snapshot); only the live one counts."""
+    live = [r for r in roots if '/.snapshots/' not in r]
+    return live[0] if len(live) == 1 else None
+
+
 def mount_root(g, root, rw):
     mps = g.inspect_get_mountpoints(root)
     for mp in sorted(mps, key=len):
@@ -382,10 +389,12 @@ def main():
         log('Starting the libguestfs appliance...')
         g.launch()
         roots = g.inspect_os()
-        if len(roots) != 1:
-            out['error'] = f'Expected one operating system on the disk, found {len(roots)}.'
+        root = pick_root(roots)
+        if root is None:
+            out['error'] = f'Expected one operating system on the disk, found {len(roots)}: {", ".join(roots) or "none"}.'
             return out
-        root = roots[0]
+        if len(roots) > 1:
+            log(f'Using {root}; ignored {len(roots) - 1} btrfs snapshot(s).')
         kind = g.inspect_get_type(root)
         out['os'] = kind
         mount_root(g, root, True)

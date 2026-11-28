@@ -1,9 +1,20 @@
 # Roadmap
 
-Current release: **0.9.6** (WinRM upload command length fix, reinstall without Win32_Product), on top of 0.9.5 (Windows
-check port fix, strict templates), 0.9.4 (WinRM MD4 fix, reload notice, `npm test`), 0.9.3 (HVM-only agent list),
+Current release: **0.9.7** (lab fixes: SLES detection, ISO eject after power-off, btrfs roots, agent power lag), on top of
+0.9.6 (WinRM upload command length fix, reinstall without Win32_Product), 0.9.5 (Windows check port fix, strict
+templates), 0.9.4 (WinRM MD4 fix, reload notice, `npm test`), 0.9.3 (HVM-only agent list),
 0.9.2 (VME agent) and 0.9.1 (signed updates).
 Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
+
+## Done in 0.9.7
+
+The four lab fixes of 2026-11-28 (SLES detection from VMware Tools, ISO eject after power-off with no paused VM, btrfs
+snapshot roots, agent step and VME power lag) plus tests, including a whole demo job through the API. Not in this batch:
+- QEMU Guest Agent for Linux at convert: skipped. Without a package source on the VM (an unregistered SLES has none) it
+  cannot be installed offline either; virt-v2v uses the guest's repositories too. The fix stays in the guest: register,
+  or add the installation media as a repository.
+- Precheck over WinRM/SSH and the qcow2 appliance: moved to 0.9.8. Neither can be proven in a build session (the first
+  needs real guests, the second a loop-device build), and both would ship untested.
 
 ## Done in 0.9.6
 
@@ -45,25 +56,10 @@ download script), network check from the server's interfaces, estimate by used d
 - OVA build on the EFI host with the repo's `build-ova.sh` (no local edit needed any more).
 - First signed `.nlu` (0.9.2) installed from the System page, then Restore.
 
-## Next batch: 0.9.7 (fixes from the 2026-11-28 lab runs, then low-risk features)
-
-Fixes, in order:
-1. SLES 11 detection uses the OS VMware Tools reports (guestFullName) before the configured guest type: FM-TestSUSE runs
-   SLES 15 but was switched to SATA and e1000.
-2. The job's VME agent step waits for the instance to be really on (VME's power state lags after the host step) and
-   relies on the WinRM/SSH port answering.
-3. Static IP on SUSE with btrfs snapshots: inspection found "2 operating systems"; pick the root that is mounted as /.
-4. ISO eject after the source VM is off, so the guest cannot lock the CD-ROM; if vSphere still asks a question, answer it
-   through the API or stop the job with a clear message. The VM must never be left frozen.
-
-Low-risk features:
-5. QEMU Guest Agent for Linux at convert, so an unregistered SLES without repositories still gets it.
-6. Precheck over WinRM/SSH (check mode) when VMware Tools Guest Operations is not available.
-7. qcow2 appliance build for HVM (the OVA stays as it is).
-8. More `npm test`: the job flow in mock mode and the ISO step.
-
 ## Batch 0.9.8
 
+- Precheck over WinRM/SSH (check mode) when VMware Tools Guest Operations is not available.
+- qcow2 appliance build for HVM (the OVA stays as it is).
 - Import VMDK/OVA as a source.
 - `.nlu` that also updates the appliance layer (last: highest risk).
 
@@ -77,6 +73,7 @@ Low-risk features:
 | 0.13.0 | PostgreSQL DB cutover |
 | 0.14.0 | Nutanix target (only on demand) |
 | Unscheduled | Storage snapshots, Sangfor, parallel data-disk write, ora2pg report |
+| Skipped | QEMU Guest Agent for Linux at convert: no package source offline (2026-11-28) |
 | Skipped | Mode for VMware without API license and read method "SSH from ESXi": no unlicensed ESXi to test on (Azzam, 2026-11-28) |
 
 ## Lab checks still open from 0.9.1 and 0.9.0

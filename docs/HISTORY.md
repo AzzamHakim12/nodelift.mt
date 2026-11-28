@@ -170,3 +170,7 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   SLES 15 got the SLES 11 SATA/e1000 switch; static IP skipped ("2 operating systems"); the agent step saw the VM as off.
   All four go into 0.9.7 (see ROADMAP), with the low-risk features. 0.9.8 holds the lab-dependent items.
 - No unlicensed ESXi is available to test on: the no-license mode and "SSH from ESXi" are skipped (ROADMAP, Skipped).
+- 0.9.7 built: the four lab fixes and their tests (a whole demo job through the API included). QEMU Guest Agent for
+  Linux at convert skipped (no offline package source); precheck over WinRM/SSH and the qcow2 appliance moved to 0.9.8
+  because neither can be proven in a build session.
+

@@ -810,7 +810,7 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
             <Field label="Shutdown timeout (seconds)"><input type="number" min={60} step={30} value={options.shutdownTimeoutSec} onChange={(e) => setOpt('shutdownTimeoutSec', Number(e.target.value))} /></Field>
             <label className="check">
               <input type="checkbox" checked={!!options.ejectCdrom} onChange={(e) => setOpt('ejectCdrom', e.target.checked)} />
-              <span>Eject CD-ROM media before shutdown
+              <span>Eject CD-ROM media after shutdown
                 <span className="muted"> {withMedia.length ? 'The ISO path is written to the job log so it can be mounted again.' : 'None of the selected VMs has CD-ROM media.'}</span></span>
             </label>
             {withMedia.length > 0 && (
@@ -989,7 +989,7 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
             <dt>Static IP</dt><dd>{options.keepStaticIp !== false ? 'Kept on the new NIC' : 'Not carried over (DHCP or set by hand)'}</dd>
             {multiVms.length > 0 && <><dt>Data disks</dt><dd>Written through the HVM host ({vmCount(multiVms.length)}, {multiVms.reduce((t, d) => t + d.disks.length - 1, 0)} disks)</dd></>}
             {slesVms.length > 0 && <><dt>SLES 11</dt><dd>{options.slesConvert !== false ? 'SATA disks and e1000 NIC on the HVM host' : 'Left on VirtIO (will most likely not boot)'}</dd></>}
-            {withMedia.length > 0 && <><dt>CD-ROM</dt><dd>{options.ejectCdrom && !options.dryRun ? `Ejected before shutdown (${vmCount(withMedia.length)})` : `Media in ${vmCount(withMedia.length)}, left as is`}</dd></>}
+            {withMedia.length > 0 && <><dt>CD-ROM</dt><dd>{options.ejectCdrom && !options.dryRun ? `Ejected after shutdown (${vmCount(withMedia.length)})` : `Media in ${vmCount(withMedia.length)}, left as is`}</dd></>}
             <dt>After creation</dt><dd>{options.powerAfter === 'off' ? 'Instance stopped' : 'Instance left on'}</dd>
             <dt>VME agent</dt><dd>{options.vmeAgent === 'auto' ? (options.powerAfter === 'off' ? 'Skipped (instance stopped)' : 'Installed from the worker') : options.vmeAgent === 'script' ? 'Script prepared, run by hand' : 'Off'}</dd>
           </dl>

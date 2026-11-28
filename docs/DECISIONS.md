@@ -204,3 +204,17 @@ Why things are the way they are. Check here before "fixing" something that looks
 - **What the tests cannot cover:** PowerShell does not run in the build session, so the Windows scripts are tested by
   their filled text only. Their first real run is Check only in the lab; it changes nothing in the VM.
 
+## 0.9.7
+
+- **SLES 11 detection:** `guestFullName` (VMware Tools) decides when it names a SUSE release; the configured `guestId`
+  only when Tools gave nothing. vCenter types are often left at an older release after an in-place upgrade.
+- **ISO eject:** after power-off. With the VM off no guest can lock the tray, so vSphere asks nothing. Any question that
+  still comes is answered (Yes, else the default choice) and the eject failure is logged: a paused source VM is worse
+  than an ISO left in a drive that is not migrated anyway.
+- **btrfs roots:** libguestfs lists snapper snapshots (`/.snapshots/N/snapshot`) as roots; they are dropped before the
+  "one operating system" check. Two real systems on one disk still stop the network step.
+- **Agent step:** `justStarted` lets the job's agent run continue when VME's power state still says off right after the
+  host step started the instance; the WinRM/SSH port check and login decide. The Toolkit keeps the strict check.
+- **QEMU Guest Agent for Linux at convert:** skipped. Offline installation needs the package and its dependencies for
+  each distribution and release; virt-v2v also takes them from the guest's repositories.
+

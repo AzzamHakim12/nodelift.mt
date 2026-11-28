@@ -600,8 +600,9 @@ export class VimClient implements WorkerOps, GuestOps {
   async reboot(vmId: string) { await this.invoke('RebootGuest', mo('_this', this.vmRef(vmId))); }
 
   /**
-   * Empty a CD-ROM drive: switch it to a disconnected client device. A Linux guest that locks the tray
-   * makes vSphere ask "override the lock?"; the task waits on that question, so it is answered Yes here.
+   * Empty a CD-ROM drive: switch it to a disconnected client device. The engine calls this with the VM off, where
+   * no guest can lock the tray. If vSphere still asks a question, it is answered Yes; when no Yes choice is found,
+   * the default choice is sent, because an open question keeps the whole VM paused.
    */
   async ejectCdrom(vmId: string, key: string) {
     const [vm] = await this.retrieve('VirtualMachine', ['config.hardware.device'], [this.vmRef(vmId)]);
@@ -623,9 +624,15 @@ export class VimClient implements WorkerOps, GuestOps {
       const question = q?.['runtime.question'];
       if (question?.id !== undefined) {
         const choices = asArr(question.choice?.choiceInfo);
-        const yes = choices.find((c) => /^(yes|ya)$/i.test(txt(c.label) || txt(c.summary))) ?? choices.find((c) => /yes/i.test(txt(c.key)));
-        if (!yes) throw new Error(`vSphere is asking: ${txt(question.text)}. Answer it in the vSphere Client.`);
-        await this.invoke('AnswerVM', `${mo('_this', this.vmRef(vmId))}<questionId>${xmlEsc(txt(question.id))}</questionId><answerChoice>${xmlEsc(txt(yes.key))}</answerChoice>`);
+        const yes = pickYes(choices);
+        const answer = yes ?? choices[Number(txt(question.choice?.defaultIndex)) || 0];
+        if (answer) {
+          await this.invoke('AnswerVM', `${mo('_this', this.vmRef(vmId))}<questionId>${xmlEsc(txt(question.id))}</questionId><answerChoice>${xmlEsc(txt(answer.key))}</answerChoice>`);
+        }
+        if (!yes) {
+          const offered = choices.map((c) => txt(c.label) || txt(c.summary) || txt(c.key)).join(' / ');
+          throw new Error(`vSphere asked "${txt(question.text)}" (choices: ${offered}). Nodelift sent the default answer so the VM is not left paused; the drive may still hold the ISO`);
+        }
       }
       await new Promise((r) => setTimeout(r, 1000));
     }
@@ -638,6 +645,12 @@ export class VimClient implements WorkerOps, GuestOps {
     const line = asArr(r).map(txt).find((l) => l.toLowerCase().startsWith(name.toLowerCase() + '='));
     return line ? line.slice(name.length + 1) : '';
   }
+}
+
+/** The "Yes" choice of a vSphere question, by label, summary or key ("button.yes", "0" with label "Yes"). */
+export function pickYes(choices: X[]): X | undefined {
+  const words = (c: X) => [txt(c.label), txt(c.summary), txt(c.key)].map((w) => w.trim());
+  return choices.find((c) => words(c).some((w) => /^(yes|ya|ok)$/i.test(w) || /(^|\.)yes$/i.test(w)));
 }
 
 /** Per disk key: multi-writer sharing on the backing, and bus sharing on its SCSI controller. */

@@ -154,4 +154,9 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   FM-WS2019-migrated: WinRM 5985 answered, login failed with "unsupported hash type md4". Cause: OpenSSL 3 on the
   appliance; Azzam's own Go tool works because Go has its own MD4. Fixed in 0.9.4 with a reproduced test.
 - Releases are kept on the laptop in `C:\Users\azzam\nodelift-releases\<version>`, keys separately in `nodelift-keys`.
+- 0.9.4 in the lab: MD4 fix confirmed (login as Administrator worked). Next stop: "cannot reach 10.12.130.169 on port
+  443", but from the VM `Test-NetConnection` was True and `/ping` gave 200. Our bug: the Windows check never got its port.
+  Azzam: "make no mistake". 0.9.5 fixes it, makes every template strict, makes reinstall safe (the VM already had a
+  stopped agent), and adds tests that run the bash scripts. The Windows scripts were not run here; Check only in the lab
+  is the first real run.
 

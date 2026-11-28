@@ -1,5 +1,5 @@
 # Nodelift: checks before installing the VME agent. Prints KEY=VALUE lines. PowerShell 2.0 safe.
-# __HOST__ and __PORT__ are the Manager's Appliance URL host and port, filled in by the worker.
+# The worker fills in the Manager's Appliance URL host and port on the next two lines.
 $m = '__HOST__'
 $p = __PORT__
 "PS=" + $PSVersionTable.PSVersion.Major
@@ -16,7 +16,8 @@ $tcp = 'no'
 try {
   $c = New-Object Net.Sockets.TcpClient
   $a = $c.BeginConnect($m, $p, $null, $null)
-  if ($a.AsyncWaitHandle.WaitOne(5000) -and $c.Connected) { $tcp = 'yes' }
+  # EndConnect throws when the connection was refused, so only a real connection sets yes.
+  if ($a.AsyncWaitHandle.WaitOne(5000, $false)) { $c.EndConnect($a); $tcp = 'yes' }
   $c.Close()
 } catch {}
 "TCP=" + $tcp

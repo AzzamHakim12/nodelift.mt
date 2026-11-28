@@ -190,4 +190,13 @@ Why things are the way they are. Check here before "fixing" something that looks
   version (`__APP_VERSION__`); when `/api/status` reports another one, a notice offers a reload.
 - **Tests:** `npm test` builds the server and runs `server/test/*.test.mjs` with node:test against the built files. No
   test framework dependency.
+- **0.9.5, script templates:** placeholders are replaced as whole lines (`$p = __PORT__`), each must occur exactly once,
+  and any `__NAME__` left afterwards stops the run (`fillTemplate` in `agent.ts`). Comments never name a placeholder.
+  The 0.9.4 bug (first match in a comment) cannot come back silently: `npm test` fills every template and fails on
+  leftovers.
+- **0.9.5, reinstall:** an existing agent is removed first, by its uninstall entry, else through `Win32_Product` like
+  VME's own script. If the service is still there after 30 s the install stops: `msiexec /i` over an existing product
+  would only repair it and keep the old apiKey.
+- **What the tests cannot cover:** PowerShell does not run in the build session, so the Windows scripts are tested by
+  their filled text only. Their first real run is Check only in the lab; it changes nothing in the VM.
 

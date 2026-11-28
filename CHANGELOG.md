@@ -2,6 +2,17 @@
 
 Versions before 0.6.0 were not recorded here.
 
+## 0.9.5
+- Fixed: the Windows agent check always reported "The VM cannot reach the Manager on port 443". The port
+  was never filled into the check script (the first match of its placeholder sat in a comment), so the
+  install stopped before it began. The check now also confirms the connection with EndConnect.
+- Script templates are filled line by line and refuse to run with any value left unfilled.
+- Reinstall over an existing agent: when the uninstall entry is missing, the old agent is removed through
+  WMI (as VME's own script does); if it cannot be removed, the install stops with a clear message instead
+  of repairing the old agent with its old key.
+- Tests: the filled templates, and the Linux check and install scripts run for real against local fake
+  servers (13 tests).
+
 ## 0.9.4
 - Fixed: WinRM login from the worker failed with "unsupported hash type md4" on Ubuntu 22.04/24.04 (OpenSSL 3
   disables MD4, which NTLM needs). The WinRM helper now carries its own MD4 and uses it only when OpenSSL has

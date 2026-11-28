@@ -48,21 +48,40 @@ function tcpOpen(host: string, port: number, ms = 5000): Promise<boolean> {
 
 const psq = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
+/**
+ * Fills a script template. Each key is a whole line that must occur exactly once; a placeholder left anywhere
+ * afterwards is an error, so a template change can never ship a script with an unfilled value.
+ */
+export function fillTemplate(template: string, lines: Record<string, string>): string {
+  let out = template;
+  for (const [line, value] of Object.entries(lines)) {
+    const found = out.split(line).length - 1;
+    if (found !== 1) throw new Error(`Script template: "${line}" found ${found} times, expected once.`);
+    out = out.replace(line, () => value);
+  }
+  const left = /__[A-Z0-9]+__/.exec(out);
+  if (left) throw new Error(`Script template: ${left[0]} was not filled in.`);
+  return out;
+}
+
 /** The install script for one server, with its apiKey in it. Also served as "Download agent script". */
 export function agentScript(os: 'windows' | 'linux', manager: string, apiKey: string): { name: string; body: string } {
   if (os === 'windows') {
     const t = fs.readFileSync(path.join(SCRIPTS, 'vme-agent-install.ps1'), 'utf8');
-    return { name: 'nodelift-agent-install.ps1', body: t.replace("'__MANAGER__'", psq(manager)).replace("'__APIKEY__'", psq(apiKey)).replace("'__MSI__'", psq(AGENT_MSI)) };
+    return { name: 'nodelift-agent-install.ps1', body: fillTemplate(t, {
+      "$Manager = '__MANAGER__'": `$Manager = ${psq(manager)}`, "$ApiKey = '__APIKEY__'": `$ApiKey = ${psq(apiKey)}`, "$Msi = '__MSI__'": `$Msi = ${psq(AGENT_MSI)}`,
+    }) };
   }
   const t = fs.readFileSync(path.join(SCRIPTS, 'vme-agent-install.sh'), 'utf8');
-  return { name: 'nodelift-agent-install.sh', body: t.replace('M=__MANAGER__', `M=${shq(manager)}`).replace('K=__APIKEY__', `K=${shq(apiKey)}`) };
+  return { name: 'nodelift-agent-install.sh', body: fillTemplate(t, { 'M=__MANAGER__': `M=${shq(manager)}`, 'K=__APIKEY__': `K=${shq(apiKey)}` }) };
 }
 
-function probeScript(os: 'windows' | 'linux', host: string, port: number) {
+export function probeScript(os: 'windows' | 'linux', host: string, port: number) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Bad Manager port: ${port}`);
   if (os === 'windows') {
-    return fs.readFileSync(path.join(SCRIPTS, 'vme-agent-probe.ps1'), 'utf8').replace("'__HOST__'", psq(host)).replace('__PORT__', String(port));
+    return fillTemplate(fs.readFileSync(path.join(SCRIPTS, 'vme-agent-probe.ps1'), 'utf8'), { "$m = '__HOST__'": `$m = ${psq(host)}`, '$p = __PORT__': `$p = ${port}` });
   }
-  return fs.readFileSync(path.join(SCRIPTS, 'vme-agent-probe.sh'), 'utf8').replace('m=__HOST__', `m=${shq(host)}`).replace('p=__PORT__', `p=${port}`);
+  return fillTemplate(fs.readFileSync(path.join(SCRIPTS, 'vme-agent-probe.sh'), 'utf8'), { 'm=__HOST__': `m=${shq(host)}`, 'p=__PORT__': `p=${port}` });
 }
 
 const kv = (out: string) => Object.fromEntries(out.split(/\r?\n/).map((l) => /^([A-Z0-9]+)=(.*)$/.exec(l.trim())).filter((x): x is RegExpExecArray => !!x).map((x) => [x[1], x[2].trim()]));

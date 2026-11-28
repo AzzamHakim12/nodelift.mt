@@ -1,6 +1,6 @@
 #!/bin/bash
 # Nodelift: checks before installing the VME agent. Prints KEY=VALUE lines. Bash 3.2 safe.
-# __HOST__ and __PORT__ are the Manager's Appliance URL host and port, filled in by the worker.
+# The worker fills in the Manager's Appliance URL host and port on the next two lines.
 m=__HOST__
 p=__PORT__
 echo "OS=$( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -sr)"

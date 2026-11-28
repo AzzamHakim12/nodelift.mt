@@ -1,6 +1,6 @@
 #!/bin/bash
 # Nodelift: installs the HPE VME (Morpheus) Linux agent with the install script the Manager serves for this VM.
-# The worker fills in __MANAGER__ and __APIKEY__ and removes this file after the run.
+# The worker fills in the Manager URL and the server's apiKey below, and removes this file after the run.
 # Ends with RESULT=ok or RESULT=fail:<reason>. Bash 3.2 safe. Runs as root.
 M=__MANAGER__
 K=__APIKEY__

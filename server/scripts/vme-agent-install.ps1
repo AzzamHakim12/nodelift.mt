@@ -1,5 +1,5 @@
 # Nodelift: installs the HPE VME (Morpheus) Windows agent, the same way the script from VME Manager does.
-# The worker fills in __MANAGER__, __APIKEY__ and __MSI__ and removes this file from the VM after the run.
+# The worker fills in the Manager URL, the server's apiKey and the MSI name below, and removes this file after the run.
 # Ends with RESULT=ok or RESULT=fail:<reason>. PowerShell 2.0 safe.
 $Manager = '__MANAGER__'
 $ApiKey = '__APIKEY__'
@@ -27,6 +27,14 @@ if (Get-Service $Svc -ErrorAction SilentlyContinue) {
   $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
   $old = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $Svc } | Select-Object -First 1
   if ($old) { Start-Process msiexec.exe -Wait -ArgumentList @('/x', $old.PSChildName, '/qn', '/norestart') | Out-Null }
+  else {
+    # No uninstall entry: WMI is slow but finds every MSI product. Without a clean removal, msiexec /i would only
+    # repair the old agent and keep its old apiKey.
+    $wmi = Get-WmiObject -Class Win32_Product -Filter "Name='$Svc'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($wmi) { $wmi.Uninstall() | Out-Null }
+  }
+  for ($i = 0; $i -lt 10 -and (Get-Service $Svc -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 3 }
+  if (Get-Service $Svc -ErrorAction SilentlyContinue) { Finish $false "The old agent could not be removed. Uninstall '$Svc' in Programs and Features, then run the install again." }
 }
 
 $log = Join-Path $dir 'install.log'

@@ -85,8 +85,8 @@ Lab checks for 0.9.8: the agent step on a DHCP VM without QEMU Guest Agent now s
 
 Lab checks for 0.9.9:
 - Deploy the OVA in vCenter (first OVA since 0.8.x): console, password, work disk, a test job.
-- The qcow2 as a VME virtual image (UEFI) with a second disk: boot, console network, work disk, a job with Stream or
-  Export.
+- The qcow2 as a VME virtual image (UEFI) with a second disk: console network, password, web interface, a job with
+  Stream or Export. (Booted in QEMU with UEFI and virtio to the password screen in the build session.)
 - Precheck over SSH and WinRM on a VM with Guest Operations disabled (`guest.commands.enabled = "FALSE"` in its
   advanced settings).
 

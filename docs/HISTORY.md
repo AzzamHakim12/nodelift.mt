@@ -188,6 +188,9 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   shows, but its advice lines did not reach the job log (fixed in 0.9.9). The 0.0.0.0 and API timeout paths were not
   hit. GitHub releases v0.9.1 to v0.9.8 created with `create-releases.ps1` (0.9.4 onwards carry the files).
 - No OVA had been built since 0.8.x and none is on GitHub. Azzam: OVA and qcow2 in 0.9.9.
-- 0.9.9 built: kit advice in the log, precheck over WinRM/SSH (check only), qcow2 next to the OVA. The appliance build
-  ran in the session with a repacked Node 22 and the session CA (`--ca-cert`); booting either image needs the lab.
+- 0.9.9 built: kit advice in the log, precheck over WinRM/SSH (check only), qcow2 next to the OVA. The appliance was
+  built in the session from the 0.9.9 release package (Node 22 repacked without the session's npm settings, the session
+  CA through `--ca-cert`; checked afterwards that no session CA stayed in the image). The qcow2 booted in QEMU (q35,
+  UEFI, virtio disk and NIC) to the console's password screen and formatted the second disk. Not tested: the OVA in
+  vCenter, the qcow2 on real HVM, the web interface after the password.
 

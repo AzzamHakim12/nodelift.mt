@@ -58,6 +58,14 @@ download script), network check from the server's interfaces, estimate by used d
 
 ## Batch 0.9.8
 
+Fixes first:
+- A short loss of the VME API while waiting for the instance must not fail the job. Since 0.9.0 the error text is turned
+  into status "unreachable (...)", then matched against `fail|error|denied`; "Connect Timeout Error" matched
+  (FM-TestSUSE, 2026-11-28, Resume worked). Only a status reported by VME may fail the step; a test with that exact text.
+- Precheck kit wording: "you can skip guest tools in the migration plan" refers to VME's own migration plan; say what
+  to do instead (register SUSE or add the installation media as a repository).
+
+Features:
 - Precheck over WinRM/SSH (check mode) when VMware Tools Guest Operations is not available.
 - qcow2 appliance build for HVM (the OVA stays as it is).
 - Import VMDK/OVA as a source.

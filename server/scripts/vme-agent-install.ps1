@@ -5,7 +5,11 @@ $Manager = '__MANAGER__'
 $ApiKey = '__APIKEY__'
 $Msi = '__MSI__'
 $Svc = 'Morpheus Windows Agent'
-function Finish($ok, $msg) { if ($ok) { 'RESULT=ok' } else { "RESULT=fail:$msg" }; exit 0 }
+function Finish($ok, $msg) {
+  Remove-Item (Join-Path $env:ProgramData 'nodelift-agent\MorpheusAgentSetup.msi') -Force -ErrorAction SilentlyContinue
+  if ($ok) { 'RESULT=ok' } else { "RESULT=fail:$msg" }
+  exit 0
+}
 
 [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072 }
@@ -25,14 +29,12 @@ if (Get-Service $Svc -ErrorAction SilentlyContinue) {
   'An agent is already installed: removing it first'
   Stop-Service $Svc -Force -ErrorAction SilentlyContinue
   $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-  $old = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $Svc } | Select-Object -First 1
-  if ($old) { Start-Process msiexec.exe -Wait -ArgumentList @('/x', $old.PSChildName, '/qn', '/norestart') | Out-Null }
-  else {
-    # No uninstall entry: WMI is slow but finds every MSI product. Without a clean removal, msiexec /i would only
-    # repair the old agent and keep its old apiKey.
-    $wmi = Get-WmiObject -Class Win32_Product -Filter "Name='$Svc'" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($wmi) { $wmi.Uninstall() | Out-Null }
-  }
+  # Only the uninstall entries in the registry: Win32_Product would make Windows re-check every MSI product on the VM.
+  $old = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Morpheus*Agent*' -and $_.PSChildName -like '{*}' } | Select-Object -First 1
+  if (-not $old) { Finish $false "An old agent is installed but its uninstall entry was not found. Uninstall '$Svc' in Programs and Features, then run the install again." }
+  "Removing $($old.DisplayName) $($old.DisplayVersion)"
+  $un = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', $old.PSChildName, '/qn', '/norestart')
+  "msiexec uninstall exit code: $($un.ExitCode)"
   for ($i = 0; $i -lt 10 -and (Get-Service $Svc -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 3 }
   if (Get-Service $Svc -ErrorAction SilentlyContinue) { Finish $false "The old agent could not be removed. Uninstall '$Svc' in Programs and Features, then run the install again." }
 }

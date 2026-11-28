@@ -194,9 +194,13 @@ Why things are the way they are. Check here before "fixing" something that looks
   and any `__NAME__` left afterwards stops the run (`fillTemplate` in `agent.ts`). Comments never name a placeholder.
   The 0.9.4 bug (first match in a comment) cannot come back silently: `npm test` fills every template and fails on
   leftovers.
-- **0.9.5, reinstall:** an existing agent is removed first, by its uninstall entry, else through `Win32_Product` like
-  VME's own script. If the service is still there after 30 s the install stops: `msiexec /i` over an existing product
-  would only repair it and keep the old apiKey.
+- **0.9.5/0.9.6, reinstall:** an existing agent is removed first, by its MSI uninstall entry in the registry only.
+  `Win32_Product` (which VME's own script uses) is avoided: reading it makes Windows re-check, and possibly repair, every
+  MSI product on the VM. No entry, or the service still there after 30 s: the install stops. `msiexec /i` over an
+  existing product would only repair it and keep the old apiKey.
+- **0.9.6, WinRM command length:** pywinrm sends each PowerShell command as UTF-16 base64, about 2.7 times its length;
+  Windows refuses command lines over 8191 characters. Uploads go in 2000-character pieces (about 5600 on the line) and
+  `winrm-run.py` refuses any command that would exceed 8000. `npm test` measures this with the real pywinrm encoding.
 - **What the tests cannot cover:** PowerShell does not run in the build session, so the Windows scripts are tested by
   their filled text only. Their first real run is Check only in the lab; it changes nothing in the VM.
 

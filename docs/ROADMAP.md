@@ -1,15 +1,21 @@
 # Roadmap
 
-Current release: **0.9.5** (Windows agent check port fix, strict script templates, safe reinstall), on top of 0.9.4
-(WinRM MD4 fix, reload notice, `npm test`), 0.9.3 (HVM-only agent list), 0.9.2 (VME agent) and 0.9.1 (signed updates).
+Current release: **0.9.6** (WinRM upload command length fix, reinstall without Win32_Product), on top of 0.9.5 (Windows
+check port fix, strict templates), 0.9.4 (WinRM MD4 fix, reload notice, `npm test`), 0.9.3 (HVM-only agent list),
+0.9.2 (VME agent) and 0.9.1 (signed updates).
 Details in CHANGELOG.md. Every batch needs Azzam's go-ahead.
+
+## Done in 0.9.6
+
+Lab (0.9.5): every check passed, then the install upload failed with "The command line is too long". Upload pieces
+fixed and measured with the real pywinrm encoding; reinstall no longer touches Win32_Product. Feature batch moves to 0.9.7.
 
 ## Done in 0.9.5
 
 Lab on FM-WS2019-migrated (0.9.4): login worked, then the check said the VM could not reach the Manager on 443, while
 `Test-NetConnection` from the VM said True. Cause: the port placeholder in the Windows check was never filled. Fixed,
 templates made strict, reinstall made safe, tests run the bash scripts for real. The Windows scripts could not be run
-here (no PowerShell in the session); the lab Check only run is their test. Feature batch moves to 0.9.6.
+here (no PowerShell in the session); the lab Check only run is their test. Feature batch moved on (now 0.9.7).
 
 ## Done in 0.9.4
 
@@ -39,7 +45,7 @@ download script), network check from the server's interfaces, estimate by used d
 - OVA build on the EFI host with the repo's `build-ova.sh` (no local edit needed any more).
 - First signed `.nlu` (0.9.2) installed from the System page, then Restore.
 
-## Next batch: 0.9.6 (moved from 0.9.2)
+## Next batch: 0.9.7 (moved from 0.9.2)
 
 - Precheck over WinRM/SSH as an automatic fallback when VMware Tools Guest Operations is not available.
 - Mode for VMware without API license (ESXi free or expired): manual shutdown and manual static IP.
@@ -50,7 +56,7 @@ download script), network check from the server's interfaces, estimate by used d
 
 | Version | Content |
 |---|---|
-| 0.9.6 | The items above, qcow2 appliance, Import VMDK/OVA source, regression tests, `.nlu` that also updates the appliance layer |
+| 0.9.7 | The items above, qcow2 appliance, Import VMDK/OVA source, regression tests, `.nlu` that also updates the appliance layer |
 | 0.10.0 | New UI framework (draft first) and warm migration |
 | 0.11.0 | Proxmox source |
 | 0.12.0 | Nutanix source |

@@ -159,4 +159,8 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   Azzam: "make no mistake". 0.9.5 fixes it, makes every template strict, makes reinstall safe (the VM already had a
   stopped agent), and adds tests that run the bash scripts. The Windows scripts were not run here; Check only in the lab
   is the first real run.
+- 0.9.5 in the lab: all checks passed (port 443 now right), then "WinRM: The command line is too long" while uploading
+  the install script. Cause: 4000-character upload pieces grow to 10895 on the command line (limit 8191); it hid behind
+  the small check script. Fixed in 0.9.6 and measured in a test with the real pywinrm. Also dropped Win32_Product from the
+  reinstall path (it makes Windows re-check every MSI product). Multi-disk check After on Windows had the same upload bug.
 

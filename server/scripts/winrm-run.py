@@ -13,6 +13,8 @@ import struct
 import sys
 
 DIR = r'C:\Windows\Temp\nodelift'
+CMD_LIMIT = 8000   # Windows allows 8191 characters on a command line
+CHUNK = 2000
 
 
 class MD4:
@@ -99,6 +101,10 @@ def main():
                       auth=(cfg['username'], cfg['password']), transport='ntlm', message_encryption='auto')
 
     def ps(cmd):
+        # run_ps sends "powershell -encodedcommand <base64 of UTF-16>", about 2.7 times the length of cmd; Windows
+        # refuses a command line over 8191 characters.
+        if 27 + 4 * ((len(cmd.encode('utf_16_le')) + 2) // 3) > CMD_LIMIT:
+            raise RuntimeError(f'Nodelift built a WinRM command of {len(cmd)} characters, too long for Windows.')
         r = s.run_ps(cmd)
         if r.status_code != 0:
             raise RuntimeError((r.std_err or r.std_out).decode('utf-8', 'replace').strip()[-600:])
@@ -117,9 +123,9 @@ def main():
         return {'ok': False, 'kind': kind, 'error': msg}
     try:
         data = cfg['script_b64']
-        # Base64 is safe inside single quotes; 4000 characters keep each command well under the command-line limit.
-        for i in range(0, len(data), 4000):
-            ps(f"Add-Content -Path '{dest}.b64' -Value '{data[i:i + 4000]}' -NoNewline")
+        # Base64 is safe inside single quotes. A 2000-character piece becomes a command line of about 5600 characters.
+        for i in range(0, len(data), CHUNK):
+            ps(f"Add-Content -Path '{dest}.b64' -Value '{data[i:i + CHUNK]}' -NoNewline")
         ps(f"[IO.File]::WriteAllBytes('{dest}', [Convert]::FromBase64String([IO.File]::ReadAllText('{dest}.b64'))); Remove-Item '{dest}.b64' -Force")
         args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', dest] + [str(a) for a in cfg.get('args', [])]
         r = s.run_cmd('powershell.exe', args)

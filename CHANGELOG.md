@@ -2,6 +2,16 @@
 
 Versions before 0.6.0 were not recorded here.
 
+## 0.9.6
+- Fixed: running a script over WinRM failed with "The command line is too long" once the script was
+  larger than about 2 KB (the agent install, Multi-disk check After on Windows). Each upload piece became a
+  command line of 10895 characters after pywinrm's UTF-16 base64 encoding; Windows allows 8191. Pieces are
+  now 2000 characters (about 5600 on the command line), and a longer command is refused before it is sent.
+- Reinstall over an old agent no longer uses Win32_Product (reading it makes Windows re-check every MSI
+  product on the VM). Only the uninstall entry in the registry is used; without one, the install stops and
+  says to uninstall by hand. The downloaded MSI is removed on every exit.
+- Tests: WinRM uploads of 300 B, 3.7 KB and 60 KB through the real pywinrm encoding (16 tests).
+
 ## 0.9.5
 - Fixed: the Windows agent check always reported "The VM cannot reach the Manager on port 443". The port
   was never filled into the check script (the first match of its placeholder sat in a comment), so the

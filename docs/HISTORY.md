@@ -193,4 +193,14 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   CA through `--ca-cert`; checked afterwards that no session CA stayed in the image). The qcow2 booted in QEMU (q35,
   UEFI, virtio disk and NIC) to the console's password screen and formatted the second disk. Not tested: the OVA in
   vCenter, the qcow2 on real HVM, the web interface after the password.
+- 2026-11-29 lab: OVA 0.9.9 on GitHub Releases (files had to be split for the chat limit, joined with PowerShell and
+  checked against SHA256SUMS; the signed `.nlu` on GitHub verified). qcow2 on VME: first failed (Custom Plan without
+  Memory), then hung in SeaBIOS (UEFI not set on the image), then booted with UEFI, DHCP, web running. VME stayed
+  "waiting for network" (no qemu-guest-agent in the image). Worker page showed a red "not found" box, which is expected
+  on HVM but reads as an error. A job (FM-TestSUSE, DHCP) from this worker finished with Export in 35 min; the kit advice
+  lines now show in the log; the agent step stopped cleanly with "no usable IP address" (0.9.8 fix seen in the lab).
+  The qcow2 was 7.6 GiB because compression was off on the new worker.
+- Security check on request: npm audit found fast-xml-parser (critical) and body-parser (high); the web runs on plain
+  HTTP; no login limit; no security headers; self-signed TLS accepted without pinning. Node 22.23.5, socket.io-parser and
+  engine.io already carry the 2026 fixes. Azzam: all into 0.9.10, plus HTTPS on 443 so the address needs no port.
 

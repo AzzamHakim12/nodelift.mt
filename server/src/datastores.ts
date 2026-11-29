@@ -35,12 +35,38 @@ export function mountInfo(dir: string): { mounted: boolean; source?: string; fst
   return { mounted: false };
 }
 
+/**
+ * Shares are mounted only under /mnt, /media, /srv or the work folder. A share mounted over a program or service
+ * folder could replace what runs as root, so symlinks are resolved before the check.
+ */
+export function mountRootProblem(p: string): string | null {
+  let r = path.resolve(p);
+  try {
+    let existing = r;
+    while (!fs.existsSync(existing)) existing = path.dirname(existing);
+    r = path.join(fs.realpathSync(existing), path.relative(existing, r));
+  } catch { /* checked as written */ }
+  const work = path.resolve(config.workDir);
+  const roots = ['/mnt', '/media', '/srv', work, '/var/lib/vme-migrator/work'];
+  if (roots.some((x) => r === x || r.startsWith(`${x}/`))) return null;
+  return `Mount shares under /mnt, /media or /srv, or at the work folder ${work}; ${r} is not allowed.`;
+}
+
+/** Unmount only network shares in the allowed places, never a system mount. */
+export function unmountProblem(mountPath: string): string | null {
+  const m = mountInfo(mountPath);
+  if (!m.mounted) return null;
+  if (!/^(nfs4?|cifs|smb3)$/.test(m.fstype ?? '')) return `${mountPath} is not an NFS or SMB share.`;
+  return mountRootProblem(mountPath);
+}
+
 export function validateAccess(a: DatastoreAccess): string | null {
   if (!a.datastore) return 'The datastore name is empty.';
   if (!['vcenter', 'mount'].includes(a.mode)) return 'Unknown read mode.';
   if (a.mode === 'mount') {
     if (!a.mountPath || !path.isAbsolute(a.mountPath)) return 'The mount path must be absolute, for example /mnt/nfs-ds01.';
-    if (['/', '/etc', '/usr', '/var', '/home', '/root', '/opt'].includes(path.resolve(a.mountPath))) return 'The mount path cannot be a system folder.';
+    const where = mountRootProblem(a.mountPath);
+    if (where) return where;
     if (a.nfsSource && !/^[\w.-]+:\/.+/.test(a.nfsSource)) return 'The NFS source must look like server:/export, for example 10.10.1.20:/vol/nfs_ds01.';
     if (a.mountOptions && !/^[\w=,.-]+$/.test(a.mountOptions)) return 'Mount options may only contain letters, digits, commas, dots, = and -.';
   }
@@ -48,11 +74,11 @@ export function validateAccess(a: DatastoreAccess): string | null {
 }
 
 export function mountCommand(a: DatastoreAccess) {
-  return `sudo mkdir -p ${a.mountPath} && sudo mount -t nfs -o ${a.mountOptions || DEFAULT_NFS_OPTIONS} ${a.nfsSource} ${a.mountPath}`;
+  return `sudo mkdir -p ${a.mountPath} && sudo mount -t nfs -o ${a.mountOptions || DEFAULT_NFS_OPTIONS},nosuid,nodev ${a.nfsSource} ${a.mountPath}`;
 }
 
 export function fstabLine(a: DatastoreAccess) {
-  return `${a.nfsSource} ${a.mountPath} nfs ${a.mountOptions || DEFAULT_NFS_OPTIONS},_netdev 0 0`;
+  return `${a.nfsSource} ${a.mountPath} nfs ${a.mountOptions || DEFAULT_NFS_OPTIONS},nosuid,nodev,_netdev 0 0`;
 }
 
 const isRoot = () => typeof process.getuid === 'function' && process.getuid() === 0;
@@ -84,7 +110,7 @@ export async function mountNfs(a: DatastoreAccess, purpose: 'source' | 'work' = 
   }
   fs.mkdirSync(a.mountPath, { recursive: true });
   try {
-    await run('mount', ['-v', '-t', 'nfs', '-o', `${opts},retry=0`, a.nfsSource, a.mountPath], { timeout: 45_000 });
+    await run('mount', ['-v', '-t', 'nfs', '-o', `${opts},nosuid,nodev,retry=0`, a.nfsSource, a.mountPath], { timeout: 45_000 });
     return { ok: true, message: `${a.nfsSource} mounted at ${a.mountPath} (${purpose === 'source' ? 'read-only' : 'read-write'}).`, command };
   } catch (e) {
     const ex = e as { stderr?: string; stdout?: string; killed?: boolean; signal?: string; message: string };
@@ -107,6 +133,8 @@ function describeNfsError(out: string, timedOut: boolean): string {
 export async function unmountNfs(a: DatastoreAccess): Promise<{ ok: boolean; message: string }> {
   if (config.mock) return { ok: true, message: 'Unmount (simulated).' };
   if (!mountInfo(a.mountPath).mounted) return { ok: true, message: 'Not mounted.' };
+  const bad = unmountProblem(a.mountPath);
+  if (bad) return { ok: false, message: bad };
   if (!isRoot()) return { ok: false, message: `Run on the worker: sudo umount ${a.mountPath}` };
   try {
     await run('umount', [a.mountPath], { timeout: 60_000 });

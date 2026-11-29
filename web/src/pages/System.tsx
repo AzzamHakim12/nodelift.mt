@@ -8,7 +8,7 @@ interface UpdateStatus { state: 'idle' | 'starting' | 'running' | 'done' | 'fail
 interface HistoryEntry { at: string; mode: 'install' | 'rollback'; from: string; to: string; result: string; message?: string }
 interface BackupEntry { id: string; version: string; createdAt: string; sizeBytes: number }
 interface CertInfo { subject: string; issuer: string; validFrom: string; validTo: string; fingerprint: string; names: string; selfSigned: boolean }
-interface TlsInfo { enabled: boolean; listening: { https: boolean; httpsPort: number; httpPort: number }; cert: CertInfo | null }
+interface TlsInfo { enabled: boolean; listening: { https: boolean; httpsPort: number; httpPort: number; reason?: string }; cert: CertInfo | null }
 interface SystemInfo { version: string; node: string; keys: string[]; pending: BundleInfo | null; status: UpdateStatus; history: HistoryEntry[]; backups: BackupEntry[]; jobsRunning: boolean }
 
 const STEPS: Record<'install' | 'rollback', Array<[string, string]>> = {
@@ -272,7 +272,8 @@ function CertPanel() {
       )}
       {tls?.enabled && !tls.listening.https && (
         <Notice tone="warn" title="HTTPS did not start">
-          The server log says why (<code>journalctl -u vme-migrator</code>): usually port {port} is taken by another program. Until then the web interface runs on plain HTTP port {tls.listening.httpPort}.
+          {tls.listening.reason ?? `Port ${port} could not be used.`} Until this is fixed the web interface runs on plain HTTP port {tls.listening.httpPort}; the
+          server log has the detail (<code>journalctl -u vme-migrator</code>).
         </Notice>
       )}
       {tls?.enabled && tls.listening.https && tls.cert && (

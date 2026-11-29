@@ -101,16 +101,25 @@ function readCookie(header: string | undefined, name: string) {
   return header?.split(';').map((c) => c.trim().split('=')).find(([k]) => k === name)?.[1];
 }
 
-function validSession(token: string | undefined) {
-  if (!authEnabled) return true;
+// Over HTTPS the cookie has its own name: browsers refuse a plain-HTTP cookie that would replace a Secure one with the
+// same name, which left the login page looping after switching a worker between HTTPS and HTTP (lab, 0.9.10).
+const COOKIE_HTTP = 'vmm_session';
+const COOKIE_HTTPS = '__Host-vmm_session';
+
+function validToken(token: string | undefined) {
   if (!token) return false;
   const exp = sessions.get(token);
-  if (!exp || exp < Date.now()) { if (token) sessions.delete(token); return false; }
+  if (!exp || exp < Date.now()) { sessions.delete(token); return false; }
   return true;
 }
 
+function validSession(cookieHeader: string | undefined) {
+  if (!authEnabled) return true;
+  return [readCookie(cookieHeader, COOKIE_HTTPS), readCookie(cookieHeader, COOKIE_HTTP)].some(validToken);
+}
+
 function requireAuth(req: Request, res: Response, next: NextFunction) {
-  if (validSession(readCookie(req.headers.cookie, 'vmm_session'))) return next();
+  if (validSession(req.headers.cookie)) return next();
   res.status(401).json({ error: 'Not signed in' });
 }
 
@@ -129,12 +138,11 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
-  if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   next();
 });
 
 io.use((socket, next) => {
-  if (validSession(readCookie(socket.handshake.headers.cookie, 'vmm_session'))) return next();
+  if (validSession(socket.handshake.headers.cookie)) return next();
   next(new Error('unauthorized'));
 });
 
@@ -159,7 +167,8 @@ const LOGIN_LIMIT = 5;
 const LOGIN_WINDOW_MS = 15 * 60_000;
 const loginFails = new Map<string, { count: number; last: number }>();
 const clientAddr = (req: Request) => (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
-const cookieFlags = (req: Request) => `HttpOnly; SameSite=Strict; Path=/${req.secure ? '; Secure' : ''}`;
+const cookieFor = (req: Request, value: string, maxAge: number) =>
+  `${req.secure ? COOKIE_HTTPS : COOKIE_HTTP}=${value}; HttpOnly; SameSite=Strict; Path=/${req.secure ? '; Secure' : ''}; Max-Age=${maxAge}`;
 
 app.post('/api/login', h(async (req, res) => {
   const addr = clientAddr(req);
@@ -185,19 +194,18 @@ app.post('/api/login', h(async (req, res) => {
   loginFails.delete(addr);
   const token = crypto.randomBytes(32).toString('hex');
   sessions.set(token, Date.now() + SESSION_MS);
-  res.setHeader('Set-Cookie', `vmm_session=${token}; ${cookieFlags(req)}; Max-Age=${SESSION_MS / 1000}`);
+  res.setHeader('Set-Cookie', cookieFor(req, token, SESSION_MS / 1000));
   return { ok: true };
 }));
 
 app.post('/api/logout', (req, res) => {
-  const t = readCookie(req.headers.cookie, 'vmm_session');
-  if (t) sessions.delete(t);
-  res.setHeader('Set-Cookie', `vmm_session=; ${cookieFlags(req)}; Max-Age=0`);
+  for (const name of [COOKIE_HTTPS, COOKIE_HTTP]) { const t = readCookie(req.headers.cookie, name); if (t) sessions.delete(t); }
+  res.setHeader('Set-Cookie', req.secure ? [cookieFor(req, '', 0), `${COOKIE_HTTP}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`] : cookieFor(req, '', 0));
   res.json({ ok: true });
 });
 
 app.get('/api/session', (req, res) => {
-  res.json({ authenticated: validSession(readCookie(req.headers.cookie, 'vmm_session')), authEnabled, version: APP_VERSION, mock: config.mock });
+  res.json({ authenticated: validSession(req.headers.cookie), authEnabled, version: APP_VERSION, mock: config.mock });
 });
 
 app.use('/api', requireAuth);
@@ -235,10 +243,15 @@ app.put('/api/sources/:id', h(async (req) => {
     kind: b.kind === 'esxi' ? 'esxi' : 'vcenter',
     host: String(b.host ?? '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, ''),
     username: String(b.username ?? '').trim(),
-    password: b.password || prev?.password || '',
+    password: b.password || '',
     allowSelfSigned: !!b.allowSelfSigned,
     hostAlias: b.hostAlias ? String(b.hostAlias).trim() : undefined,
   };
+  // A saved password is reused only for the same host: it is never sent to a host someone just typed in.
+  if (!conn.password && prev) {
+    if (prev.host.toLowerCase() !== conn.host.toLowerCase()) throw new Error('The host changed: enter the password again.');
+    conn.password = prev.password;
+  }
   if (!conn.host || !conn.username || !conn.password) throw new Error('Host, username and password are required');
   const dup = store.listSources().find((s) => s.id !== id && s.host.toLowerCase() === conn.host.toLowerCase());
   if (dup) throw new Error(`${conn.host} is already registered.`);
@@ -262,11 +275,21 @@ app.put('/api/connections/vme', h(async (req) => {
   const conn: VmeConnection = {
     url: String(b.url ?? '').replace(/\/+$/, ''),
     authMode: b.authMode === 'password' ? 'password' : 'token',
-    token: b.token || (b.authMode !== 'password' ? prev?.token : undefined),
+    token: b.token || undefined,
     username: b.username,
-    password: b.password || (b.authMode === 'password' ? prev?.password : undefined),
+    password: b.password || undefined,
     allowSelfSigned: !!b.allowSelfSigned,
   };
+  // The saved token or password is reused only for the same Manager URL.
+  const sameUrl = !!prev && prev.url.replace(/\/+$/, '').toLowerCase() === conn.url.toLowerCase();
+  if (conn.authMode === 'token' && !conn.token) {
+    if (prev?.token && !sameUrl) throw new Error('The VME Manager URL changed: enter the token again.');
+    conn.token = sameUrl ? prev?.token : undefined;
+  }
+  if (conn.authMode === 'password' && !conn.password) {
+    if (prev?.password && !sameUrl) throw new Error('The VME Manager URL changed: enter the password again.');
+    conn.password = sameUrl ? prev?.password : undefined;
+  }
   if (!/^https:\/\//.test(conn.url)) throw new Error('URL VME harus diawali https://');
   if (conn.authMode === 'token' && !conn.token) throw new Error('The token is required');
   if (conn.authMode === 'password' && (!conn.username || !conn.password)) throw new Error('Username and password are required');
@@ -496,7 +519,7 @@ app.post('/api/settings/workdir/mount-smb', h(async (req) => {
 
 app.post('/api/settings/workdir/unmount', h(async (req) => {
   const mp = String(req.body?.mountPath ?? '').trim();
-  const known = [store.getWorkNfs()?.mountPath, store.getWorkSmb()?.mountPath, req.body?.mountPath].filter(Boolean);
+  const known = [store.getWorkNfs()?.mountPath, store.getWorkSmb()?.mountPath].filter(Boolean);
   if (!mp || !known.includes(mp)) throw new Error('Unknown mount path.');
   return unmountNfs({ datastore: '_work', mode: 'mount', mountPath: mp });
 }));
@@ -556,8 +579,13 @@ app.put('/api/hvm-hosts/:id', h(async (req) => {
     host: String(b.host ?? '').trim(),
     port: Number(b.port) || 22,
     username: String(b.username ?? '').trim(),
-    password: b.password || prev?.password || '',
+    password: b.password || '',
   };
+  // The saved password is reused only for the same host and port.
+  if (!host.password && prev) {
+    if (prev.host !== host.host || prev.port !== host.port) throw new Error('The host changed: enter the password again.');
+    host.password = prev.password;
+  }
   if (!host.host || !host.username || !host.password) throw new Error('Host, username and password are required.');
   if (!/^[A-Za-z0-9.:-]+$/.test(host.host)) throw new Error('Enter an IP address or host name.');
   if (store.hvmHosts.all().some((x) => x.id !== id && x.host === host.host && x.port === host.port)) throw new Error(`${host.host} is already saved.`);
@@ -886,7 +914,7 @@ app.post('/api/tls/trust', h(async (req) => {
 
 // Certificate of the web interface (HTTPS).
 let httpsServer: https.Server | null = null;
-let listening = { https: false, httpsPort: config.httpsPort, httpPort: config.port };
+let listening: { https: boolean; httpsPort: number; httpPort: number; reason?: string } = { https: false, httpsPort: config.httpsPort, httpPort: config.port };
 app.get('/api/system/tls', h(async () => ({ enabled: config.tls, listening, cert: config.tls ? certInfo() : null })));
 app.post('/api/system/tls', h(async (req) => {
   if (!config.tls) throw new Error('HTTPS is off on this worker (VMM_TLS is not 1).');
@@ -1033,7 +1061,7 @@ function serveHttp(why?: string) {
   const plain = http.createServer(app);
   io.attach(plain);
   plain.listen(config.port, config.host, () => {
-    listening = { https: false, httpsPort: config.httpsPort, httpPort: config.port };
+    listening = { https: false, httpsPort: config.httpsPort, httpPort: config.port, ...(why ? { reason: why } : {}) };
     writeListenState(listening);
     announce('http', config.port);
   });

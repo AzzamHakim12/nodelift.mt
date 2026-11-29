@@ -19,7 +19,11 @@ const MAX_UPLOAD = 300 * 1024 * 1024;
 export const kitUploadLimit = MAX_UPLOAD;
 
 const root = () => path.resolve(config.dataDir, '..', 'kit-versions');
-const dirOf = (kind: KitKind, id: string) => path.join(root(), kind, id);
+const dirOf = (kind: KitKind, id: string) => {
+  // Ids are made by newId(): letters and digits only, so a request cannot point outside the kit folder.
+  if (!/^[a-z0-9]+$/.test(id)) throw new Error('That version no longer exists.');
+  return path.join(root(), kind, id);
+};
 const sha256 = (file: string) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
 /** The bundled file, or the copy an admin placed in the override folder (kept from 0.5 for compatibility). */

@@ -54,12 +54,12 @@ function writeCredFile(s: SmbShare) {
 }
 
 function options(s: SmbShare, cred: string) {
-  return [`credentials=${cred}`, s.mountOptions || DEFAULT_SMB_OPTIONS, 'uid=0', 'gid=0', 'file_mode=0660', 'dir_mode=0770'].join(',');
+  return [`credentials=${cred}`, s.mountOptions || DEFAULT_SMB_OPTIONS, 'uid=0', 'gid=0', 'file_mode=0660', 'dir_mode=0770', 'nosuid', 'nodev'].join(',');
 }
 
 export function smbManualCommand(s: SmbShare) {
   const dom = s.domain ? `,domain=${s.domain}` : '';
-  return `sudo apt install -y cifs-utils && sudo mkdir -p ${s.mountPath} && sudo mount -t cifs ${s.source} ${s.mountPath} -o username=${s.username}${dom},${s.mountOptions || DEFAULT_SMB_OPTIONS},uid=0,gid=0`;
+  return `sudo apt install -y cifs-utils && sudo mkdir -p ${s.mountPath} && sudo mount -t cifs ${s.source} ${s.mountPath} -o username=${s.username}${dom},${s.mountOptions || DEFAULT_SMB_OPTIONS},uid=0,gid=0,nosuid,nodev`;
 }
 
 export function smbFstabLine(s: SmbShare) {

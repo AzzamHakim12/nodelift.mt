@@ -4,13 +4,26 @@ Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Adde
 
 ## 0.9.11
 
+Fixes for 0.9.10 found in the lab and in the independent security review. Install it on every 0.9.10 worker.
+
 ### Fixed
 - Connections to vCenter, ESXi and VME with "Allow self-signed certificates" failed after the first one with
-  "sent no certificate" (lab, 2026-11-29). The second connection to a host resumed the TLS session, which carries no
-  certificate, so the pin could not be checked. Pinned connections no longer reuse TLS sessions.
+  "sent no certificate". A resumed TLS session carries no certificate, so the pin could not be checked; pinned
+  connections no longer reuse TLS sessions.
+- Login looped back to the login page after a worker switched from HTTPS to HTTP: browsers refuse a plain-HTTP cookie
+  that would replace a Secure one with the same name. The HTTPS session cookie now has its own name
+  (`__Host-vmm_session`).
+- No HSTS header any more: it could keep a browser on HTTPS for a year after HTTPS was turned off.
+- When HTTPS cannot start, the System page shows why instead of only "plain HTTP".
+- Shares (NFS, SMB, work folder) are mounted only under /mnt, /media, /srv or the work folder, with symlinks resolved,
+  and always with `nosuid,nodev`. Before, a share could be mounted over a system folder such as /etc/cron.d.
+- A saved password or token is no longer reused when the host or VME Manager URL of a connection is changed: it has to
+  be entered again, so it is never sent to a host someone just typed in.
+- Unmount works only on NFS or SMB shares in those places; a kit version id can no longer point outside the kit folder.
 
 ### Tests
-- Several connections in a row to the same host with a pinned certificate (34 tests).
+- Several connections in a row to a pinned host, both cookie names, secrets on a changed host, mount points with
+  symlinks, kit ids (37 tests).
 
 ## 0.9.10
 

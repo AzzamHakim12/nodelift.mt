@@ -216,4 +216,8 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   they never connected twice to the same certificate). HTTPS via `VMM_TLS=1` itself worked (`https://0.0.0.0:443`).
   Hotfix 0.9.11; the planned 0.9.11 features moved to 0.9.12. The 0.9.10 OVA and qcow2 carry the bug: install the
   0.9.11 `.nlu` after deploying them.
+- Same day: switching that worker to HTTPS and back left the login page looping (cookie name clash), and after a reboot
+  only port 8080 listened. Azzam: "make no mistake", then pack everything into 0.9.11 instead of a new version. 0.9.11
+  re-cut with the cookie fix, no HSTS, the HTTPS fallback reason, and four review fixes (mount roots, secrets on a
+  changed host, unmount, kit ids); shipped as a release candidate for the lab before push. Rule added to CLAUDE.md.
 

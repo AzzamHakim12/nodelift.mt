@@ -87,6 +87,6 @@ export function certInfo(): CertInfo | null {
 }
 
 /** How the web interface listens, for the appliance console and install.sh. */
-export function writeListenState(s: { https: boolean; httpsPort?: number; httpPort: number }) {
+export function writeListenState(s: { https: boolean; httpsPort?: number; httpPort: number; reason?: string }) {
   try { fs.writeFileSync(path.join(config.dataDir, 'listen.json'), JSON.stringify(s)); } catch { /* the console falls back to the env file */ }
 }

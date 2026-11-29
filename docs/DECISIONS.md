@@ -264,4 +264,10 @@ Why things are the way they are. Check here before "fixing" something that looks
 - **No TLS session reuse on pinned connections:** a resumed TLS 1.2 or 1.3 session brings no certificate, so the pin
   cannot be checked on it. A full handshake per connection costs a few milliseconds and keeps the check on every one.
   The pinning tests now open several connections in a row to the same host.
+- **Two cookie names:** `__Host-vmm_session` over HTTPS, `vmm_session` over HTTP, both accepted. One name for both made
+  the browser drop the HTTP cookie while a Secure one existed. HSTS is gone because HTTPS can be switched off.
+- **Mount roots:** /mnt, /media, /srv and the work folder; everything else is refused after resolving symlinks, and
+  `nosuid,nodev` is always added. A lab setup with a share elsewhere has to move it (the error says where).
+- **Secrets follow the host:** an empty password or token on an edited connection keeps the saved one only when the
+  host (and port, for HVM hosts) or the Manager URL is unchanged.
 

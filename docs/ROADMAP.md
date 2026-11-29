@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **0.9.11** (hotfix: pinned connections failed after the first one), on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+Current release: **0.9.11** (fixes for 0.9.10: pinned connections, login after an HTTPS switch, review findings), on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
 qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
 for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
@@ -112,10 +112,17 @@ Lab checks for 0.9.10:
 - Own certificate from a lab CA on the System page.
 - A vCenter or ESXi certificate renewal: the job stops with "certificate changed", Connections trusts the new one.
 
-## Done in 0.9.11 (hotfix)
+## Done in 0.9.11
 
-- Pinned TLS connections no longer reuse sessions: a resumed session has no certificate, so every connection after the
-  first failed with "sent no certificate" (lab, worker 10.12.130.251, right after the 0.9.10 update).
+Fixes for 0.9.10 (lab worker 10.12.130.251, 2026-11-29) and the clear findings of the independent review:
+- Pinned TLS connections without session reuse ("sent no certificate" after the first connection).
+- Own cookie name over HTTPS (login loop after switching HTTPS off); no HSTS; the reason for an HTTP fallback shown.
+- Review: mount points only in safe places with `nosuid,nodev` (high), saved secrets not reused for a changed host or
+  URL, unmount and kit id checks.
+- Shipped first as a release candidate on the lab worker (CLAUDE.md, Release 2a).
+
+Lab checks for 0.9.11: after the update, Test in Connections for vCenter and VME, one job; `VMM_TLS=1`, login over
+HTTPS, then back to HTTP and login again; the HTTPS cause on the System page if 443 does not come up.
 
 ## Batch 0.9.12 (approved, the second half of the 2026-11-29 plan; was 0.9.11)
 
@@ -123,8 +130,8 @@ Lab checks for 0.9.10:
   password, for moving to a new worker and as a backup.
 - Precheck with a typed address in the Toolkit for VMs where VMware Tools does not run, and the multi-disk and
   older-Linux checks over WinRM/SSH.
-- Fixes from the 0.9.10 independent security review (11 findings, 1 high, reported to Azzam on 2026-11-29; the
-  details stay out of the repository until fixed) that Azzam picks.
+- The remaining findings of the 0.9.10 independent review (password again for certificate and trust actions, the
+  nbdkit pin gap, login limit edge cases, Origin checks, agent scripts without TLS checks), as Azzam picks.
 
 ## Batch 0.9.13 (proposed)
 

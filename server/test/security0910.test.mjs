@@ -91,7 +91,7 @@ test('HTTPS: app on the HTTPS port, 127.0.0.1 served on HTTP, others redirected,
     const r = await req(`https://127.0.0.1:${sport}/api/session`);
     assert.equal(r.status, 200, s.log());
     assert.equal(JSON.parse(r.body).authenticated, false);
-    assert.match(r.headers['strict-transport-security'], /max-age=/);
+    assert.equal(r.headers['strict-transport-security'], undefined, 'no HSTS: HTTPS can be turned off again (0.9.11)');
     assert.ok(r.cert.subjectaltname.includes('IP Address:127.0.0.1'));
 
     assert.equal((await req(`http://127.0.0.1:${port}/api/session`)).status, 200, '127.0.0.1 keeps plain HTTP for install.sh');
@@ -105,7 +105,7 @@ test('HTTPS: app on the HTTPS port, 127.0.0.1 served on HTTP, others redirected,
     const login = await req(`https://127.0.0.1:${sport}/api/login`, { method: 'POST', body: { password: 'pw' } });
     assert.equal(login.status, 200);
     const cookie = login.headers['set-cookie'][0];
-    assert.match(cookie, /HttpOnly; SameSite=Strict; Path=\/; Secure/);
+    assert.match(cookie, /^__Host-vmm_session=[0-9a-f]{64}; HttpOnly; SameSite=Strict; Path=\/; Secure/, 'own cookie name on HTTPS (0.9.11)');
     const auth = { cookie: cookie.split(';')[0] };
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-cert-'));
@@ -133,7 +133,9 @@ test('HTTPS port taken: the web interface stays reachable on plain HTTP', { time
     assert.match(s.log(), /HTTPS port \d+ is not available \(EADDRINUSE\)\. Serving the web interface on plain HTTP port/);
     const host = lanIp ?? '127.0.0.1';
     assert.equal((await req(`http://${host}:${port}/api/session`)).status, 200);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(s.dataDir, 'listen.json'), 'utf8')).https, false);
+    const st = JSON.parse(fs.readFileSync(path.join(s.dataDir, 'listen.json'), 'utf8'));
+    assert.equal(st.https, false);
+    assert.match(st.reason, /HTTPS port \d+ is not available \(EADDRINUSE\)/, 'the System page shows why (0.9.11)');
   } finally { s.p.kill(); blocker.close(); }
 });
 

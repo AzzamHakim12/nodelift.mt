@@ -259,3 +259,9 @@ Why things are the way they are. Check here before "fixing" something that looks
   `grub-bios-setup`, so no package update rewrites the MBR; the BIOS GRUB reads the same fixed `grub.cfg` as EFI.
 - **CSP allows inline styles** (React style attributes) and nothing from other origins.
 
+## 0.9.11
+
+- **No TLS session reuse on pinned connections:** a resumed TLS 1.2 or 1.3 session brings no certificate, so the pin
+  cannot be checked on it. A full handshake per connection costs a few milliseconds and keeps the check on every one.
+  The pinning tests now open several connections in a row to the same host.
+

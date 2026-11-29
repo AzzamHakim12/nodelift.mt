@@ -1,6 +1,6 @@
 {
   "name": "vme-migrator",
-  "version": "0.9.10",
+  "version": "0.9.11",
   "private": true,
   "description": "VME Migration Tools: VMware vCenter/ESXi -> HPE VM Essentials (HVM) migration",
   "workspaces": [

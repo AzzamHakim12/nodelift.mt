@@ -2,6 +2,16 @@
 
 Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
+## 0.9.11
+
+### Fixed
+- Connections to vCenter, ESXi and VME with "Allow self-signed certificates" failed after the first one with
+  "sent no certificate" (lab, 2026-11-29). The second connection to a host resumed the TLS session, which carries no
+  certificate, so the pin could not be checked. Pinned connections no longer reuse TLS sessions.
+
+### Tests
+- Several connections in a row to the same host with a pinned certificate (34 tests).
+
 ## 0.9.10
 
 ### Added

@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **0.9.10** (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+Current release: **0.9.11** (hotfix: pinned connections failed after the first one), on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
 qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
 for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
@@ -112,7 +112,12 @@ Lab checks for 0.9.10:
 - Own certificate from a lab CA on the System page.
 - A vCenter or ESXi certificate renewal: the job stops with "certificate changed", Connections trusts the new one.
 
-## Batch 0.9.11 (approved, the second half of the 2026-11-29 plan)
+## Done in 0.9.11 (hotfix)
+
+- Pinned TLS connections no longer reuse sessions: a resumed session has no certificate, so every connection after the
+  first failed with "sent no certificate" (lab, worker 10.12.130.251, right after the 0.9.10 update).
+
+## Batch 0.9.12 (approved, the second half of the 2026-11-29 plan; was 0.9.11)
 
 - Export and import of the worker settings (Connections, guest accounts, settings) as one file encrypted with a
   password, for moving to a new worker and as a backup.
@@ -121,7 +126,7 @@ Lab checks for 0.9.10:
 - Fixes from the 0.9.10 independent security review (11 findings, 1 high, reported to Azzam on 2026-11-29; the
   details stay out of the repository until fixed) that Azzam picks.
 
-## Batch 0.9.12 (proposed)
+## Batch 0.9.13 (proposed)
 
 - Import VMDK/OVA as a source (migrate from files, without vCenter).
 - `.nlu` that also updates the appliance layer: Ubuntu packages and settings, with a safe rollback (last: highest risk).

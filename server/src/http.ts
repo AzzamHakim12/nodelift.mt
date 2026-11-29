@@ -43,7 +43,8 @@ function checkPin(host: string, port: number, socket: tls.TLSSocket): Error | nu
   return new CertChanged(`the certificate of ${host} changed since Nodelift first connected (SHA-256 was ${short(was)}..., now ${short(fp)}...). If it was replaced on purpose, trust the new certificate in Connections; otherwise check the network path to ${host}.`);
 }
 
-const insecureConnect = buildConnector({ rejectUnauthorized: false, timeout: 15_000 });
+// No TLS session reuse: a resumed session carries no certificate, so the pin could not be checked.
+const insecureConnect = buildConnector({ rejectUnauthorized: false, timeout: 15_000, maxCachedSessions: 0 });
 const pinnedConnect: buildConnector.connector = (opts, cb) => insecureConnect(opts, (err, socket) => {
   if (err || !socket) return cb(err ?? new Error('no socket'), null);
   if (opts.protocol === 'https:') {

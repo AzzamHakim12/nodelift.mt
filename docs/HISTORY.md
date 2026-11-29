@@ -211,4 +211,9 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   with virtual keys and the web interface answered on HTTPS with the new headers, 80 and 8080 redirected, the
   certificate named the VM address, and qemu-guest-agent reported the IP on both firmwares. The independent review
   found 11 issues (none critical); the one in new code was fixed, the rest went to Azzam to pick.
+- 0.9.10 on the lab worker (10.12.130.251, `.nlu` from 0.9.9): update fine, the pins for vCenter and VME were written,
+  then every later connection failed with "sent no certificate" (TLS session resumption, missed by the tests because
+  they never connected twice to the same certificate). HTTPS via `VMM_TLS=1` itself worked (`https://0.0.0.0:443`).
+  Hotfix 0.9.11; the planned 0.9.11 features moved to 0.9.12. The 0.9.10 OVA and qcow2 carry the bug: install the
+  0.9.11 `.nlu` after deploying them.
 

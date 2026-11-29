@@ -154,6 +154,8 @@ test('self-signed certificates are pinned: a changed one is refused until truste
   const up = () => uploadFile(url, file, { method: 'PUT', headers: {}, allowSelfSigned: true, signal: AbortSignal.timeout(10_000), onProgress: () => {} });
   try {
     assert.equal(await (await request(url, { allowSelfSigned: true })).text(), 'ok', 'first contact pins the certificate');
+    // Lab 2026-11-29: the second connection resumed the TLS session, which carries no certificate ("sent no certificate").
+    for (let i = 0; i < 3; i++) assert.equal(await (await request(url, { allowSelfSigned: true })).text(), 'ok', `connection ${i + 2} to the same host`);
     await verifyPin(url);
     await up();
     srv.setSecureContext(b);

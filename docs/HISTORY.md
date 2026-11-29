@@ -220,4 +220,5 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   only port 8080 listened. Azzam: "make no mistake", then pack everything into 0.9.11 instead of a new version. 0.9.11
   re-cut with the cookie fix, no HSTS, the HTTPS fallback reason, and four review fixes (mount roots, secrets on a
   changed host, unmount, kit ids); shipped as a release candidate for the lab before push. Rule added to CLAUDE.md.
+- 0.9.11 candidate on the lab worker: Azzam confirmed the connections work again ("koneksi aman"), then push and release.
 

@@ -68,6 +68,10 @@ with mocks. Anything that talks to a real vCenter, VME or HVM host needs Azzam's
 1. Bump the version in `package.json`, `server/package.json`, `web/package.json` and the README
    top line, add a `CHANGELOG.md` entry, update `docs/ROADMAP.md`.
 2. Build and test as above.
+2a. A change that touches connections to real hosts (vCenter, ESXi, VME, HVM, SSH, WinRM) ships first as a release
+   candidate `.nlu` (`x.y.z-rcN`). Azzam installs it on the lab worker, runs Test in Connections and one job, and only
+   after his OK is the version pushed, released and the appliance images built. Session tests alone are not enough
+   for these changes (0.9.10 broke every pinned connection after the first one; the tests never connected twice).
 3. Commit, then package with `scripts/package.sh` (git HEAD plus
    `precheck-kit/virtio-win-guest-tools.exe` plus a MANIFEST, into `dist-package/vme-migrator-<version>.tar.gz`).
    Send it to Azzam.

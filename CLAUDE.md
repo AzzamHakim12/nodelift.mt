@@ -21,6 +21,10 @@ Never put credentials, passwords or customer data in these files.
 - No em dashes anywhere (UI, docs, replies). Use a colon, a comma or two sentences.
 - antislop: mode **during** (session override he set). Load the antislop core plus the ui,
   copywriting and human skills for UI work, and end UI work with the Delivery Gate report.
+- Windows steps for Azzam always come as one `.ps1` file run with a single
+  `powershell -ExecutionPolicy Bypass -File ...` line, never as a block to paste (pasted blocks arrived out of order).
+  The script waits for downloads, checks hashes, stops on any mismatch and asks y/n before deleting files or creating
+  a release.
 - Weekly usage limits are tight. Work in batches (see ROADMAP), finish each batch with a usable
   package, and keep replies short.
 

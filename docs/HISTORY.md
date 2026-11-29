@@ -222,3 +222,6 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   changed host, unmount, kit ids); shipped as a release candidate for the lab before push. Rule added to CLAUDE.md.
 - 0.9.11 candidate on the lab worker: Azzam confirmed the connections work again ("koneksi aman"), then push and release.
 
+- 2026-11-29: v0.9.11 released on GitHub with the OVA, qcow2, `.nlu`, tar.gz and SHA256SUMS. A pasted PowerShell
+  block arrived in reverse order; the steps were sent as `finish-0.9.11.ps1` instead and ran clean. Azzam: do it this
+  way from now on. Rule added to CLAUDE.md.

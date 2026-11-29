@@ -3,16 +3,91 @@ import http from 'node:http';
 import https from 'node:https';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { Agent, fetch, type Dispatcher, type RequestInit, type Response } from 'undici';
+import net from 'node:net';
+import tls from 'node:tls';
+import { Agent, buildConnector, fetch, type Dispatcher, type RequestInit, type Response } from 'undici';
+
+/**
+ * Certificates accepted with "Allow self-signed certificates" are pinned per host and port on first contact, the way
+ * SSH pins host keys: a later connection with another certificate is refused until someone trusts it in Connections.
+ */
+export interface PinStore { get(key: string): string | undefined; set(key: string, fingerprint: string): void; removeHost(host: string): void }
+const memoryPins = new Map<string, string>();
+let pins: PinStore = { get: (k) => memoryPins.get(k), set: (k, f) => void memoryPins.set(k, f), removeHost: (h) => { for (const k of memoryPins.keys()) if (k.startsWith(`${h}:`)) memoryPins.delete(k); } };
+export const setPinStore = (p: PinStore) => { pins = p; };
+
+export interface ChangedCert { host: string; port: number; was: string; now: string; at: string }
+const changed = new Map<string, ChangedCert>();
+export const changedCerts = () => [...changed.values()];
+/** Forget the pinned certificate of a host (every port): the next connection pins what it then sees. */
+export function trustNewCert(host: string) {
+  pins.removeHost(host);
+  for (const [k, c] of changed) if (c.host === host) changed.delete(k);
+}
+
+export class CertChanged extends Error {}
+
+function checkPin(host: string, port: number, socket: tls.TLSSocket): Error | null {
+  const fp = socket.getPeerCertificate()?.fingerprint256;
+  if (!fp) return new Error(`${host} sent no certificate.`);
+  const key = `${host}:${port}`;
+  const was = pins.get(key);
+  if (!was) {
+    pins.set(key, fp);
+    console.log(`[tls] first connection to ${key}: certificate ${fp} is trusted from now on`);
+    return null;
+  }
+  if (was === fp) return null;
+  changed.set(key, { host, port, was, now: fp, at: new Date().toISOString() });
+  const short = (f: string) => f.slice(0, 23);
+  return new CertChanged(`the certificate of ${host} changed since Nodelift first connected (SHA-256 was ${short(was)}..., now ${short(fp)}...). If it was replaced on purpose, trust the new certificate in Connections; otherwise check the network path to ${host}.`);
+}
+
+const insecureConnect = buildConnector({ rejectUnauthorized: false, timeout: 15_000 });
+const pinnedConnect: buildConnector.connector = (opts, cb) => insecureConnect(opts, (err, socket) => {
+  if (err || !socket) return cb(err ?? new Error('no socket'), null);
+  if (opts.protocol === 'https:') {
+    const bad = checkPin(opts.hostname, Number(opts.port) || 443, socket as tls.TLSSocket);
+    if (bad) { socket.destroy(); return cb(bad, null); }
+  }
+  cb(null, socket);
+});
+
+/** Checks the pin of an https URL without sending anything, for tools that connect on their own (nbdkit). */
+export function verifyPin(url: string): Promise<void> {
+  const u = new URL(url);
+  if (u.protocol !== 'https:') return Promise.resolve();
+  const port = Number(u.port) || 443;
+  return new Promise((resolve, reject) => {
+    const sock = tls.connect({ host: u.hostname, port, servername: net.isIP(u.hostname) ? undefined : u.hostname, rejectUnauthorized: false });
+    const t = setTimeout(() => { sock.destroy(); reject(new Error(`Could not connect to ${u.host}: timeout`)); }, 15_000);
+    sock.once('secureConnect', () => { clearTimeout(t); const bad = checkPin(u.hostname, port, sock); sock.end(); bad ? reject(new Error(`Could not connect to ${u.host}: ${bad.message}`)) : resolve(); });
+    sock.once('error', (e) => { clearTimeout(t); reject(new Error(`Could not connect to ${u.host}: ${e.message}`)); });
+  });
+}
+
+type SocketCallback = (err: Error | null, socket?: net.Socket) => void;
+function pinnedSocket(u: URL) {
+  const port = Number(u.port) || 443;
+  return (_opts: unknown, cb: SocketCallback) => {
+    const sock = tls.connect({ host: u.hostname, port, servername: net.isIP(u.hostname) ? undefined : u.hostname, rejectUnauthorized: false });
+    sock.once('error', (e) => cb(e));
+    sock.once('secureConnect', () => {
+      const bad = checkPin(u.hostname, port, sock);
+      if (bad) { sock.destroy(); cb(bad); } else cb(null, sock);
+    });
+    return undefined;
+  };
+}
 
 const strict = new Agent({ connect: { timeout: 15_000 } });
-const lax = new Agent({ connect: { timeout: 15_000, rejectUnauthorized: false } });
+const lax = new Agent({ connect: pinnedConnect });
 // Disk transfers: undici's default 5-minute header/body timeouts are too short.
 // After an image upload VME can take a long time to answer while it stores the
 // file, and /folder downloads can stall between chunks on a busy vCenter.
 const LONG = { headersTimeout: 2 * 3600_000, bodyTimeout: 2 * 3600_000 };
 const strictLong = new Agent({ connect: { timeout: 15_000 }, ...LONG });
-const laxLong = new Agent({ connect: { timeout: 15_000, rejectUnauthorized: false }, ...LONG });
+const laxLong = new Agent({ connect: pinnedConnect, ...LONG });
 
 export function dispatcher(allowSelfSigned: boolean, long = false): Dispatcher {
   if (long) return allowSelfSigned ? laxLong : strictLong;
@@ -81,6 +156,9 @@ export async function uploadFile(url: string, file: string, opts: {
       headers: { ...opts.headers, 'content-length': String(total) },
       rejectUnauthorized: !opts.allowSelfSigned,
       signal: opts.signal,
+      // With a pinned certificate the request gets its socket only after the pin matched, so neither the token in the
+      // headers nor the body is written to a host whose certificate changed.
+      ...(opts.allowSelfSigned && u.protocol === 'https:' ? { createConnection: pinnedSocket(u) as unknown as http.RequestOptions['createConnection'] } : {}),
     });
     req.on('response', (res) => {
       const chunks: Buffer[] = [];

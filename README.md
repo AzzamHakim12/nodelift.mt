@@ -1,6 +1,6 @@
 # Nodelift Migration Tools
 
-Version 0.9.9. Tool idea by hfzhakim.
+Version 0.9.10. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
@@ -162,7 +162,10 @@ Configuration lives in `/etc/vme-migrator.env` (created by `install.sh`; example
 |---|---|---|
 | `VMM_ADMIN_PASSWORD_HASH` | (required) | UI login password as a scrypt hash (`scrypt:16384:8:1:<salt>:<hash>`). `install.sh` writes it and converts an older plain `VMM_ADMIN_PASSWORD` on update. |
 | `VMM_ADMIN_PASSWORD` | | Plain password, still read when no hash is set (demo, development). |
-| `VMM_PORT` / `VMM_HOST` | `8080` / `0.0.0.0` | Listen address. |
+| `VMM_PORT` / `VMM_HOST` | `8080` / `0.0.0.0` | Listen address. With `VMM_TLS=1` this HTTP port only redirects to HTTPS (and still serves 127.0.0.1). |
+| `VMM_TLS` | off (`1` on the appliance and new installs) | HTTPS for the web interface with a self-signed certificate made on first start; the System page installs your own. |
+| `VMM_HTTPS_PORT` | `443` | HTTPS port. If it is taken, the web interface stays on plain HTTP and the server log says why. |
+| `VMM_HTTP_REDIRECT_PORT` | `80` | Plain HTTP port that only redirects to HTTPS; `0` turns it off. |
 | `VMM_DATA_DIR` | `./data` | Job state and encrypted credentials (AES-256-GCM). |
 | `VMM_WORK_DIR` | `./work` | Work folder for VMDK/qcow2. Point it at a large disk. |
 | `VMM_MASTER_KEY` | auto | 32-byte encryption key (hex). Generated in `data/master.key` when empty. |

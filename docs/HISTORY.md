@@ -203,4 +203,12 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - Security check on request: npm audit found fast-xml-parser (critical) and body-parser (high); the web runs on plain
   HTTP; no login limit; no security headers; self-signed TLS accepted without pinning. Node 22.23.5, socket.io-parser and
   engine.io already carry the 2026 fixes. Azzam: all into 0.9.10, plus HTTPS on 443 so the address needs no port.
+- Azzam split the 0.9.10 plan: 0.9.10 security and appliance on VME, 0.9.11 settings export/import, typed-address
+  precheck and the independent review, 0.9.12 the rest. Four-part version numbers were avoided (npm and the update
+  check use three). 0.9.10 built and pushed with "make no mistake".
+- 0.9.10 checks in the session: the qcow2 booted in QEMU with SeaBIOS and with OVMF; the first BIOS try stopped at the
+  GRUB prompt (core image without the `search` module), fixed and booted again; on BIOS the console password was set
+  with virtual keys and the web interface answered on HTTPS with the new headers, 80 and 8080 redirected, the
+  certificate named the VM address, and qemu-guest-agent reported the IP on both firmwares. The independent review
+  found 11 issues (none critical); the one in new code was fixed, the rest went to Azzam to pick.
 

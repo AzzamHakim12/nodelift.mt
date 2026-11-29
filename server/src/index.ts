@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { instanceNameFor, instanceNameProblem } from './naming.js';
@@ -21,7 +22,9 @@ import * as store from './store.js';
 import { EsxiSource, type SourceApi } from './source.js';
 import { RealVCenter } from './vcenter.js';
 import { RealVme, type VmeApi } from './vme.js';
-import { biosUuidCandidates, detectTools } from './worker.js';
+import { biosUuidCandidates, detectTools, hypervisor } from './worker.js';
+import { certInfo, loadCert, makeSelfSigned, setOwnCert, writeListenState } from './tls.js';
+import { changedCerts, setPinStore, trustNewCert } from './http.js';
 import { DEFAULT_NFS_OPTIONS, DEFAULT_WORK_NFS_OPTIONS, SYSTEM_DIR, fsStats, fstabLine, mountInfo, mountNfs, testAccess, testWorkDir, unmountNfs, validateAccess } from './datastores.js';
 import { DEFAULT_ENGINE_SETTINGS } from './types.js';
 import type { DatastoreAccess, EngineSettings, GuestAccount, HvmHost, JobOptions, SourceConnection, TargetSpec, VmDetail, VmeConnection, WorkerRef } from './types.js';
@@ -112,9 +115,23 @@ function requireAuth(req: Request, res: Response, next: NextFunction) {
 }
 
 
+setPinStore(store.tlsPins);
+
 const app = express();
-const server = http.createServer(app);
-const io = new IoServer(server, { path: '/socket.io' });
+app.disable('x-powered-by');
+const io = new IoServer({ path: '/socket.io' });
+
+// The UI loads only its own files; inline styles come from React style attributes.
+const CSP = ["default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+  "font-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
+app.use((req, res, next) => {
+  res.setHeader('Content-Security-Policy', CSP);
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  next();
+});
 
 io.use((socket, next) => {
   if (validSession(readCookie(socket.handshake.headers.cookie, 'vmm_session'))) return next();
@@ -136,24 +153,46 @@ const h = (fn: Handler) => (req: Request, res: Response) => {
   );
 };
 
+// Wrong passwords per client address: after LOGIN_LIMIT failures within LOGIN_WINDOW_MS, every login from that address
+// is refused until the window has passed since the last failure.
+const LOGIN_LIMIT = 5;
+const LOGIN_WINDOW_MS = 15 * 60_000;
+const loginFails = new Map<string, { count: number; last: number }>();
+const clientAddr = (req: Request) => (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
+const cookieFlags = (req: Request) => `HttpOnly; SameSite=Strict; Path=/${req.secure ? '; Secure' : ''}`;
+
 app.post('/api/login', h(async (req, res) => {
+  const addr = clientAddr(req);
+  const f = loginFails.get(addr);
+  if (f && Date.now() - f.last > LOGIN_WINDOW_MS) loginFails.delete(addr);
+  const blocked = loginFails.get(addr);
+  if (blocked && blocked.count >= LOGIN_LIMIT) {
+    const mins = Math.ceil((LOGIN_WINDOW_MS - (Date.now() - blocked.last)) / 60_000);
+    console.warn(`[login] refused from ${addr}: ${blocked.count} wrong passwords, locked for ${mins} more min`);
+    res.status(429).json({ error: `Too many wrong passwords from this address. Try again in ${mins} min.` });
+    return;
+  }
   const pw = String(req.body?.password ?? '');
   const ok = !authEnabled || passwordMatches(pw);
   if (!ok) {
+    const n = (loginFails.get(addr)?.count ?? 0) + 1;
+    loginFails.set(addr, { count: n, last: Date.now() });
+    console.warn(`[login] wrong password from ${addr} (${n} of ${LOGIN_LIMIT})`);
     await new Promise((r) => setTimeout(r, 1000));
     res.status(401).json({ error: 'Wrong password' });
     return;
   }
+  loginFails.delete(addr);
   const token = crypto.randomBytes(32).toString('hex');
   sessions.set(token, Date.now() + SESSION_MS);
-  res.setHeader('Set-Cookie', `vmm_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}`);
+  res.setHeader('Set-Cookie', `vmm_session=${token}; ${cookieFlags(req)}; Max-Age=${SESSION_MS / 1000}`);
   return { ok: true };
 }));
 
 app.post('/api/logout', (req, res) => {
   const t = readCookie(req.headers.cookie, 'vmm_session');
   if (t) sessions.delete(t);
-  res.setHeader('Set-Cookie', 'vmm_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+  res.setHeader('Set-Cookie', `vmm_session=; ${cookieFlags(req)}; Max-Age=0`);
   res.json({ ok: true });
 });
 
@@ -274,7 +313,7 @@ app.get('/api/worker', h(async () => {
       rows.push({ sourceId: c.id, endpoint: c.host, kind: c.kind, found: true, moref: w.moref, name: w.name, error: (e as Error).message });
     }
   }
-  return { uuids: biosUuidCandidates(), tools, sources: rows, tempDiskDatastore: store.worker.tempDiskDatastore(), leases: store.leases.all() };
+  return { uuids: biosUuidCandidates(), hypervisor: hypervisor(), tools, sources: rows, tempDiskDatastore: store.worker.tempDiskDatastore(), leases: store.leases.all() };
 }));
 
 app.post('/api/worker/detect', h(async () => {
@@ -835,6 +874,35 @@ app.get('/api/system', h(async () => ({
 })));
 
 // The bundle comes as the raw request body, like kit uploads, and is verified before it is kept.
+// Self-signed certificates of vCenter, ESXi and VME that changed after they were pinned.
+app.get('/api/tls/changed', h(async () => changedCerts()));
+app.post('/api/tls/trust', h(async (req) => {
+  const host = String(req.body?.host ?? '');
+  if (!host) throw new Error('No host given.');
+  trustNewCert(host);
+  console.log(`[tls] ${host}: the pinned certificate was cleared; the next connection pins the current one`);
+  return { ok: true };
+}));
+
+// Certificate of the web interface (HTTPS).
+let httpsServer: https.Server | null = null;
+let listening = { https: false, httpsPort: config.httpsPort, httpPort: config.port };
+app.get('/api/system/tls', h(async () => ({ enabled: config.tls, listening, cert: config.tls ? certInfo() : null })));
+app.post('/api/system/tls', h(async (req) => {
+  if (!config.tls) throw new Error('HTTPS is off on this worker (VMM_TLS is not 1).');
+  const info = setOwnCert(String(req.body?.cert ?? ''), String(req.body?.key ?? ''));
+  httpsServer?.setSecureContext(loadCert());
+  console.log(`[tls] own certificate installed: ${info.subject} (${info.fingerprint})`);
+  return info;
+}));
+app.post('/api/system/tls/self-signed', h(async () => {
+  if (!config.tls) throw new Error('HTTPS is off on this worker (VMM_TLS is not 1).');
+  makeSelfSigned();
+  httpsServer?.setSecureContext(loadCert());
+  console.log('[tls] new self-signed certificate made');
+  return certInfo();
+}));
+
 app.post('/api/system/update/upload', (req, res) => {
   const fail = (code: number, error: string) => { if (!res.headersSent) res.status(code).json({ error }); };
   if (update.updateRunning()) return fail(409, 'An update is running.');
@@ -934,6 +1002,13 @@ if (fs.existsSync(config.webDist)) {
   app.get(/^(?!\/api|\/socket\.io).*/, (_req, res) => { noCache(res); res.sendFile(path.join(config.webDist, 'index.html')); });
 }
 
+// Malformed requests (bad JSON, too large) and anything unexpected: a short reply, the detail only in the server log.
+app.use((err: Error & { status?: number; type?: string }, req: Request, res: Response, _next: NextFunction) => {
+  const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+  console.error(`[http] ${req.method} ${req.path}: ${status} ${err.type ?? ''} ${err.message}`);
+  if (!res.headersSent) res.status(status).json({ error: status === 413 ? 'The request is too large.' : status < 500 ? 'The request could not be read.' : 'Internal error, see the server log.' });
+});
+
 // Keep the server (and other running jobs) alive if one code path throws outside its promise.
 process.on('uncaughtException', (e) => { console.error('[uncaughtException]', e); store.saveNow(); });
 process.on('unhandledRejection', (e) => { console.error('[unhandledRejection]', e); });
@@ -941,7 +1016,54 @@ process.on('unhandledRejection', (e) => { console.error('[unhandledRejection]', 
 process.on('SIGINT', () => { store.saveNow(); process.exit(0); });
 process.on('SIGTERM', () => { store.saveNow(); process.exit(0); });
 
-server.listen(config.port, config.host, () => {
-  console.log(`Nodelift Migration Tools ${APP_VERSION} ${config.mock ? '(DEMO) ' : ''}on http://${config.host}:${config.port}`);
+const isLoopback = (req: http.IncomingMessage) => /^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress ?? '');
+const redirectToHttps = (req: http.IncomingMessage, res: http.ServerResponse) => {
+  const host = (req.headers.host ?? '').replace(/:\d+$/, '').replace(/[^A-Za-z0-9.:[\]-]/g, '') || 'localhost';
+  res.writeHead(301, { location: `https://${host}${config.httpsPort === 443 ? '' : `:${config.httpsPort}`}${req.url ?? '/'}` });
+  res.end();
+};
+const announce = (scheme: string, port: number) => {
+  console.log(`Nodelift Migration Tools ${APP_VERSION} ${config.mock ? '(DEMO) ' : ''}on ${scheme}://${config.host}:${port}`);
   console.log(`Data: ${config.dataDir}  Work: ${store.getWorkDir()}`);
-});
+};
+
+/** Plain HTTP with the whole app: no HTTPS configured, or HTTPS could not start. */
+function serveHttp(why?: string) {
+  if (why) console.error(`[tls] ${why} Serving the web interface on plain HTTP port ${config.port} instead.`);
+  const plain = http.createServer(app);
+  io.attach(plain);
+  plain.listen(config.port, config.host, () => {
+    listening = { https: false, httpsPort: config.httpsPort, httpPort: config.port };
+    writeListenState(listening);
+    announce('http', config.port);
+  });
+}
+
+function serveHttps() {
+  let creds: { cert: string; key: string };
+  try { creds = loadCert(); } catch (e) { return serveHttp(`No certificate (${(e as Error).message.split('\n')[0]}).`); }
+  const secure = https.createServer({ ...creds, minVersion: 'TLSv1.2' }, app);
+  secure.on('error', (e: NodeJS.ErrnoException) => {
+    if (!httpsServer) serveHttp(`HTTPS port ${config.httpsPort} is not available (${e.code ?? e.message}).`);
+    else console.error(`[tls] ${e.code ?? e.message}`);
+  });
+  secure.listen(config.httpsPort, config.host, () => {
+    httpsServer = secure;
+    io.attach(secure);
+    // The HTTP port answers 127.0.0.1 with the app (install.sh and the update check use it) and redirects the rest.
+    const local = http.createServer((req, res) => (isLoopback(req) ? app(req, res) : redirectToHttps(req, res)));
+    local.on('error', (e: NodeJS.ErrnoException) => console.error(`[tls] HTTP port ${config.port}: ${e.code ?? e.message}`));
+    local.listen(config.port, config.host);
+    if (config.redirectPort && config.redirectPort !== config.port) {
+      const r80 = http.createServer(redirectToHttps);
+      r80.on('error', (e: NodeJS.ErrnoException) => console.warn(`[tls] redirect port ${config.redirectPort} not used: ${e.code ?? e.message}`));
+      r80.listen(config.redirectPort, config.host);
+    }
+    listening = { https: true, httpsPort: config.httpsPort, httpPort: config.port };
+    writeListenState(listening);
+    announce('https', config.httpsPort);
+  });
+}
+
+if (config.tls) serveHttps();
+else serveHttp();

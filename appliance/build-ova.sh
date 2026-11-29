@@ -9,10 +9,10 @@
 # Nothing on this machine changes except the packages the build needs and the output folder.
 #
 # Result, in the output folder:
-#   nodelift-<version>.ova    Ubuntu 24.04 minimal, EFI, VM hardware version 17 (ESXi 7.0 and later), PVSCSI, VMXNET3,
+#   nodelift-<version>.ova    Ubuntu 24.04 minimal, EFI (the disk also boots on BIOS), VM hardware version 17 (ESXi 7.0 and later), PVSCSI, VMXNET3,
 #                             a system disk and an empty thin work disk. Size picked at deployment: Lab (4 vCPU, 8 GB)
 #                             or Production (8 vCPU, 16 GB).
-#   nodelift-<version>.qcow2  the same system disk for a VME/HVM virtual image (UEFI). Add the work disk to the VM.
+#   nodelift-<version>.qcow2  the same system disk for a VME/HVM virtual image (UEFI or BIOS). Add the work disk to the VM.
 #   SHA256SUMS                checksums of both.
 #   The console on the VM screen asks for the password on first start; the web interface starts after that.
 #
@@ -165,6 +165,8 @@ fi
 step "System disk"
 truncate -s "${OS_GB}G" "$RAW"
 run "partition" sgdisk -Z -n 1:1MiB:+512MiB -t 1:ef00 -c 1:EFI -n 2:0:0 -t 2:8300 -c 2:nodelift-root "$RAW"
+# BIOS boot partition in the gap before 1 MiB: room for GRUB's core image, so the disk also boots without UEFI.
+run "BIOS boot partition" sgdisk -a 1 -n 3:34:2047 -t 3:ef02 -c 3:bios-boot "$RAW"
 LOOP="$(losetup -fP --show "$RAW")"
 udevadm settle 2>/dev/null || sleep 2
 P1="${LOOP}p1"; P2="${LOOP}p2"; EXTRA_LOOPS=""
@@ -183,7 +185,7 @@ if ! mount "$P1" "$ROOT/boot/efi" 2>>"$LOG"; then
   EFI_COPY=1
   echo "   (FAT cannot be mounted here: the EFI files are copied with mtools at the end)"
 fi
-ok "GPT: EFI 512 MB, root ext4"
+ok "GPT: EFI 512 MB, root ext4, BIOS boot"
 
 step "Ubuntu 24.04 base"
 run "debootstrap" debootstrap --variant=minbase --include=systemd-sysv,ca-certificates,curl,gnupg "$SUITE" "$ROOT" "$MIRROR"
@@ -203,11 +205,11 @@ if [[ -n "$CA_CERT" ]]; then
 fi
 run "apt update (image)" in_root apt-get update -q
 run "kernel and system" in_root apt-get install -y -q --no-install-recommends \
-  linux-image-virtual initramfs-tools grub-efi-amd64 grub-efi-amd64-bin efibootmgr \
+  linux-image-virtual initramfs-tools grub-efi-amd64 grub-efi-amd64-bin grub-pc-bin efibootmgr qemu-guest-agent \
   systemd-resolved systemd-timesyncd netplan.io iproute2 iputils-ping openssh-server sudo locales tzdata \
   open-vm-tools python3 python3-urwid cloud-guest-utils kbd console-setup less nano
 [[ -n "$CA_CERT" ]] && { run "trust the build CA" in_root update-ca-certificates; rm -f "$ROOT/etc/apt/apt.conf.d/99nodelift-build-ca"; }
-ok "kernel, GRUB (EFI), netplan, OpenSSH, open-vm-tools, Python with urwid"
+ok "kernel, GRUB (EFI and BIOS), netplan, OpenSSH, open-vm-tools, qemu-guest-agent, Python with urwid"
 
 step "Nodelift Migration Tools"
 # systemd-resolved replaced resolv.conf with a link to a resolver that does not run inside the chroot.
@@ -309,6 +311,16 @@ mkdir -p "$ROOT/boot/efi/EFI/BOOT"
 run "GRUB (EFI)" in_root grub-mkstandalone -O x86_64-efi --modules="part_gpt ext2 search_fs_uuid configfile normal password_pbkdf2 test" \
   -o /boot/efi/EFI/BOOT/BOOTX64.EFI "boot/grub/grub.cfg=/tmp/early.cfg"
 rm -f "$ROOT/tmp/early.cfg"
+# The same disk on BIOS firmware (an HVM image without UEFI ticked): boot code in the MBR, GRUB's core image in the BIOS
+# boot partition, modules next to grub.cfg. Only grub-pc-bin is installed, so no package update rewrites the MBR.
+# Only root and prefix here: GRUB then loads normal.mod and reads grub.cfg as its main menu, so timeout=0 applies.
+printf 'search --no-floppy --fs-uuid --set=root %s\nset prefix=($root)/boot/grub\n' "$ROOT_UUID" > "$ROOT/tmp/early-bios.cfg"
+mkdir -p "$ROOT/boot/grub/i386-pc"
+cp "$ROOT"/usr/lib/grub/i386-pc/*.mod "$ROOT"/usr/lib/grub/i386-pc/*.lst "$ROOT"/usr/lib/grub/i386-pc/boot.img "$ROOT/boot/grub/i386-pc/"
+run "GRUB (BIOS) core image" in_root grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c /tmp/early-bios.cfg -p /boot/grub \
+  -o /boot/grub/i386-pc/core.img biosdisk part_gpt ext2 search search_fs_uuid
+run "GRUB (BIOS) boot sector" in_root /usr/lib/grub/i386-pc/grub-bios-setup --skip-fs-probe -d /boot/grub/i386-pc "$LOOP"
+rm -f "$ROOT/tmp/early-bios.cfg"
 ok "first boot step, console on tty1 only, SSH off (nodelift-ops only), GRUB locked, idle shells close after 30 min"
 
 step "Clean up the image"
@@ -365,6 +377,6 @@ ok "$OUT/SHA256SUMS"
 echo
 want ova && echo "   vCenter: Deploy OVF Template with $NAME.ova, fill in Customize template (or leave it empty for DHCP),"
 want ova && echo "   power on, then open the VM console: it asks for the password."
-want qcow2 && echo "   VME: add $NAME.qcow2 as a virtual image (UEFI), create an instance with a second disk of 100 GB or more"
+want qcow2 && echo "   VME: add $NAME.qcow2 as a virtual image (UEFI or BIOS), create an instance with 4 vCPU / 8 GB and a second disk of 100 GB or more"
 want qcow2 && echo "   for the work folder, power on, then open the console: it asks for the password and sets the network."
 true

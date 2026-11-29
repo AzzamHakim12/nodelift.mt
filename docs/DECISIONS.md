@@ -242,3 +242,20 @@ Why things are the way they are. Check here before "fixing" something that looks
   back to DHCP without OVF properties, and open-vm-tools does nothing off VMware, so the image needs no second variant.
   On VME the worker loses HotAdd and the temporary vdisk; Stream, Export and NFS mount cover the read.
 
+## 0.9.10
+
+- **HTTPS opt-in on upgrade:** new installs and the appliance get `VMM_TLS=1`; an upgrade never changes the address
+  people use (a closed port 443 or a firewall would lock them out). The HTTP port keeps answering 127.0.0.1, because
+  install.sh and `apply-update.sh` check the service there. When 443 cannot be bound, the app falls back to plain HTTP
+  instead of not starting.
+- **Own certificate in the data folder** (`data/tls`, key 0600), next to the credential key. Our self-signed one is
+  renewed at start when the worker's addresses changed; an installed one is never touched.
+- **Pinning (TOFU) instead of strict checks:** labs use self-signed vCenter, ESXi and VME certificates, so strict
+  checking would break them. The first certificate per host and port is kept; a different one is refused until
+  trusted in Connections. nbdkit cannot pin, so the worker checks the pin itself just before nbdkit connects.
+  The agent install scripts inside guests still use `curl -k` / an accept-all callback, as VME's own scripts do.
+- **Login limit in memory:** a restart clears it; that is acceptable for one admin account behind a password.
+- **BIOS boot without grub-pc:** only `grub-pc-bin` is installed and the core image is written once at build time with
+  `grub-bios-setup`, so no package update rewrites the MBR; the BIOS GRUB reads the same fixed `grub.cfg` as EFI.
+- **CSP allows inline styles** (React style attributes) and nothing from other origins.
+

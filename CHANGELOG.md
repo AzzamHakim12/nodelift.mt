@@ -2,6 +2,39 @@
 
 Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
+## 0.9.10
+
+### Added
+- HTTPS for the web interface: `https://<ip>` without a port. A self-signed certificate is made on first start
+  (renewed when the worker's address changes); the System page shows it and installs one from your own CA.
+  Port 80 and the old port 8080 redirect to HTTPS; 8080 still answers 127.0.0.1 for install.sh and the update
+  check. On by default on the appliance and new installs; an upgraded worker keeps its address until
+  `VMM_TLS=1` is set (the System page says how). If port 443 is taken, the web interface stays on HTTP and the
+  log says why.
+- Self-signed certificates of vCenter, ESXi and VME are pinned on first contact, like SSH host keys. A changed
+  certificate stops the connection with a clear message, and Connections offers "Trust the new certificate".
+  Uploads to VME get their connection only after the pin matched; nbdkit downloads check the pin just before
+  they start.
+- Login limit: five wrong passwords from one address lock that address for 15 minutes. Failed logins are logged.
+- Appliance: qemu-guest-agent in the image (VME sees the IP, the instance becomes Running), and the disk boots
+  with BIOS as well as UEFI. The Worker page says when the worker runs on KVM (HVM) instead of showing an error.
+- `npm test` fails on a high or critical advisory in the shipped packages (`scripts/audit.mjs`; skipped offline).
+
+### Changed
+- Security headers on every reply (CSP, `frame-ancestors 'none'`, `X-Frame-Options`, `nosniff`, HSTS on HTTPS),
+  no `X-Powered-By`. Malformed requests get a short error; the detail goes to the server log.
+- The session cookie carries `Secure` over HTTPS.
+- appliance/README.md: deploying the qcow2 on VME (plan or Memory, second disk, zstd for Export).
+
+### Fixed
+- `fast-xml-parser` 4.5.0 to 5.12.1 (critical advisories; it reads vCenter replies) and `body-parser` 1.20.8 to
+  1.20.9 (high, DoS before login). The vCenter reply parser gives the same result as before.
+
+### Tests
+- Parser regression with a vSphere reply, headers, malformed JSON, the login limit, HTTPS with redirects, own
+  certificate and fallback, certificate pinning in all three connection paths, nothing sent to a host whose
+  certificate changed (34 tests).
+
 ## 0.9.9
 
 ### Added

@@ -5,6 +5,39 @@ import { Dialog, Empty, Field, Loading, Notice, Segmented, Tag } from '../ui';
 import { PageHead } from './Wizard';
 
 type Editing = { kind: SourceKind; source?: PublicSource } | null;
+interface ChangedCert { host: string; port: number; was: string; now: string; at: string }
+
+/** Self-signed certificates that differ from the one pinned on first contact: connections to these hosts are refused. */
+function ChangedCerts() {
+  const [list, setList] = useState<ChangedCert[]>([]);
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const load = () => { api.get<ChangedCert[]>('/api/tls/changed').then(setList).catch(() => setList([])); };
+  useEffect(load, []);
+  const trust = async (host: string) => {
+    setBusy(host); setErr('');
+    try { await api.post('/api/tls/trust', { host }); load(); }
+    catch (x) { setErr((x as Error).message); }
+    finally { setBusy(''); }
+  };
+  if (!list.length) return null;
+  return (
+    <Notice tone="warn" title="A certificate changed">
+      <p>Nodelift refuses these hosts because their certificate is not the one it saw first. Trust the new certificate only if it was replaced on purpose (renewed, host reinstalled); compare the SHA-256 with the one shown on the host.</p>
+      <ul className="cert-changes">
+        {list.map((c) => (
+          <li key={`${c.host}:${c.port}`}>
+            <span className="mono">{c.host}:{c.port}</span>
+            <span className="small">first seen <span className="mono">{c.was}</span></span>
+            <span className="small">now <span className="mono">{c.now}</span></span>
+            <button type="button" className="btn small" disabled={!!busy} onClick={() => trust(c.host)}>{busy === c.host ? 'Trusting...' : 'Trust the new certificate'}</button>
+          </li>
+        ))}
+      </ul>
+      {err && <p role="alert">{err}</p>}
+    </Notice>
+  );
+}
 
 export function Connections({ status, onSaved }: { status: StatusInfo | null; onSaved: () => void }) {
   const [editing, setEditing] = useState<Editing>(null);
@@ -15,6 +48,7 @@ export function Connections({ status, onSaved }: { status: StatusInfo | null; on
     <>
       <PageHead title="Connections" lead="The VMware sources VMs are read from, and the VME Manager where instances are created." />
       {!status && <Loading>Loading connections...</Loading>}
+      <ChangedCerts />
 
       {status && (
         <section className="panel" aria-labelledby="src-title">
@@ -117,6 +151,7 @@ function SourceDialog({ editing, onClose, onSaved }: { editing: NonNullable<Edit
           </Field>
         )}
         <label className="check"><input type="checkbox" checked={selfSigned} onChange={(e) => setSelfSigned(e.target.checked)} /> Allow self-signed certificates</label>
+        {selfSigned && <p className="field-hint">The certificate seen on the first connection is remembered. If it changes later, Nodelift stops and asks you to trust the new one.</p>}
         {err && <Notice tone="bad" title="Could not connect">{err}</Notice>}
         <div className="actions">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
@@ -196,6 +231,7 @@ function VmeForm({ status, onSaved }: { status: StatusInfo; onSaved: () => void 
           </div>
         )}
         <label className="check"><input type="checkbox" checked={selfSigned} onChange={(e) => setSelfSigned(e.target.checked)} /> Allow self-signed certificates</label>
+        {selfSigned && <p className="field-hint">The certificate seen on the first connection is remembered. If it changes later, Nodelift stops and asks you to trust the new one.</p>}
         {msg && <Notice tone={msg.ok ? 'ok' : 'bad'} role="status">{msg.text}</Notice>}
         <div className="actions start">
           <button className="btn primary" disabled={busy}>{busy ? 'Testing connection...' : 'Test and save'}</button>

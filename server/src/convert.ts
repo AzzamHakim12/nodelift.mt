@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
+import { verifyPin } from './http.js';
 import type { FileAccess } from './source.js';
 import type { Compression } from './types.js';
 import { detectTools, spawnGroup } from './worker.js';
@@ -78,6 +79,8 @@ export class QemuImgConverter implements Converter {
   async fromHttp(fa: FileAccess, dst: string, onProgress: (pct: number) => void, signal: AbortSignal, compress: Compression = 'off') {
     const tools = await detectTools();
     if (!tools.nbdkit || !tools.nbdkitCurl) throw new Error('nbdkit with the curl plugin is not installed. Run: sudo apt install nbdkit');
+    // nbdkit cannot pin a self-signed certificate itself: check the pin before it sends the host password.
+    if (fa.allowSelfSigned) await verifyPin(fa.url);
     // The password goes through a 0600 file so it never shows in the process list.
     const pwFile = path.join(config.dataDir, `nbd-${crypto.randomBytes(6).toString('hex')}.pw`);
     fs.writeFileSync(pwFile, fa.password, { mode: 0o600 });

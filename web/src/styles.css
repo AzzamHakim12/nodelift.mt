@@ -703,6 +703,16 @@ input[aria-invalid="true"] { border-color: var(--bad); box-shadow: inset 0 0 0 1
 }
 
 /* Worker: kit and driver versions */
+/* Certificate and key side by side, the two actions below them. */
+/* One row per changed certificate: host, both fingerprints, the action. Fingerprints wrap anywhere. */
+.cert-changes { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.cert-changes li { display: grid; gap: 2px; justify-items: start; }
+.cert-changes .mono { overflow-wrap: anywhere; }
+.cert-changes .btn { margin-top: 4px; }
+.cert-upload { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-top: 12px; }
+.cert-upload .actions { grid-column: 1 / -1; }
+.cert-upload input[type="file"] { padding: 6px; }
+@media (max-width: 720px) { .cert-upload { grid-template-columns: 1fr; } }
 .kit-upload { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; margin: 12px 0; }
 .kit-upload .btn { margin-bottom: 22px; }
 .kit-upload input[type="file"] { padding: 6px; }

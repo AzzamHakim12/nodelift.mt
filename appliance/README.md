@@ -73,17 +73,23 @@ DHCP, and the network is set from the console.
 ## Deploy on VME (qcow2)
 
 1. VME Manager, **Library**, **Virtual Images**: add a QCOW2 image with `nodelift-<version>.qcow2`, OS Ubuntu
-   64-bit, UEFI on. The appliance does not use cloud-init.
-2. Create an instance from it on an HVM cluster: 4 vCPU and 8 GB for a lab, 8 vCPU and 16 GB for production.
-   Add a second disk of 100 GB or more: the first start formats it as the work disk. Without it the work folder
-   stays on the 40 GB system disk.
+   64-bit. The disk boots with UEFI and with BIOS (since 0.9.10); UEFI is the better choice. The appliance does not
+   use cloud-init. Optionally set the image's minimum memory to 8 GB, so smaller plans are not offered.
+2. Create an instance from it on an HVM cluster. The qcow2 carries no hardware settings, so pick a plan with 4 vCPU
+   and 8 GB for a lab (8 vCPU and 16 GB for production), or fill in CPU and **Memory** in a custom plan: an empty
+   memory field makes VME fail with "Memory size must be specified". Add a second disk of 100 GB or more: the first
+   start formats it as the work disk. Without it the work folder stays on the 40 GB system disk.
 3. Power on and open the console. It asks for the password, as above, and the network is set there (DHCP
-   until then): there is no Customize template page on VME.
+   until then): there is no Customize template page on VME. qemu-guest-agent is in the image (since 0.9.10), so VME
+   sees the IP address and the instance becomes Running.
+4. Open the address the console shows: `https://<ip>` (since 0.9.10). The browser warns once about the
+   self-signed certificate; the System page takes one from your own CA instead.
 
 What differs from the OVA: **HotAdd** and the **temporary vdisk** need the worker to be a VM in the vCenter it
-reads from, so on VME the job reads with **Stream**, **Export** or an **NFS mount** (Storage page). The Worker
-page then reports that no worker VM was found in vCenter; that is expected. Everything else (precheck through
-VMware Tools, shutdown, convert, upload, the HVM host step, the VME agent) works the same.
+reads from, so on VME the job reads with **Stream**, **Export** or an **NFS mount** (Storage page), and Auto picks
+one of those. The Worker page says the worker runs on KVM. Everything else (precheck through VMware Tools,
+shutdown, convert, upload, the HVM host step, the VME agent) works the same. Pick compression **zstd** in the
+wizard: Export reads the whole disk, and an uncompressed qcow2 can be twice the size to upload.
 
 ## The console
 

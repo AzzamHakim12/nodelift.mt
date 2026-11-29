@@ -20,6 +20,7 @@ export interface WorkerSourceRow {
 
 export interface WorkerInfo {
   uuids: string[];
+  hypervisor?: string;
   tools: ToolStatus;
   sources: WorkerSourceRow[];
   tempDiskDatastore: string | null;
@@ -30,7 +31,7 @@ export function WorkerPage({ onChanged }: { onChanged: () => void }) {
   const [info, setInfo] = useState<WorkerInfo | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; info?: boolean } | null>(null);
 
   const load = useCallback(() => {
     setErr('');
@@ -45,11 +46,17 @@ export function WorkerPage({ onChanged }: { onChanged: () => void }) {
       const errs = Object.values(r.errors);
       setMsg(r.found.length
         ? { ok: true, text: `Worker found as VM ${[...new Set(r.found.map((f) => f.name))].join(', ')}.${errs.length ? ` Some sources could not be checked: ${errs.join('; ')}` : ''}` }
-        : { ok: false, text: errs.length ? `Not found. ${errs.join('; ')}` : 'This VM was not found in any source. Make sure the worker runs as a VM on a vCenter or ESXi host listed under Connections.' });
+        : offVmware && !errs.length
+          ? { ok: false, info: true, text: `Not found in vCenter or ESXi, as expected: this worker runs on ${hvName}. Jobs read with Stream, Export or an NFS mount.` }
+          : { ok: false, text: errs.length ? `Not found. ${errs.join('; ')}` : 'This VM was not found in any source. Make sure the worker runs as a VM on a vCenter or ESXi host listed under Connections.' });
       load(); onChanged();
     } catch (x) { setMsg({ ok: false, text: (x as Error).message }); }
     finally { setBusy(''); }
   };
+
+  // On HVM (KVM) or bare metal the worker is no VM in vCenter, so HotAdd and the temporary vdisk cannot work.
+  const offVmware = !!info?.hypervisor && info.hypervisor !== 'vmware';
+  const hvName = info?.hypervisor === 'kvm' || info?.hypervisor === 'qemu' ? 'KVM (HVM)' : info?.hypervisor === 'none' ? 'a physical server' : info?.hypervisor ?? '';
 
   const release = async (l: DiskLease) => {
     setBusy(l.id); setMsg(null);
@@ -84,7 +91,13 @@ export function WorkerPage({ onChanged }: { onChanged: () => void }) {
     <>
       <PageHead title="Worker" lead="The Ubuntu VM this tool runs on. HotAdd and the temporary vdisk work by attaching disks to this VM through vCenter or ESXi."
         actions={<button type="button" className="btn primary small" onClick={detect} disabled={!!busy}>{busy === 'detect' ? 'Searching...' : 'Detect worker VM'}</button>} />
-      {msg && <Notice tone={msg.ok ? 'ok' : 'bad'} role="status">{msg.text}</Notice>}
+      {offVmware && (
+        <Notice tone="info" title={`This worker runs on ${hvName}, not in VMware`}>
+          HotAdd and the temporary vdisk attach disks to the worker VM through vCenter, so they are not available here. Jobs read the source
+          disks over the network with Stream, Export or an NFS mount; Auto picks one of those.
+        </Notice>
+      )}
+      {msg && <Notice tone={msg.ok ? 'ok' : msg.info ? 'info' : 'bad'} role="status">{msg.text}</Notice>}
       {err && <Notice tone="bad" title="Could not load worker status">{err}</Notice>}
       {!info && !err && <Loading>Checking the worker...</Loading>}
 

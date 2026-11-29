@@ -7,6 +7,8 @@ interface BundleInfo { version: string; current: string; builtAt: string; change
 interface UpdateStatus { state: 'idle' | 'starting' | 'running' | 'done' | 'failed' | 'rolled-back'; mode?: 'install' | 'rollback'; step?: string; from?: string; to?: string; startedAt?: string; updatedAt?: string; message?: string }
 interface HistoryEntry { at: string; mode: 'install' | 'rollback'; from: string; to: string; result: string; message?: string }
 interface BackupEntry { id: string; version: string; createdAt: string; sizeBytes: number }
+interface CertInfo { subject: string; issuer: string; validFrom: string; validTo: string; fingerprint: string; names: string; selfSigned: boolean }
+interface TlsInfo { enabled: boolean; listening: { https: boolean; httpsPort: number; httpPort: number }; cert: CertInfo | null }
 interface SystemInfo { version: string; node: string; keys: string[]; pending: BundleInfo | null; status: UpdateStatus; history: HistoryEntry[]; backups: BackupEntry[]; jobsRunning: boolean }
 
 const STEPS: Record<'install' | 'rollback', Array<[string, string]>> = {
@@ -145,6 +147,8 @@ export function SystemPage({ onChanged }: { onChanged: () => void }) {
             )}
           </section>
 
+          <CertPanel />
+
           <section className="panel span-all" aria-labelledby="sys-history">
             <h2 className="panel-title" id="sys-history">Updates on this machine</h2>
             {info.history.length === 0
@@ -217,6 +221,87 @@ export function SystemPage({ onChanged }: { onChanged: () => void }) {
         </PasswordConfirm>
       )}
     </>
+  );
+}
+
+/** The address of the web interface and its certificate. */
+function CertPanel() {
+  const [tls, setTls] = useState<TlsInfo | null>(null);
+  const [err, setErr] = useState('');
+  const [cert, setCert] = useState<File | null>(null);
+  const [key, setKey] = useState<File | null>(null);
+  const [inputKey, setInputKey] = useState(0);
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const load = useCallback(() => { api.get<TlsInfo>('/api/system/tls').then((t) => { setTls(t); setErr(''); }).catch((e: Error) => setErr(e.message)); }, []);
+  useEffect(load, [load]);
+
+  const install = async () => {
+    if (!cert || !key) return;
+    setBusy('install'); setMsg(null);
+    try {
+      await api.post('/api/system/tls', { cert: await cert.text(), key: await key.text() });
+      setMsg({ ok: true, text: 'Certificate installed. New connections use it now: reload the page to see it in the browser.' });
+      setCert(null); setKey(null); setInputKey((k) => k + 1); load();
+    } catch (x) { setMsg({ ok: false, text: (x as Error).message }); }
+    finally { setBusy(''); }
+  };
+  const renew = async () => {
+    setBusy('renew'); setMsg(null);
+    try {
+      await api.post('/api/system/tls/self-signed');
+      setMsg({ ok: true, text: 'A new self-signed certificate is in use. The browser asks to accept it again after a reload.' });
+      load();
+    } catch (x) { setMsg({ ok: false, text: (x as Error).message }); }
+    finally { setBusy(''); }
+  };
+
+  const port = tls?.listening.httpsPort ?? 443;
+  const address = `https://${window.location.hostname}${port === 443 ? '' : `:${port}`}`;
+  return (
+    <section className="panel span-all" aria-labelledby="sys-tls">
+      <h2 className="panel-title" id="sys-tls">Web address and certificate</h2>
+      {err && <Notice tone="bad" title="Could not read the certificate">{err}</Notice>}
+      {!tls && !err && <Loading>Reading the certificate...</Loading>}
+      {tls && !tls.enabled && (
+        <Notice tone="info" title="This worker uses plain HTTP">
+          Passwords typed here cross the network unencrypted. To switch to HTTPS, add <code>VMM_TLS=1</code> to <code>/etc/vme-migrator.env</code> and
+          run <code>systemctl restart vme-migrator</code>. The address becomes <code>https://{window.location.hostname}</code>; the old one redirects to it.
+        </Notice>
+      )}
+      {tls?.enabled && !tls.listening.https && (
+        <Notice tone="warn" title="HTTPS did not start">
+          The server log says why (<code>journalctl -u vme-migrator</code>): usually port {port} is taken by another program. Until then the web interface runs on plain HTTP port {tls.listening.httpPort}.
+        </Notice>
+      )}
+      {tls?.enabled && tls.listening.https && tls.cert && (
+        <>
+          <dl className="job-facts">
+            <dt>Address</dt><dd className="mono">{address}</dd>
+            <dt>Certificate</dt><dd>{tls.cert.subject} {tls.cert.selfSigned && <Tag tone="neutral">self-signed</Tag>}</dd>
+            {!tls.cert.selfSigned && <><dt>Issued by</dt><dd>{tls.cert.issuer}</dd></>}
+            <dt>Names</dt><dd className="mono">{tls.cert.names}</dd>
+            <dt>Valid until</dt><dd>{new Date(tls.cert.validTo).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</dd>
+            <dt>SHA-256</dt><dd className="mono small">{tls.cert.fingerprint}</dd>
+          </dl>
+          {tls.cert.selfSigned && <p className="small muted">Browsers warn about a self-signed certificate once per address. Install one from your own CA to remove the warning.</p>}
+          <div className="cert-upload">
+            <Field label="Certificate (PEM, chain allowed)">
+              <input key={`c${inputKey}`} type="file" accept=".pem,.crt,.cer" onChange={(e) => { setCert(e.target.files?.[0] ?? null); setMsg(null); }} />
+            </Field>
+            <Field label="Private key (PEM, no passphrase)">
+              <input key={`k${inputKey}`} type="file" accept=".pem,.key" onChange={(e) => { setKey(e.target.files?.[0] ?? null); setMsg(null); }} />
+            </Field>
+            <div className="actions">
+              <button type="button" className="btn primary small" disabled={!cert || !key || !!busy} onClick={install}>{busy === 'install' ? 'Checking...' : 'Install certificate'}</button>
+              <button type="button" className="btn small" disabled={!!busy} onClick={renew}>{busy === 'renew' ? 'Making...' : 'New self-signed certificate'}</button>
+            </div>
+          </div>
+        </>
+      )}
+      {msg && <Notice tone={msg.ok ? 'ok' : 'bad'} role="status">{msg.text}</Notice>}
+    </section>
   );
 }
 

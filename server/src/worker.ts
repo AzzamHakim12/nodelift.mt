@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,6 +27,19 @@ function formatUuid(hex: string) {
  * ("VMware-42 35 ...") carries the bytes in vSphere order; product_uuid can
  * have the first three fields byte-swapped depending on the SMBIOS version.
  */
+/** The hypervisor this worker runs on, as systemd names it (vmware, kvm, qemu, microsoft, none); '' if unknown. */
+export function hypervisor(): string {
+  if (config.mock) return process.env.VMM_MOCK_HYPERVISOR ?? 'vmware';
+  try {
+    const out = execFileSync('systemd-detect-virt', ['--vm'], { encoding: 'utf8', timeout: 5000 });
+    return out.trim();
+  } catch (e) {
+    // Exit code 1 with "none" means bare metal.
+    const so = String((e as { stdout?: string }).stdout ?? '').trim();
+    return so || '';
+  }
+}
+
 export function biosUuidCandidates(): string[] {
   if (config.mock) return ['4235aaaa-bbbb-cccc-dddd-eeeeeeeeeeee'];
   const out = new Set<string>();

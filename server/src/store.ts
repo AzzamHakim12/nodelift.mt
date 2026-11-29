@@ -51,6 +51,7 @@ interface PersistedState {
   guestAccounts?: Array<Omit<GuestAccount, 'password'> & { password: string /* encrypted */ }>;
   hvmHosts?: Array<Omit<HvmHost, 'password'> & { password: string /* encrypted */ }>;
   knownHosts?: KnownHosts;
+  tlsPins?: Record<string, string>;  // host:port -> SHA-256 of a self-signed certificate seen on first contact
   vme?: Omit<VmeConnection, 'token' | 'password'> & { token?: string; password?: string /* encrypted */ };
   lastTarget?: TargetSpec;
   lastOptions?: JobOptions;
@@ -222,6 +223,15 @@ export const hvmHosts = {
 };
 
 /** SSH host keys, pinned the first time a host is reached. A changed key is refused until it is forgotten. */
+export const tlsPins = {
+  get: (key: string) => state.tlsPins?.[key],
+  set: (key: string, fingerprint: string) => { state.tlsPins = { ...(state.tlsPins ?? {}), [key]: fingerprint }; saveNow(); },
+  removeHost: (host: string) => {
+    for (const k of Object.keys(state.tlsPins ?? {})) if (k.startsWith(`${host}:`)) delete state.tlsPins![k];
+    saveNow();
+  },
+};
+
 export const knownHosts = {
   get: (host: string, port: number) => state.knownHosts?.[`${host}:${port}`],
   pin: (host: string, port: number, fingerprint: string) => {

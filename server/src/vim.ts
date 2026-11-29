@@ -25,6 +25,9 @@ const parser = new XMLParser({
   isArray: (name) => ARRAY_TAGS.has(name),
 });
 
+/** The SOAP reply as objects (exported for the parser regression test). */
+export const parseXml = (text: string) => parser.parse(text);
+
 export const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const mo = (tag: string, m: MoRef) => `<${tag} type="${xmlEsc(m.type)}">${xmlEsc(m.value)}</${tag}>`;
 export const txt = (x: X): string => (x === undefined || x === null ? '' : typeof x === 'object' ? String(x['#text'] ?? '') : String(x));
@@ -140,7 +143,7 @@ export class VimClient implements WorkerOps, GuestOps {
     if (m) this.cookie = `vmware_soap_session=${m[1]}`;
     const text = await res.text();
     let doc: X;
-    try { doc = parser.parse(text); } catch { throw new Error(`Cannot parse the SOAP response from ${this.conn.host} (HTTP ${res.status}).`); }
+    try { doc = parseXml(text); } catch { throw new Error(`Cannot parse the SOAP response from ${this.conn.host} (HTTP ${res.status}).`); }
     const env = doc[Object.keys(doc).find((k) => k.endsWith('Envelope')) ?? ''];
     const bodyNode = env?.[Object.keys(env ?? {}).find((k) => k.endsWith('Body')) ?? ''];
     if (!bodyNode) throw new Error(`The response from ${this.conn.host} is not SOAP (HTTP ${res.status}). Make sure the host is vCenter or ESXi.`);

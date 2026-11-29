@@ -180,7 +180,14 @@ env_set() {  # env_set KEY VALUE  (creates or replaces one line)
 }
 
 write_env_defaults() {
-  [[ -f "$ENV_FILE" ]] || { : > "$ENV_FILE"; chmod 600 "$ENV_FILE"; }
+  local fresh=0
+  [[ -f "$ENV_FILE" ]] || { : > "$ENV_FILE"; chmod 600 "$ENV_FILE"; fresh=1; }
+  # HTTPS for new installs only: an upgrade keeps the address people already use.
+  if [[ $fresh == 1 ]]; then
+    env_set VMM_TLS 1
+    # The appliance build runs in a chroot that shares the build host's network: its port 443 says nothing.
+    if [[ $APPLIANCE == 0 ]] && ss -ltnH "sport = :443" 2>/dev/null | grep -q .; then env_set VMM_HTTPS_PORT 8443; warn "Port 443 is in use: the web interface uses HTTPS port 8443."; fi
+  fi
   [[ -n "$(env_get VMM_PORT)" ]]         || env_set VMM_PORT 8080
   [[ -n "$(env_get VMM_DATA_DIR)" ]]     || env_set VMM_DATA_DIR "$STATE_DIR/data"
   [[ -n "$(env_get VMM_WORK_DIR)" ]]     || env_set VMM_WORK_DIR "$STATE_DIR/work"
@@ -287,6 +294,16 @@ free_port() {
   fi
 }
 
+web_url() {  # the address people open, from what the server reports it listens on
+  local f="$STATE_DIR/data/listen.json" hp
+  if [[ -f "$f" ]] && grep -q '"https":true' "$f"; then
+    hp="$(sed -n 's/.*"httpsPort":\([0-9]*\).*/\1/p' "$f")"
+    [[ "$hp" == 443 ]] && echo "https://$(host_ip)" || echo "https://$(host_ip):$hp"
+  else
+    echo "http://$(host_ip):$(port)"
+  fi
+}
+
 start_service() {
   say "Service"
   free_port
@@ -295,7 +312,7 @@ start_service() {
   local p; p="$(port)"
   for _ in $(seq 1 20); do
     if curl -fsS "http://127.0.0.1:$p/api/session" >/dev/null 2>&1; then
-      ok "Running: http://$(host_ip):$p"
+      ok "Running: $(web_url)"
       return 0
     fi
     sleep 1

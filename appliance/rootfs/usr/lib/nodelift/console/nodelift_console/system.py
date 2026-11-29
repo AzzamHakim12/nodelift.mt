@@ -421,9 +421,19 @@ class RealSystem:
         self.audit('console shell closed')
 
     def web_url(self) -> str:
-        port = self.env_get('VMM_PORT') or '8080'
         ip = self.primary_ip()
-        return f'http://{ip}:{port}' if ip else ''
+        if not ip:
+            return ''
+        # What the server reports it listens on (it falls back to HTTP when HTTPS cannot start).
+        try:
+            st = json.loads((STATE_DIR / 'data' / 'listen.json').read_text())
+        except (OSError, ValueError):
+            st = None
+        if st and st.get('https'):
+            port = int(st.get('httpsPort') or 443)
+            return f'https://{ip}' if port == 443 else f'https://{ip}:{port}'
+        port = (st or {}).get('httpPort') or self.env_get('VMM_PORT') or '8080'
+        return f'http://{ip}:{port}'
 
     def service_state(self) -> str:
         r = run(['systemctl', 'is-active', SERVICE], timeout=10)
@@ -700,6 +710,7 @@ class DemoSystem(RealSystem):
         self._service = 'active' if not fresh else 'inactive'
 
     def version(self): return '0.7.0'
+    def web_url(self): return 'https://10.20.30.40'
     def hostname(self): return self._host
     def env_get(self, key): return '8080' if key == 'VMM_PORT' else ''
     def service_state(self): return self._service

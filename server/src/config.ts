@@ -4,6 +4,12 @@ const env = process.env;
 
 export const config = {
   port: Number(env.VMM_PORT ?? 8080),
+  // HTTPS for the web interface: on for the appliance and fresh installs (install.sh writes VMM_TLS=1). The HTTP
+  // port then redirects to it and still serves 127.0.0.1 for install.sh and the update check.
+  tls: env.VMM_TLS === '1',
+  httpsPort: Number(env.VMM_HTTPS_PORT ?? 443),
+  // Plain HTTP port that only redirects to HTTPS; 0 turns it off.
+  redirectPort: Number(env.VMM_HTTP_REDIRECT_PORT ?? 80),
   host: env.VMM_HOST ?? '0.0.0.0',
   dataDir: path.resolve(env.VMM_DATA_DIR ?? './data'),
   // Scratch space for downloaded VMDKs and converted qcow2 files. Needs roughly

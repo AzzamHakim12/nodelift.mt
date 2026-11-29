@@ -1,7 +1,8 @@
 # Roadmap
 
-Current release: **0.9.9** (precheck over WinRM/SSH without Guest Operations, qcow2 appliance for VME, kit advice in the
-job log), on top of 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
+Current release: **0.9.10** (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
+for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
 0.9.5 (Windows check port, strict templates), 0.9.4 (WinRM MD4, reload notice, `npm test`), 0.9.3 (HVM-only agent list),
 0.9.2 (VME agent) and 0.9.1 (signed updates).
@@ -90,41 +91,37 @@ Lab checks for 0.9.9:
 - Precheck over SSH and WinRM on a VM with Guest Operations disabled (`guest.commands.enabled = "FALSE"` in its
   advanced settings).
 
-## Batch 0.9.10 (approved by Azzam 2026-11-29)
+## Done in 0.9.10
 
-Security first, then the findings from deploying the qcow2 on VME (lab 2026-11-29), then two features.
+Security and the appliance on VME (plan of 2026-11-29, split by Azzam into 0.9.10 and 0.9.11):
+- `fast-xml-parser` 5.12.1 and `body-parser` 1.20.9; `npm test` runs `scripts/audit.mjs` first.
+- HTTPS on 443 with a self-signed certificate (own certificate on the System page), 80 and 8080 redirect, 8080 still
+  serves 127.0.0.1, `Secure` cookie, console and install.sh show the https address, HTTP fallback when 443 is taken.
+  On for the appliance and new installs only; an upgraded worker switches with `VMM_TLS=1`.
+- Login limit per address, failed logins logged; security headers; short replies for malformed requests.
+- Pinning of self-signed vCenter, ESXi and VME certificates, with "Trust the new certificate" in Connections.
+- Appliance: qemu-guest-agent, BIOS and UEFI boot, Worker page note on KVM, README for deploying on VME.
+- Security review by a separate agent that did not write the code: 11 findings (1 high, 4 medium or low-medium, the
+  rest low), none critical. The one in new 0.9.10 code (upload token before the pin check) is fixed; Azzam picks the
+  rest for 0.9.11.
 
-Security (review 2026-11-29: npm audit, the auth, credential, SSH, WinRM and update code, advisories up to Oct 2026):
-1. Update `fast-xml-parser` (critical, reads vCenter replies) and `express`/`body-parser` (high, DoS before login).
-   `npm audit --omit=dev` becomes part of `npm test`.
-2. HTTPS on port 443, so the address is `https://<ip>` without a port. Self-signed certificate made on first start and
-   kept in the data folder; an own certificate can be uploaded on the System page. Port 80 and 8080 redirect to HTTPS,
-   the session cookie gets `Secure`, the console shows the https address. `install.sh`: `VMM_PORT` stays settable,
-   443 by default when free, else 8080.
-3. Login limit per IP (for example 5 failures, then 15 min wait) and failed logins in the server log.
-4. Security headers: `frame-ancestors 'none'`, `X-Frame-Options`, `nosniff`, a CSP, no `X-Powered-By`. Error replies to
-   the browser without internal paths; the detail goes to the server log.
-5. vCenter, ESXi and VME with "allow self-signed": pin the certificate fingerprint on first connect like SSH, refuse and
-   warn when it changes, with a "trust the new certificate" action in Connections.
+Lab checks for 0.9.10:
+- OVA in vCenter and qcow2 on VME (once with UEFI, once without): console shows `https://<ip>`, the browser warning,
+  login, VME shows the IP and Running.
+- An upgraded worker: `.nlu` install keeps `http://<ip>:8080`; then `VMM_TLS=1` and a restart move it to HTTPS.
+- Own certificate from a lab CA on the System page.
+- A vCenter or ESXi certificate renewal: the job stops with "certificate changed", Connections trusts the new one.
 
-Appliance on VME (lab 2026-11-29: Memory empty in the custom plan, SeaBIOS hang, "waiting for network", red Worker box):
-6. qemu-guest-agent in the image, so VME sees the IP and the instance becomes Running.
-7. Hybrid image: BIOS and UEFI boot (BIOS boot partition plus GRUB for both).
-8. Worker page on HVM/KVM: a neutral note instead of the red "not found" box; Auto never picks HotAdd or the temporary
-   vdisk on such a worker.
-9. appliance/README.md: the qcow2 carries no hardware settings (set Memory or use a 4 vCPU / 8 GB plan), UEFI on (until
-   item 7), second disk, compression zstd to halve the upload.
+## Batch 0.9.11 (approved, the second half of the 2026-11-29 plan)
 
-Features:
-10. Export and import of the worker settings (Connections, guest accounts, settings) as one file encrypted with a
-    password, for moving to a new worker and as a backup.
-11. Precheck with a typed address in the Toolkit for VMs where VMware Tools does not run, and the multi-disk and
-    older-Linux checks over WinRM/SSH.
+- Export and import of the worker settings (Connections, guest accounts, settings) as one file encrypted with a
+  password, for moving to a new worker and as a backup.
+- Precheck with a typed address in the Toolkit for VMs where VMware Tools does not run, and the multi-disk and
+  older-Linux checks over WinRM/SSH.
+- Fixes from the 0.9.10 independent security review (11 findings, 1 high, reported to Azzam on 2026-11-29; the
+  details stay out of the repository until fixed) that Azzam picks.
 
-Close: security review by a separate agent that did not write the code (login, credentials, SSH/WinRM, `.nlu`); Azzam
-picks which findings get fixed. Lab: OVA and qcow2 deploy, https address, settings import on a second worker.
-
-## Batch 0.9.11 (proposed)
+## Batch 0.9.12 (proposed)
 
 - Import VMDK/OVA as a source (migrate from files, without vCenter).
 - `.nlu` that also updates the appliance layer: Ubuntu packages and settings, with a safe rollback (last: highest risk).

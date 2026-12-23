@@ -28,19 +28,21 @@ ROLES = [
 ]
 
 TOKENS = {
-    # Dark: the ink field the web app uses for its sidebar and dark theme.
+    # Dark: DESIGN.md v2 dark theme, white on black with Deep Navy panels and the bright blue accent.
     'ink': {
-        'canvas': '141311', 'surface': '1C1B18', 'surface2': '24221F', 'ink': 'ECE8DF', 'muted': 'A9A498',
-        'line': '35332E', 'control': '716D63', 'accent': '86C5CF', 'ok': '7FC28E', 'warn': 'E3B65C', 'bad': 'F09484',
+        'canvas': '000000', 'surface': '0E0F28', 'surface2': '171A3C', 'ink': 'E4E5F2', 'muted': 'A3A6C4',
+        'line': '2C3060', 'control': '6B6F9E', 'accent': '8F9BFF', 'ok': '5FD39A', 'warn': 'F2B456', 'bad': 'FF8A80',
     },
-    # Light: the paper of the web app's light theme.
+    # Light: DESIGN.md v2 light theme, Light Blue canvas, Deep Navy text, Vibrant Blue accent. ok is a shade darker
+    # than the web's so it keeps 4.5:1 on the Light Blue canvas (the web sets it on white).
     'paper': {
-        'canvas': 'F5F3ED', 'surface': 'FDFCF9', 'surface2': 'F0EDE5', 'ink': '1B1A17', 'muted': '5C584F',
-        'line': 'DCD8CD', 'control': '8C877B', 'accent': '1E5E69', 'ok': '2F6B3F', 'warn': '875400', 'bad': 'A8321F',
+        'canvas': 'E4E5F2', 'surface': 'FFFFFF', 'surface2': 'F3F4F9', 'ink': '0E0F28', 'muted': '585A73',
+        'line': 'D6D8E8', 'control': '7A7D9C', 'accent': '2A3EF4', 'ok': '146F45', 'warn': '8A5300', 'bad': 'B4231F',
     },
 }
 
-THEME_LABEL = {'ink': 'Ink (dark)', 'paper': 'Paper (light)'}
+# The keys stay 'ink' and 'paper' so a theme saved by an older console still loads.
+THEME_LABEL = {'ink': 'Dark', 'paper': 'Light'}
 
 
 def vt_palette(theme: str) -> str:

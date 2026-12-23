@@ -2,6 +2,34 @@
 
 Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
+## 0.9.16
+
+Release candidate first: it changes what is sent to the VME API when an instance is created. 0.9.16 and 0.9.17 of the
+plan were merged into this version (Azzam, 23 Dec 2026).
+
+### Added
+- Windows legacy mode and SLES 11: the instance is created with a SATA controller and an e1000 NIC through the VME API
+  (`controllerMountPoint` on each volume, `networkInterfaceTypeId` on each NIC), so its first boot is already on them
+  and Windows does not fall into Startup Repair. The job log names the controller and NIC types VME offered. When VME
+  offers neither, or the instance has more than six volumes, the host step switches them with virsh as before.
+- New migration: a "This batch" summary beside the form on the first three steps (DESIGN.md 9.2): jobs to create, run
+  mode, source, the ticked VMs, target, read method, and what happens to the source VM.
+- Disconnected banner: "Reconnecting in N s." with a fixed 5 second retry.
+
+### Changed
+- With SATA and e1000 set by VME and no data disks, the instance is no longer stopped after its first boot: the host
+  step checks the running domain and switches it only if VME put it back on VirtIO.
+- Toolkit: one card per tool (Precheck by address first, in blue) instead of tabs; the runs list shows the target in
+  mono.
+- Menu: fits a 1280x720 screen without scrolling. Guide moved under System; the footer reads admin and Sign out, then
+  Theme.
+- Appliance console: the DESIGN.md version 2 colours (black and Deep Navy with the bright blue accent, or Light Blue with
+  Vibrant Blue). The themes are named Dark and Light; a theme saved by an older console still loads.
+
+### Fixed
+- New migration footer said "terblokir" instead of "blocked".
+- The host step no longer prints "Original definition kept at ..." when nothing was changed.
+
 ## 0.9.15
 
 Release candidate first: it adds connections to more VME Managers and reads VME instances over SSH. 0.9.15, 0.9.16 and

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, sourceLabel, timeShort, type MigrationJob, type StatusInfo, type ToolkitRun, type VmDetail, type VmeServer, type VmSummary } from '../api';
 import { HelpButton } from '../help';
 import { Dialog, Empty, Field, Loading, Notice, Segmented, Tag, type Tone } from '../ui';
@@ -19,8 +19,14 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
   // The run returned by the API, shown until the socket delivers its updates.
   const [started, setStarted] = useState<ToolkitRun | null>(null);
   const show = (r: ToolkitRun) => { setStarted(r); setViewId(r.id); };
-  const tabs: Array<[Tab, string]> = [['disks', 'Multi-disk check'], ['legacy', 'Older Linux'], ['precheck', 'Precheck by address'], ['sles', 'SLES 11 convert'], ['agent', 'VME agents']];
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  // DESIGN.md 9.4: the precheck by address first (blue), then one card per tool. A card opens its form below.
+  const tools: Array<[Tab, string, string]> = [
+    ['precheck', 'Precheck by address', 'VirtIO precheck over SSH or WinRM for a VM whose VMware Tools do not run.'],
+    ['disks', 'Multi-disk check', 'Disk order, mounts and drive letters, before and after the move.'],
+    ['legacy', 'Older Linux', 'SLES 10/11, RHEL and CentOS 5 to 7: display driver, Tools at boot, NIC names.'],
+    ['agent', 'VME agents', 'Check or install the VME agent on VMs that already run in VME.'],
+    ['sles', 'SLES 11 convert', 'Switch an HVM domain to SATA disks and an e1000 NIC, or roll it back.'],
+  ];
   const kinds = tab === 'sles' || tab === 'agent' ? [tab] : tab === 'precheck' ? ['precheck-before'] : [`${tab}-before`, `${tab}-after`];
   const mine = runs.filter((r) => kinds.includes(r.kind));
   const view = mine.find((r) => r.id === viewId) ?? (started?.id === viewId ? started : null);
@@ -45,25 +51,19 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
     } catch (x) { setListErr((x as Error).message); }
   };
 
-  const onTabKey = (e: KeyboardEvent, i: number) => {
-    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-    const next = (i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
-    setTab(tabs[next][0]);
-    tabRefs.current[next]?.focus();
-  };
-
   return (
     <>
       <PageHead title="Toolkit" lead="The migration kit's scripts on demand: multi-disk check, older Linux, the precheck by address, SLES 11 convert, and the VME agent. For VMs moved by Veeam, Zerto or VME's migration plan, or to check an instance after a job." />
-      <div className="tabs" role="tablist" aria-label="Toolkit">
-        {tabs.map(([id, label], i) => (
-          <button key={id} type="button" role="tab" id={`tk-tab-${id}`} aria-controls={`tk-panel-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
-            ref={(el) => { tabRefs.current[i] = el; }} className={`tab${tab === id ? ' on' : ''}`} onClick={() => { setTab(id); setViewId(''); }} onKeyDown={(e) => onTabKey(e, i)}>
-            {label}
+      <div className="tool-cards" role="group" aria-label="Tools">
+        {tools.map(([id, label, what]) => (
+          <button key={id} type="button" className={`tool-card${id === 'precheck' ? ' blue' : ''}`} aria-pressed={tab === id} aria-controls="tk-panel"
+            onClick={() => { setTab(id); setViewId(''); }}>
+            <span className="tool-name">{label}</span>
+            <span className="tool-what">{what}</span>
           </button>
         ))}
       </div>
-      <div role="tabpanel" id={`tk-panel-${tab}`} aria-labelledby={`tk-tab-${tab}`} className={tab === 'agent' ? 'toolkit wide-form' : 'toolkit'}>
+      <div id="tk-panel" aria-label={KIND_TAB[tab]} role="region" className={tab === 'agent' ? 'toolkit wide-form' : 'toolkit'}>
         {tab === 'sles'
           ? <SlesForm status={status} view={view} onRun={show} />
           : tab === 'agent'
@@ -91,8 +91,8 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
                 {mine.map((r) => (
                   <li key={r.id} className="run-item">
                     <button type="button" className={`run-row${view?.id === r.id ? ' on' : ''}`} aria-current={view?.id === r.id ? 'true' : undefined} onClick={() => setViewId(r.id)}>
-                      <span className="strong">{r.target}</span>
-                      <span className="muted small">{KIND_LABEL[r.kind]}, {MODE_LABEL[r.mode]}, {timeShort(r.startedAt)}</span>
+                      <span className="strong mono">{r.target}</span>
+                      <span className="muted small">{timeShort(r.startedAt)}, {KIND_LABEL[r.kind]}, {MODE_LABEL[r.mode]}</span>
                       <RunTag run={r} />
                     </button>
                     {r.status !== 'running' && (

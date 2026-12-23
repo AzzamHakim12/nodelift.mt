@@ -4,7 +4,7 @@ import { DOMAIN_NAME, toSataE1000, type HvmDisk, type HvmHostApi, type HvmTest }
 import { knownHosts } from './store.js';
 import { folderUrl, type FileAccess, type ProgressFn, type SourceApi } from './source.js';
 import type { GuestAuth, GuestOps, ScsiSlot, WorkerOps, WorkerVmInfo } from './vim.js';
-import type { ProvisionRequest, VmeApi, VmeInstanceInfo, VmeServer } from './vme.js';
+import { buildProvisionPayload, type ProvisionRequest, type VmeApi, type VmeInstanceInfo, type VmeServer } from './vme.js';
 import type { HvmHost, SourceConnection, VcDatastore, VmDetail, VmSummary, VmeCloudOptions, VmeTargetOptions } from './types.js';
 
 // Demo data so the UI and job engine can be exercised without a lab.
@@ -750,7 +750,11 @@ export class MockVme implements VmeApi {
     this.wantNets.set(id, want);
     // Demo: VME puts MIR-WEB01 on the management network instead of the chosen one.
     this.nets.set(id, /WEB01/i.test(req.name) ? want.map(() => ({ id: 23, name: netName[23] })) : want);
-    mockDomains.set(req.name, mockDomain(req.name, id + 1, [req.rootSizeGB, ...(req.dataVolumes ?? []).map((v) => v.sizeGB)], 'virtio', 'running'));
+    const dom = mockDomain(req.name, id + 1, [req.rootSizeGB, ...(req.dataVolumes ?? []).map((v) => v.sizeGB)], 'virtio', 'running');
+    const body = buildProvisionPayload(req);
+    if (body.volumes.every((v) => 'controllerMountPoint' in v)) dom.disks = dom.disks.map((x) => ({ ...x, bus: 'sata', target: x.target.replace(/^vd/, 'sd') }));
+    if (body.networkInterfaces.length && body.networkInterfaces.every((n) => 'networkInterfaceTypeId' in n)) dom.nic = 'e1000';
+    mockDomains.set(req.name, dom);
     return { id, name: req.name };
   }
 
@@ -843,6 +847,13 @@ export class MockVme implements VmeApi {
     await sleep(100);
     this.demoInstances();
     return [...this.names.entries()].filter(([, n]) => n.toLowerCase() === name.toLowerCase()).map(([id, n]) => ({ id, name: n, status: this.infoOf(id).status }));
+  }
+
+  async legacyDevices(_cloudId: number, _layoutId: number) {
+    await sleep(100);
+    // Tests only: a VME build whose API offers neither, so the job falls back to the virsh switch.
+    if (process.env.VMM_MOCK_NO_API_DEVICES === '1') return { notes: ['provision type kvm offers no SATA controller', 'no e1000 NIC type offered'] };
+    return { sataControllerTypeId: 6, nicTypeId: 4, notes: ['disk controller "SATA" (type 6) of provision type kvm', 'NIC type "E1000" (type 4)'] };
   }
 
   async deviceRecord(instanceId: number) {

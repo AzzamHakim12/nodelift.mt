@@ -263,6 +263,7 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
         })}
       </ol>
 
+      <div className={step < 3 ? 'wizard-cols' : 'wizard-cols single'}>
       <section className="wizard-body" aria-label={STEPS[step]}>
         {step === 0 && (
           <StepVms
@@ -301,13 +302,28 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
           />
         )}
       </section>
+      {step < 3 && (
+        <BatchSummary
+          sourceText={source ? sourceLabel(source) : 'None'} fromFiles={sourceId === FILES_SOURCE.id} fromVme={sourceId.startsWith(VME_SOURCE_PREFIX)}
+          selectedNames={selected.map((id) => details[id]?.name ?? vms?.find((v) => v.id === id)?.name ?? id)}
+          blockedCount={blocked.length}
+          jobs={step === 2 && plans && !planBusy ? toRun.length : runnable.length}
+          vmeName={vmes.find((v) => v.id === vmeId)?.name ?? ''}
+          cloud={opts?.clouds.find((c) => c.id === target.cloudId)?.name} group={opts?.groups.find((g) => g.id === target.groupId)?.name}
+          readMethod={step === 2 && plans && !planBusy
+            ? [...new Set(planOk.map((p) => TRANSFER_LABEL[p.transfer!]))].join(', ') || 'None available'
+            : !options.transfer || options.transfer === 'auto' ? 'Best available, per VM' : TRANSFER_LABEL[options.transfer]}
+          options={options}
+        />
+      )}
+      </div>
 
       <footer className="wizard-foot">
         <div className="wizard-sum">
           <span>
             <strong>{selected.length} VM{selected.length === 1 ? '' : 's'} selected</strong>
             {selected.length > 0 && `, ${runnable.length} ready`}{totalDisk ? `, disk ${fmtGiB(totalDisk)}` : ''}
-            {blocked.length > 0 && <>, <span className="bad-text">{blocked.length} terblokir</span></>}
+            {blocked.length > 0 && <>, <span className="bad-text">{blocked.length} blocked</span></>}
           </span>
           {problems[step].length > 0 && <span className="wizard-problem" role="status">{problems[step][0]}</span>}
           <span className="wizard-slot" ref={setProblemSlot} hidden={step !== 3} />
@@ -324,6 +340,40 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
         </div>
       </footer>
     </div>
+  );
+}
+
+/** DESIGN.md 9.2: the batch as it stands, beside the form on the first three steps. The review step has its own summary. */
+function BatchSummary({ sourceText, fromFiles, fromVme, selectedNames, blockedCount, jobs, vmeName, cloud, group, readMethod, options }: {
+  sourceText: string; fromFiles: boolean; fromVme: boolean; selectedNames: string[]; blockedCount: number; jobs: number;
+  vmeName: string; cloud?: string; group?: string; readMethod: string; options: JobOptions;
+}) {
+  const sourceVm = fromFiles ? 'Not touched: the file is read in place'
+    : options.dryRun ? 'Not touched in a dry run'
+      : fromVme ? 'Stopped through VME before its disks are copied; not deleted'
+        : options.allowShutdown ? 'Shut down for the copy; not deleted' : 'Must already be off (shutdown not allowed)';
+  return (
+    <aside className="batch" aria-label="This batch">
+      <div className="batch-head">
+        <h2 className="panel-title">This batch</h2>
+        <Tag tone={options.dryRun ? 'skipped' : 'warn'}>{options.dryRun ? 'Dry run' : 'Real run'}</Tag>
+      </div>
+      <p className="batch-count" aria-live="polite"><strong>{jobs}</strong> <span>{jobs === 1 ? 'job' : 'jobs'} to create</span></p>
+      <dl className="summary">
+        <dt>Source</dt><dd className="mono trunc" title={sourceText}>{sourceText}</dd>
+        <dt>VMs</dt>
+        <dd>
+          {selectedNames.length ? (
+            <ul className="batch-vms">{selectedNames.map((n) => <li key={n} className="trunc" title={n}>{n}</li>)}</ul>
+          ) : <span className="muted">None selected</span>}
+          {blockedCount > 0 && <span className="bad-text">{blockedCount} blocked</span>}
+        </dd>
+        <dt>Target</dt>
+        <dd>{vmeName || <span className="muted">No VME Manager</span>}{cloud ? <span className="muted"> / {cloud}{group ? ` / ${group}` : ''}</span> : <span className="muted"> / cloud not set</span>}</dd>
+        <dt>Read method</dt><dd>{fromFiles ? 'Import library' : fromVme ? 'Copy over SSH' : readMethod}</dd>
+        <dt>Source VM</dt><dd>{sourceVm}</dd>
+      </dl>
+    </aside>
   );
 }
 

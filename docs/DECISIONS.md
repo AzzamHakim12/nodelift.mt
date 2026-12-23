@@ -342,6 +342,27 @@ Why things are the way they are. Check here before "fixing" something that looks
 - **msahci needs more than Start=0 on Windows before 8:** the controller only gets a boot driver through the
   CriticalDeviceDatabase, so the entries for QEMU's ICH9 AHCI (8086:2922, class 010601) are added when missing.
 
+## 0.9.16
+
+- **0.9.16 and 0.9.17 merged into one release** (Azzam, 23 Dec 2026), shipped as a release candidate first: the body of
+  POST /api/instances changes for Windows legacy and SLES 11 jobs.
+- **SATA and e1000 asked for at creation, virsh kept as the fallback:** the controller type comes from the layout's
+  provision type (`controllerTypes` of GET /api/provision-types, the one whose code, category or name says SATA) and the
+  NIC type from `networkTypes` of GET /api/options/zoneNetworkOptions (plain e1000 before e1000e: Windows older than 2012
+  has no e1000e driver). Each volume gets `controllerMountPoint: "-1:0:<type>:<unit>"` (-1 asks for a new controller),
+  each NIC `networkInterfaceTypeId`. Field names from the morpheus-cli provisioning helper, marked VERIFY. Past six
+  volumes (SATA has six ports) nothing is sent for the disks. If VME ignores the fields, the running-domain check of
+  0.9.14 still switches the domain, so the job cannot get worse than 0.9.15.
+- **No stop after the first boot when both were set and there are no data disks:** the first boot is already on SATA, so
+  the stop, switch and start only cost time. Data disks still need the stop to be written.
+- **Toolkit cards open the tool below, not in a dialog** (DESIGN.md 9.4 asks for a small dialog): VME agents and SLES 11
+  convert are table forms that do not fit a small dialog, and the result panel beside the form shows the run live.
+- **The wizard summary is on steps 1 to 3 only:** the review step already has a full summary beside it.
+- **Fixed reconnect interval of 5 s** (socket.io `randomizationFactor: 0`), so the banner can count down to the real next
+  attempt. Screen readers get the interval once, not a number that changes every second.
+- **Console theme keys stay `ink` and `paper`** with the labels Dark and Light, so a saved theme and `--theme` keep
+  working. The light `ok` green is one shade darker than the web's to keep 4.5:1 on the Light Blue canvas.
+
 ## 0.9.15
 
 - **0.9.15 to 0.9.17 merged into one release** (Azzam, 23 Dec 2026). It ships as a release candidate first because it

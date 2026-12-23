@@ -277,4 +277,8 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - 2026-12-23: v0.9.15 pushed (1f07591) and released by Azzam (finish-0.9.15.ps1). The appliance build ran green on the
   first try. Next: a logo (Azzam generates it from a prompt with Claude Design and Figma), then 0.9.16 (SATA controller
   through the VME API).
-
+- 2026-12-23 (night): Azzam asked to execute 0.9.16 and 0.9.17 together, plus a menu that does not scroll, Guide under
+  System and the footer in the order user, Sign out, Theme. Built as 0.9.16 RC: SATA controller and e1000 NIC sent with
+  the instance (field names from the morpheus-cli, not yet seen on a real VME), "This batch" summary, Toolkit cards,
+  banner countdown, console colours. Tested in demo mode (74 tests, click-through 38/38 incl. 1280x720 menu, phone and
+  dark). Not tested: whether a real VME accepts `controllerMountPoint` and `networkInterfaceTypeId`.

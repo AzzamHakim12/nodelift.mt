@@ -21,7 +21,7 @@ import { diskInput, FILES_SOURCE_ID, findItem } from './imports.js';
 import { isVmeSourceId, type VmeSource } from './vmesource.js';
 import { guestIpProblem, usableGuestIps } from './guestip.js';
 import net from 'node:net';
-import { buildProvisionPayload, buildVirtualImagePayload, type InstanceState, type VmeApi } from './vme.js';
+import { buildProvisionPayload, buildVirtualImagePayload, SATA_PORTS, type InstanceState, type LegacyDevices, type VmeApi } from './vme.js';
 import {
   bootId, deleteScsiDevice, detectTools, diskInUse, dropDisk, formatAndMount, listScsiDisks, planAttach, scsiAddr, setReadOnly, unmountPath,
   vmwareScsiHosts, waitForDiskAt, waitForNewDisk,
@@ -82,6 +82,9 @@ export function hostWork(vm: VmDetail, options: JobOptions) {
 }
 
 const needsHost = (w: ReturnType<typeof hostWork>) => w.dataDisks > 0 || w.sles || w.legacy;
+/** SATA and e1000 both set by VME at creation, and no data disk to write: the instance need not be stopped. */
+const devicesSetByVme = (job: MigrationJob, w: ReturnType<typeof hostWork>) =>
+  !w.dataDisks && (w.sles || w.legacy) && !!job.result?.apiDevices?.sata && !!job.result.apiDevices.nic;
 const qcowName = (job: Pick<MigrationJob, 'vmName'>, idx: number) => `${job.vmName.replace(/[^\w.-]+/g, '_')}${idx ? `-disk${idx + 1}` : ''}.qcow2`;
 const fmtDuration = (s: number) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${(s / 3600).toFixed(1)} h`);
 
@@ -1623,7 +1626,26 @@ export class Engine {
     const name = instanceNameFor(vm.name, job.options);
     const rootSizeGB = Math.ceil(vm.disks[0].capacityBytes / GiB);
     const dataVolumes = dataVolumesOf(vm);
-    const inst = await vme.provision({ name, vm, target: job.target, virtualImageId: job.result!.virtualImageId!, rootSizeGB, dataVolumes, sizing: job.sizing! });
+    const work = hostWork(vm, job.options);
+    let devices: LegacyDevices | undefined;
+    if (work.sles || work.legacy) {
+      // Asking VME for SATA and e1000 up front means the first boot is already on them; the host step stays as the fallback.
+      devices = await vme.legacyDevices(job.target.cloudId, job.target.layoutId).catch((e: Error) => {
+        this.log(job, 'warn', `VME device types not readable (${e.message.replace(/\.$/, '')}); VME creates the instance with VirtIO and the host step switches it.`);
+        return undefined;
+      });
+      if (devices) {
+        const sata = !!devices.sataControllerTypeId && 1 + dataVolumes.length <= SATA_PORTS;
+        const nic = !!devices.nicTypeId;
+        job.result!.apiDevices = { sata, nic };
+        this.log(job, 'info', `VME offers ${devices.notes.join(', ')}. ${sata && nic ? 'The instance is created with SATA disks and an e1000 NIC.'
+          : sata ? 'The instance is created with SATA disks; the host step switches the NIC to e1000.'
+            : nic ? 'The instance is created with an e1000 NIC; the host step switches the disks to SATA.'
+              : 'The host step switches disks and NIC after the first boot.'}`);
+        if (devices.sataControllerTypeId && !sata) this.log(job, 'info', `More than ${SATA_PORTS} volumes: they stay on VME's default controller and the host step switches them.`);
+      }
+    }
+    const inst = await vme.provision({ name, vm, target: job.target, virtualImageId: job.result!.virtualImageId!, rootSizeGB, dataVolumes, sizing: job.sizing!, devices });
     job.result!.instanceId = inst.id;
     job.result!.instanceName = inst.name;
     this.log(job, 'info', `Instance "${inst.name}" (#${inst.id}) created${dataVolumes.length ? ` with ${dataVolumes.length} empty data volume(s) (${dataVolumes.map((v) => `${v.sizeGB} GB`).join(', ')})` : ''}, waiting for running status...`);
@@ -1731,7 +1753,8 @@ export class Engine {
     await this.waitRunning(job, 'provision', id, name, vm.disks[0].capacityBytes, signal, expect);
     const work = hostWork(vm, job.options);
     // Host work needs the domain shut off. VME boots every new instance once, so it is stopped right away.
-    if (needsHost(work)) await this.stopForHost(job, id, name, signal);
+    // With SATA and e1000 set by VME and no data disks, it keeps running and the host step only checks the domain.
+    if (needsHost(work) && !devicesSetByVme(job, work)) await this.stopForHost(job, id, name, signal);
     else if (job.options.powerAfter === 'off') await this.stopInstance(job, id, signal);
   }
 
@@ -1954,6 +1977,11 @@ export class Engine {
     const state = await api.domState(name);
     // A resume after the disks were written only needs the start and the wait.
     if (job.result!.hostDone) return this.startAfterHost(job, work, api, name, state, signal);
+    if (devicesSetByVme(job, work) && state === 'running') {
+      this.log(job, 'info', 'VME created the instance with SATA disks and an e1000 NIC; checking the running domain instead of switching it.');
+      job.result!.hostDone = true;
+      return this.startAfterHost(job, work, api, name, state, signal);
+    }
     if (state !== 'shut off') throw new StepFailure(`Domain ${name} is "${state}" on ${api.conn.host}; it must be shut off. Nothing was written.`);
     const keep = 'The instance stays stopped in VME and the source VM stays off; delete the instance before you retry, or power the source VM back on to roll back.';
 
@@ -1996,7 +2024,8 @@ export class Engine {
       try {
         const r = await api.convertSataE1000(name);
         for (const c of r.changes) this.log(job, 'info', `Definition changed: ${c}.`);
-        this.log(job, 'info', `Original definition kept at ${r.backup} on ${api.conn.host}. Roll back from Toolkit, SLES 11 convert, if needed.`);
+        if (r.changes.length) this.log(job, 'info', `Original definition kept at ${r.backup} on ${api.conn.host}. Roll back from Toolkit, SLES 11 convert, if needed.`);
+        else this.log(job, 'info', `Domain ${name} already has SATA disks and an e1000 NIC (set by VME); nothing to switch.`);
         job.result!.slesConverted = true;
       } catch (e) {
         throw new StepFailure(`SATA/e1000 switch failed: ${(e as Error).message} ${keep}`);

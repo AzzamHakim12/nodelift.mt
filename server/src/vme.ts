@@ -18,7 +18,23 @@ export interface ProvisionRequest {
   /** Extra volumes for the source VM's data disks, in source order. Filled through the HVM host after provisioning. */
   dataVolumes?: Array<{ name: string; sizeGB: number }>;
   sizing: ResolvedSizing;
+  /** SATA controller and e1000 NIC chosen through the API (SLES 11, Windows legacy). Omitted: VME picks VirtIO. */
+  devices?: LegacyDevices;
 }
+
+/**
+ * Device types VME offers for the layout's provision type. VERIFY on 8.0.x and 9.0.x: taken from the morpheus-cli
+ * provisioning helper (controllerTypes of GET /api/provision-types, networkTypes of zoneNetworkOptions).
+ */
+export interface LegacyDevices {
+  sataControllerTypeId?: number;
+  nicTypeId?: number;
+  /** What was found, for the job log. */
+  notes: string[];
+}
+
+/** SATA (AHCI) has six ports; past that the volumes stay on VME's default controller and the host step switches them. */
+export const SATA_PORTS = 6;
 
 export interface VmeApi {
   test(): Promise<string>;
@@ -57,6 +73,21 @@ export interface VmeApi {
   getInstanceInfo(id: number): Promise<VmeInstanceInfo>;
   /** What VME records about the disk controllers and NIC types of an instance, one line per volume or interface. */
   deviceRecord(instanceId: number): Promise<string[]>;
+  /** SATA controller type and e1000 NIC type that VME offers for this cloud and layout. */
+  legacyDevices(cloudId: number, layoutId: number): Promise<LegacyDevices>;
+}
+
+type DeviceTypeRaw = { id: number; name?: string; code?: string; category?: string; displayOrder?: number };
+
+/** The SATA controller among a provision type's controller types. */
+export function pickSataController(types: DeviceTypeRaw[]) {
+  return types.find((t) => /sata/i.test(`${t.code ?? ''} ${t.category ?? ''} ${t.name ?? ''}`));
+}
+
+/** The plain e1000 NIC type; e1000e only when VME offers no e1000 (Windows older than 2012 has no e1000e driver). */
+export function pickE1000(types: DeviceTypeRaw[]) {
+  const label = (t: DeviceTypeRaw) => `${t.code ?? ''} ${t.name ?? ''}`;
+  return types.find((t) => /e1000(?!e)/i.test(label(t))) ?? types.find((t) => /e1000e/i.test(label(t)));
 }
 
 /** An HVM instance as a migration source. Sizes come from VME; the disks themselves are read on the HVM node. */
@@ -133,10 +164,15 @@ export function serverNetworks(s: ServerRaw) {
 /** Body for POST /api/instances. Exported so the UI can show it before anything runs. */
 export function buildProvisionPayload(req: ProvisionRequest) {
   const { target, vm } = req;
+  const dev = req.devices;
   const nics = vm.nics.map((n, i) => ({
     primaryInterface: i === 0,
     network: { id: `network-${target.networkMap[n.networkId]}` },
+    ...(dev?.nicTypeId ? { networkInterfaceTypeId: dev.nicTypeId } : {}),
   }));
+  const vols = 1 + (req.dataVolumes?.length ?? 0);
+  // "-1" asks VME for a new controller of that type: "<id>:<bus>:<controllerTypeId>:<unit>". VERIFY on 8.0.x.
+  const mount = (unit: number) => (dev?.sataControllerTypeId && vols <= SATA_PORTS ? { controllerMountPoint: `-1:0:${dev.sataControllerTypeId}:${unit}` } : {});
   return {
     zoneId: target.cloudId,
     instance: {
@@ -155,10 +191,10 @@ export function buildProvisionPayload(req: ProvisionRequest) {
       : {}),
     volumes: [
       // 'auto' lets VME place the volume (same as "Auto - Cluster" in the UI). VERIFY on 8.0.x.
-      { rootVolume: true, name: 'root', size: req.rootSizeGB, datastoreId: target.datastoreId },
+      { rootVolume: true, name: 'root', size: req.rootSizeGB, datastoreId: target.datastoreId, ...mount(0) },
       // Data volumes start empty; the job writes the converted data disks into them on the HVM node. VERIFY on 8.0.x:
       // some builds also want storageType here, compare with the payload of an instance with two disks made in the UI.
-      ...(req.dataVolumes ?? []).map((v) => ({ rootVolume: false, name: v.name, size: v.sizeGB, datastoreId: target.datastoreId })),
+      ...(req.dataVolumes ?? []).map((v, i) => ({ rootVolume: false, name: v.name, size: v.sizeGB, datastoreId: target.datastoreId, ...mount(i + 1) })),
     ],
     networkInterfaces: nics,
   };
@@ -363,6 +399,26 @@ export class RealVme implements VmeApi {
   async provision(req: ProvisionRequest) {
     const r = await this.api<{ instance: { id: number; name: string } }>('/api/instances', 'POST', buildProvisionPayload(req));
     return { id: r.instance.id, name: r.instance.name };
+  }
+
+  async legacyDevices(cloudId: number, layoutId: number): Promise<LegacyDevices> {
+    const notes: string[] = [];
+    const layout = await this.api<{ instanceTypeLayout?: { provisionType?: { id?: number; code?: string }; provisionTypeCode?: string } }>(
+      `/api/library/layouts/${layoutId}`,
+    ).catch(() => ({ instanceTypeLayout: undefined }));
+    const want = layout.instanceTypeLayout?.provisionType;
+    const code = want?.code ?? layout.instanceTypeLayout?.provisionTypeCode;
+    const list = await this.api<{ provisionTypes?: Array<{ id: number; code?: string; name?: string; controllerTypes?: DeviceTypeRaw[] }> }>('/api/provision-types?max=200');
+    const pts = list.provisionTypes ?? [];
+    const pt = pts.find((p) => (want?.id && p.id === want.id) || (code && p.code === code)) ?? pts.find((p) => /^(kvm|mvm)$/i.test(p.code ?? ''));
+    if (!pt) return { notes: ['VME lists no KVM provision type'] };
+    const sata = pickSataController(pt.controllerTypes ?? []);
+    notes.push(sata ? `disk controller "${sata.name ?? sata.code}" (type ${sata.id}) of provision type ${pt.code}` : `provision type ${pt.code} offers no SATA controller`);
+    const opts = await this.api<{ data?: { networkTypes?: DeviceTypeRaw[] } }>(`/api/options/zoneNetworkOptions?zoneId=${cloudId}&provisionTypeId=${pt.id}`)
+      .catch(() => ({ data: undefined }));
+    const nic = pickE1000(opts.data?.networkTypes ?? []);
+    notes.push(nic ? `NIC type "${nic.name ?? nic.code}" (type ${nic.id})` : 'no e1000 NIC type offered');
+    return { sataControllerTypeId: sata?.id, nicTypeId: nic?.id, notes };
   }
 
   async stopInstance(id: number) {

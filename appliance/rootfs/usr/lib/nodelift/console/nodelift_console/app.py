@@ -452,7 +452,7 @@ class Console:
             return [urwid.Text('Whether "Open a shell" is offered on this console. SSH is set separately.'), gap(),
                     row('Shell', 'allowed' if on else 'turned off', 'body' if on else 'warn')]
         if key == 'colors':
-            return [urwid.Text('Ink (dark) or paper (light), the same colours as the web interface.'), gap(), row('Now', th.THEME_LABEL[self.theme])]
+            return [urwid.Text('Dark or light, the same colours as the web interface.'), gap(), row('Now', th.THEME_LABEL[self.theme])]
         return []
 
     def open(self, key: str):

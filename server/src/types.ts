@@ -305,6 +305,8 @@ export interface MigrationJob {
     domain?: string;                  // libvirt domain name on that node
     dataDisks?: Array<{ index: number; sizeBytes: number; target?: string; file?: string; written?: boolean }>;
     slesConverted?: boolean;
+    /** SATA controller and e1000 NIC set through the VME API when the instance was created (0.9.16). */
+    apiDevices?: { sata: boolean; nic: boolean };
     legacyBus?: boolean;              // Windows legacy mode: SATA disks and e1000 NIC
     hostDone?: boolean;               // data disks and bus switch finished on the HVM host
     networkHeld?: boolean;            // instance stopped because VME put a NIC on another network than chosen

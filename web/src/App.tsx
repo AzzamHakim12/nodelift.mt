@@ -32,6 +32,9 @@ const routeFromHash = (): Route => {
 
 export const go = (r: Route, sub?: string) => { window.location.hash = `/${r}${sub ? '/' + sub : ''}`; };
 
+/** Fixed reconnect interval of the live connection (DESIGN.md: "Reconnecting in 5 s"). */
+const RETRY_MS = 5000;
+
 type Theme = 'system' | 'light' | 'dark';
 
 function applyTheme(t: Theme) {
@@ -122,6 +125,9 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [online, setOnline] = useState(true);
   const [lostAt, setLostAt] = useState<Date | null>(null);
+  // Next reconnect attempt, for the countdown in the banner; null while an attempt is running.
+  const [retryAt, setRetryAt] = useState<number | null>(null);
+  const [tick, setTick] = useState(() => Date.now());
   const [menuOpen, setMenuOpen] = useState(false);
   const [help, setHelp] = useState<HelpTopic | null>(null);
   const [runs, setRuns] = useState<ToolkitRun[]>([]);
@@ -146,10 +152,13 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
   useEffect(() => {
     loadStatus();
     loadJobs();
-    const socket = io({ path: '/socket.io', withCredentials: true });
+    // A fixed retry interval, so the banner can count down to the next attempt.
+    const socket = io({ path: '/socket.io', withCredentials: true, reconnectionDelay: RETRY_MS, reconnectionDelayMax: RETRY_MS, randomizationFactor: 0 });
     socketRef.current = socket;
-    const lost = () => { setOnline((was) => { if (was) setLostAt(new Date()); return false; }); };
-    socket.on('connect', () => { setOnline(true); setLostAt(null); loadJobs(); loadStatus(); });
+    const lost = () => { setOnline((was) => { if (was) setLostAt(new Date()); return false; }); setRetryAt(Date.now() + RETRY_MS); };
+    socket.io.on('reconnect_attempt', () => setRetryAt(null));
+    socket.io.on('reconnect_error', () => setRetryAt(Date.now() + RETRY_MS));
+    socket.on('connect', () => { setOnline(true); setLostAt(null); setRetryAt(null); loadJobs(); loadStatus(); });
     socket.on('disconnect', lost);
     socket.on('connect_error', lost);
     socket.on('job', (job: MigrationJob) => {
@@ -173,6 +182,12 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
     api.get<ToolkitRun[]>('/api/toolkit/runs').then(setRuns).catch(() => {});
     return () => { socket.disconnect(); socketRef.current = null; };
   }, [loadStatus, loadJobs]);
+
+  useEffect(() => {
+    if (online) return;
+    const t = window.setInterval(() => setTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [online]);
 
   // Phone menu: the rail opens as a sheet; Escape closes it and the focus goes back to the Menu button.
   useEffect(() => {
@@ -220,13 +235,25 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
                     </a>
                   </li>
                 ))}
+                {g.label === 'Appliance' && (
+                  <li>
+                    <button type="button" className="nav-item" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); openHelp(); }}>
+                      <span className="label">Guide</span>
+                    </button>
+                  </li>
+                )}
               </ul>
             </div>
           ))}
         </div>
         <div className="rail-foot">
-          {authEnabled && <div className="user"><span className="initials" aria-hidden="true">AD</span><span>admin</span></div>}
-          <button type="button" className="btn-text" onClick={() => openHelp()}>Guide</button>
+          {authEnabled && (
+            <div className="user">
+              <span className="initials" aria-hidden="true">AD</span>
+              <span className="user-name">admin</span>
+              <button type="button" className="btn-text" onClick={async () => { await api.post('/api/logout').catch(() => {}); onLogout(); }}>Sign out</button>
+            </div>
+          )}
           <label className="rail-theme">
             <span>Theme</span>
             <select value={theme} onChange={(e) => changeTheme(e.target.value as Theme)}>
@@ -235,9 +262,6 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
               <option value="dark">Dark</option>
             </select>
           </label>
-          {authEnabled && (
-            <button type="button" className="btn-text" onClick={async () => { await api.post('/api/logout').catch(() => {}); onLogout(); }}>Sign out</button>
-          )}
           <p className="credit">Tool idea by hfzhakim</p>
         </div>
       </nav>
@@ -254,9 +278,12 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
           <div className="notice warn" role="alert">
             <p className="notice-title">Connection to the worker lost{lostAt ? ` at ${lostAt.toLocaleTimeString('en-GB')}` : ''}</p>
             <div className="notice-body">
-              Showing the last state. The page reconnects by itself; jobs keep running on the worker.
-              If it does not come back, check the service with <code>systemctl status vme-migrator</code>.
-              {' '}<button type="button" className="btn small" onClick={() => socketRef.current?.connect()}>Reconnect now</button>
+              Showing the last state.{' '}
+              {/* The countdown changes every second, so screen readers get the fixed interval instead. */}
+              <span aria-hidden="true" className="countdown">{retryAt === null ? 'Reconnecting...' : `Reconnecting in ${Math.max(0, Math.ceil((retryAt - tick) / 1000))} s.`}</span>
+              <span className="sr-only">The page tries again every {RETRY_MS / 1000} seconds.</span>
+              {' '}Jobs keep running on the worker. If it does not come back, check the service with <code>systemctl status vme-migrator</code>.
+              {' '}<button type="button" className="btn small" onClick={() => { setRetryAt(null); socketRef.current?.connect(); }}>Reconnect now</button>
             </div>
           </div>
         )}

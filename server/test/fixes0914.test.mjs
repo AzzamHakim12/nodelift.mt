@@ -1,3 +1,4 @@
+// VMM_MOCK_NO_API_DEVICES: a VME build that offers no SATA/e1000 in its API, so the virsh switch path still runs (0.9.16).
 // Windows legacy mode: VME may start the instance with its own definition again (lab, 2026-12-23). The job must
 // notice the VirtIO disk on the running domain and switch it to SATA again, not report Done on a guest that cannot boot.
 import { spawn } from 'node:child_process';
@@ -41,7 +42,7 @@ async function legacyJob(env) {
 }
 
 test('legacy job: VME rewrites the definition on start, the job switches it to SATA again', { timeout: 300_000 }, async () => {
-  const job = await legacyJob({ VMM_MOCK_VME_REDEFINE: '1' });
+  const job = await legacyJob({ VMM_MOCK_VME_REDEFINE: '1', VMM_MOCK_NO_API_DEVICES: '1' });
   const msgs = job.log.map((l) => l.msg);
   assert.equal(job.status, 'done', `${job.status}: ${job.error ?? ''}\n${msgs.join('\n')}`);
   assert.ok(msgs.some((m) => /VME brought back the old definition/.test(m)), msgs.join('\n'));

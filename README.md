@@ -1,12 +1,18 @@
 # Nodelift Migration Tools
 
-Version 0.9.15. Tool idea by hfzhakim.
+Version 0.9.16. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
-The app has a built-in **Guide** (the "?" in the sidebar, and next to the settings it explains) that covers the pipeline, the read methods, the work location, compression, which method to use when, multi-disk VMs, Windows drivers, SLES 11, the Toolkit and worker sizing.
+The app has a built-in **Guide** (Guide in the menu, under System, and the "?" next to the settings it explains) that covers the pipeline, the read methods, the work location, compression, which method to use when, multi-disk VMs, Windows drivers, SLES 11, the Toolkit and worker sizing.
 
-New in 0.9.15: **several VME Managers** (each with its own HVM hosts; New migration picks the target), a **VME Manager
+New in 0.9.16: Windows legacy mode and SLES 11 ask VME for a **SATA controller and an e1000 NIC when the instance is
+created**, so the first boot is already on them (the switch on the HVM node stays as the fallback). The New migration
+form has a **This batch** summary beside it, Toolkit opens each tool from a card, the disconnected banner counts down to
+the next attempt, the menu fits a laptop screen without scrolling (Guide is now under System), and the appliance console
+uses the DESIGN.md colours.
+
+Earlier, 0.9.15: **several VME Managers** (each with its own HVM hosts; New migration picks the target), a **VME Manager
 as a source** (VME to VME, cold: the instance is stopped through VME and its disks are copied from the HVM node over
 SSH), an **Inventory** page with the VMs of every source, and a new **Connections** page (Sources and Targets, one Add
 connection, test results kept). Preflight stops a job whose instance name already exists in VME. Windows legacy mode sets

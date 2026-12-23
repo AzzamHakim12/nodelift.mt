@@ -252,3 +252,10 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   code), deferred the legacy-mode fixes, a log copy button and a wording fix to the UI redesign batch, and released
   0.9.13 with the 2008 R2 problem as a known issue. The local 0.9.12 and 0.9.13 commits were lost with the session
   container and restored as one commit from the packaged tar.gz.
+
+- 2026-12-23 (later): Azzam wrote DESIGN.md version 2 from the design brief (doc made in this session) with a reference
+  build, and asked to execute the redesign together with the deferred legacy-mode fixes. Built as 0.9.14 (release
+  candidate, not pushed): every page restyled, Overview added, Jobs rebuilt with Copy log and Download log, legacy
+  mode checks the running domain and prepares msahci with CriticalDeviceDatabase entries. Tested in demo mode (61
+  tests, click-through of the shell, Overview, Jobs, wizard, phone menu, dark) and with a mock VME that rewrites the
+  definition on start. Not tested: a real Windows 2008 R2 disk through the msahci change, a real VME start.

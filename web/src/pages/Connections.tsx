@@ -76,7 +76,7 @@ export function Connections({ status, onSaved }: { status: StatusInfo | null; on
                     const w = status.workers.find((x) => x.sourceId === s.id);
                     return (
                       <tr key={s.id}>
-                        <td><Tag tone="neutral">{s.kind === 'esxi' ? 'ESXi' : 'vCenter'}</Tag></td>
+                        <td><Tag tone="plain">{s.kind === 'esxi' ? 'ESXi' : 'vCenter'}</Tag></td>
                         <td className="mono">{s.host}</td>
                         <td className="mono small">{s.username}</td>
                         <td className="mono small">{s.kind === 'esxi' ? s.hostAlias ?? '' : ''}</td>
@@ -490,7 +490,7 @@ function ForgetCredentials({ onDone }: { onDone: () => void }) {
     finally { setBusy(false); }
   };
   return (
-    <section className="panel" aria-labelledby="forget-title">
+    <section className="panel danger-zone" aria-labelledby="forget-title">
       <h2 className="panel-title" id="forget-title">End of the project</h2>
       <p className="small">Removes every saved password and token: vCenter and ESXi passwords, the VME token or password, guest accounts and HVM hosts. Host names and the job history stay. Do this before the worker is handed over or archived.</p>
       {done && <Notice tone="ok" role="status">{done}</Notice>}

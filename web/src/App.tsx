@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
-import { io } from 'socket.io-client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { io, type Socket } from 'socket.io-client';
 import { api, loadPref, savePref, type MigrationJob, type StatusInfo, type ToolkitRun } from './api';
 import { HelpDialog, openHelp, useHelpRequests, type HelpTopic } from './help';
 import { Connections } from './pages/Connections';
 import { Jobs } from './pages/Jobs';
+import { Overview } from './pages/Overview';
 import { Storage } from './pages/Storage';
 import { Imports } from './pages/Imports';
 import { Toolkit } from './pages/Toolkit';
@@ -12,24 +13,20 @@ import { SystemPage } from './pages/System';
 import { WorkerPage } from './pages/Worker';
 import { Field, Notice } from './ui';
 
-export type Route = 'migrate' | 'jobs' | 'import' | 'toolkit' | 'connections' | 'storage' | 'worker' | 'system';
+export type Route = 'overview' | 'migrate' | 'jobs' | 'import' | 'toolkit' | 'connections' | 'storage' | 'worker' | 'system';
 
 const PRODUCT = 'Nodelift Migration Tools';
 
-const NAV: Array<{ route: Route; label: string }> = [
-  { route: 'migrate', label: 'New migration' },
-  { route: 'jobs', label: 'Jobs' },
-  { route: 'import', label: 'Import files' },
-  { route: 'toolkit', label: 'Toolkit' },
-  { route: 'connections', label: 'Connections' },
-  { route: 'storage', label: 'Storage' },
-  { route: 'worker', label: 'Worker' },
-  { route: 'system', label: 'System' },
+const NAV_GROUPS: Array<{ label: string; items: Array<{ route: Route; label: string }> }> = [
+  { label: 'Migrate', items: [{ route: 'overview', label: 'Overview' }, { route: 'migrate', label: 'New migration' }, { route: 'jobs', label: 'Jobs' }] },
+  { label: 'Get ready', items: [{ route: 'toolkit', label: 'Toolkit' }, { route: 'import', label: 'Import files' }, { route: 'connections', label: 'Connections' }] },
+  { label: 'Appliance', items: [{ route: 'storage', label: 'Storage' }, { route: 'worker', label: 'Worker' }, { route: 'system', label: 'System' }] },
 ];
+const NAV = NAV_GROUPS.flatMap((g) => g.items);
 
 const routeFromHash = (): Route => {
   const r = window.location.hash.replace(/^#\/?/, '').split('/')[0] as Route;
-  return NAV.some((n) => n.route === r) ? r : 'migrate';
+  return NAV.some((n) => n.route === r) ? r : 'overview';
 };
 
 export const go = (r: Route, sub?: string) => { window.location.hash = `/${r}${sub ? '/' + sub : ''}`; };
@@ -43,22 +40,12 @@ function applyTheme(t: Theme) {
 
 interface Session { authenticated: boolean; authEnabled: boolean; version?: string; mock?: boolean }
 
-/**
- * The wordmark: Azzam's logo, then the version so it is always visible. The rail is always ink, so it gets the
- * light letters; on paper (login) the letters follow the theme, ink on light paper and light on dark paper.
- */
-function Wordmark({ version, demo, as: Tag = 'span', onPaper }: { version?: string; demo?: boolean; as?: 'span' | 'h1'; onPaper?: boolean }) {
+/** Text wordmark (DESIGN.md: no logo until one is designed), with the version always in view. */
+function Wordmark({ version, demo, as: Tag = 'span' }: { version?: string; demo?: boolean; as?: 'span' | 'h1' }) {
   return (
-    <Tag className={`wordmark${onPaper ? ' on-paper' : ''}`}>
-      {onPaper ? (
-        <>
-          <img className="wordmark-logo for-light" src="/nodelift-wordmark-dark.svg" alt={PRODUCT} />
-          <img className="wordmark-logo for-dark" src="/nodelift-wordmark-light.svg" alt="" aria-hidden="true" />
-        </>
-      ) : (
-        <img className="wordmark-logo" src="/nodelift-wordmark-light.svg" alt={PRODUCT} />
-      )}
-      <span className="wordmark-ver">Migration Tools{version !== undefined ? ` · v${version || 'dev'}${demo ? ' · demo' : ''}` : ''}</span>
+    <Tag className="brand" aria-label={`${PRODUCT}${version ? `, version ${version}` : ''}`}>
+      <span className="brand-name" aria-hidden="true">Nodelift</span>
+      <span className="brand-sub" aria-hidden="true">Migration Tools{version !== undefined ? <> <span className="brand-ver">{version || 'dev'}{demo ? ' demo' : ''}</span></> : null}</span>
     </Tag>
   );
 }
@@ -84,7 +71,7 @@ export function App() {
     return (
       <main className="login">
         <div className="login-box">
-          <Wordmark as="h1" onPaper />
+          <Wordmark as="h1" />
           <Notice tone="bad" title="Cannot reach the server">{sessionErr}</Notice>
           <button className="btn primary" onClick={refreshSession}>Try again</button>
         </div>
@@ -113,7 +100,7 @@ function Login({ session, onDone }: { session: Session; onDone: () => void }) {
           finally { setBusy(false); }
         }}
       >
-        <Wordmark as="h1" version={session.version} demo={session.mock} onPaper />
+        <Wordmark as="h1" version={session.version} demo={session.mock} />
         <p className="muted">Cold migration of VMs from VMware vSphere to HPE VM Essentials.</p>
         <Field label="Admin password">
           <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus required autoComplete="current-password" />
@@ -126,16 +113,21 @@ function Login({ session, onDone }: { session: Session; onDone: () => void }) {
   );
 }
 
+
 function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () => void }) {
   const [route, setRoute] = useState<Route>(routeFromHash);
   const [status, setStatus] = useState<StatusInfo | null>(null);
   const [jobs, setJobs] = useState<MigrationJob[]>([]);
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [online, setOnline] = useState(true);
+  const [lostAt, setLostAt] = useState<Date | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [help, setHelp] = useState<HelpTopic | null>(null);
   const [runs, setRuns] = useState<ToolkitRun[]>([]);
   const [theme, setTheme] = useState<Theme>(() => (loadPref('vmm-theme') as Theme) ?? 'system');
+  const socketRef = useRef<Socket | null>(null);
+  const menuBtn = useRef<HTMLButtonElement>(null);
+  const railRef = useRef<HTMLElement>(null);
 
   useHelpRequests((t) => { setMenuOpen(false); setHelp(t); });
 
@@ -154,9 +146,11 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
     loadStatus();
     loadJobs();
     const socket = io({ path: '/socket.io', withCredentials: true });
-    socket.on('connect', () => { setOnline(true); loadJobs(); loadStatus(); });
-    socket.on('disconnect', () => setOnline(false));
-    socket.on('connect_error', () => setOnline(false));
+    socketRef.current = socket;
+    const lost = () => { setOnline((was) => { if (was) setLostAt(new Date()); return false; }); };
+    socket.on('connect', () => { setOnline(true); setLostAt(null); loadJobs(); loadStatus(); });
+    socket.on('disconnect', lost);
+    socket.on('connect_error', lost);
     socket.on('job', (job: MigrationJob) => {
       setJobs((list) => {
         const i = list.findIndex((j) => j.id === job.id);
@@ -176,17 +170,19 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
     }));
     socket.on('toolkit-runs-removed', (ids: string[]) => setRuns((list) => list.filter((r) => !ids.includes(r.id))));
     api.get<ToolkitRun[]>('/api/toolkit/runs').then(setRuns).catch(() => {});
-    return () => { socket.disconnect(); };
+    return () => { socket.disconnect(); socketRef.current = null; };
   }, [loadStatus, loadJobs]);
 
+  // Phone menu: the rail opens as a sheet; Escape closes it and the focus goes back to the Menu button.
   useEffect(() => {
     if (!menuOpen) return;
+    railRef.current?.querySelector<HTMLElement>('a[aria-current="page"], a')?.focus();
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); menuBtn.current?.focus(); };
   }, [menuOpen]);
 
-  const active = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length;
+  const open = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length;
   const failed = jobs.filter((j) => j.status === 'failed').length;
   const ready = (!!status?.connections.sources.length || !!status?.importLibrary?.items) && !!status?.connections.vme;
 
@@ -198,37 +194,35 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
       <header className="mobilebar">
         <Wordmark version={status?.version ?? ''} demo={status?.mock} />
         <div className="mobilebar-actions">
-          <button type="button" className="btn quiet small on-rail" onClick={() => openHelp()}>
-            <span className="help-glyph" aria-hidden="true">?</span> Guide
-          </button>
-          <button type="button" className="btn quiet small on-rail" aria-expanded={menuOpen} aria-controls="rail" onClick={() => setMenuOpen((o) => !o)}>
+          <button type="button" ref={menuBtn} className="btn small" aria-expanded={menuOpen} aria-controls="rail" onClick={() => setMenuOpen((o) => !o)}>
             {menuOpen ? 'Close' : 'Menu'}
           </button>
         </div>
       </header>
 
-      <nav id="rail" className={`rail${menuOpen ? ' open' : ''}`} aria-label="Main navigation">
-        <div className="rail-head">
-          <Wordmark version={status?.version ?? ''} demo={status?.mock} />
-        </div>
-        <ul className="rail-nav">
-          {NAV.map((n) => (
-            <li key={n.route}>
-              <a href={`#/${n.route}`} aria-current={route === n.route ? 'page' : undefined}>
-                <span>{n.label}</span>
-                {n.route === 'jobs' && active > 0 && <span className="rail-count">{active} running</span>}
-                {n.route === 'jobs' && active === 0 && failed > 0 && <span className="rail-count bad">{failed} failed</span>}
-              </a>
-            </li>
+      <nav id="rail" ref={railRef} className={`rail${menuOpen ? ' open' : ''}`} aria-label="Main navigation">
+        <Wordmark version={status?.version ?? ''} demo={status?.mock} />
+        <div className="nav">
+          {NAV_GROUPS.map((g) => (
+            <div className="nav-group" key={g.label}>
+              <p>{g.label}</p>
+              <ul>
+                {g.items.map((n) => (
+                  <li key={n.route}>
+                    <a className="nav-item" href={`#/${n.route}`} aria-current={route === n.route ? 'page' : undefined}>
+                      <span className="label">{n.label}</span>
+                      {n.route === 'overview' && failed > 0 && <span className="count danger" aria-label={`${failed} failed ${failed === 1 ? 'job needs' : 'jobs need'} action`}>{failed}</span>}
+                      {n.route === 'jobs' && open > 0 && <span className="count plain" aria-label={`${open} open ${open === 1 ? 'job' : 'jobs'}`}>{open}</span>}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ))}
-        </ul>
-        <div className="rail-help">
-          <button type="button" className="rail-guide" onClick={() => openHelp()}>
-            <span className="help-glyph" aria-hidden="true">?</span>
-            <span>Guide</span>
-          </button>
         </div>
         <div className="rail-foot">
+          {authEnabled && <div className="user"><span className="initials" aria-hidden="true">AD</span><span>admin</span></div>}
+          <button type="button" className="btn-text" onClick={() => openHelp()}>Guide</button>
           <label className="rail-theme">
             <span>Theme</span>
             <select value={theme} onChange={(e) => changeTheme(e.target.value as Theme)}>
@@ -238,7 +232,7 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
             </select>
           </label>
           {authEnabled && (
-            <button className="btn quiet small on-rail" onClick={async () => { await api.post('/api/logout').catch(() => {}); onLogout(); }}>Sign out</button>
+            <button type="button" className="btn-text" onClick={async () => { await api.post('/api/logout').catch(() => {}); onLogout(); }}>Sign out</button>
           )}
           <p className="credit">Tool idea by hfzhakim</p>
         </div>
@@ -253,15 +247,21 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
           </Notice>
         )}
         {!online && (
-          <Notice tone="bad" title="Lost connection to the server">
-            Progress on this page has stopped updating. Check the service on the worker with <code>systemctl status vme-migrator</code>. The page reconnects by itself.
-          </Notice>
+          <div className="notice warn" role="alert">
+            <p className="notice-title">Connection to the worker lost{lostAt ? ` at ${lostAt.toLocaleTimeString('en-GB')}` : ''}</p>
+            <div className="notice-body">
+              Showing the last state. The page reconnects by itself; jobs keep running on the worker.
+              If it does not come back, check the service with <code>systemctl status vme-migrator</code>.
+              {' '}<button type="button" className="btn small" onClick={() => socketRef.current?.connect()}>Reconnect now</button>
+            </div>
+          </div>
         )}
         {status && !ready && route === 'migrate' && (
           <Notice tone="info" title="Connections are incomplete">
             Add a source (vCenter or ESXi on the <a href="#/connections">Connections</a> page, or a file on the <a href="#/import">Import files</a> page) and the VME Manager on the Connections page.
           </Notice>
         )}
+        {route === 'overview' && <Overview jobs={jobs} loaded={jobsLoaded} status={status} ready={ready} />}
         {/* Kept mounted so a dry run's selection is still there when the user comes back to run it for real. */}
         <div hidden={route !== 'migrate'} className="route-keep"><Wizard status={status} ready={ready} /></div>
         {route === 'jobs' && <Jobs jobs={jobs} loaded={jobsLoaded} status={status} />}

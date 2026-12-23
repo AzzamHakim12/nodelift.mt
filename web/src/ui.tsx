@@ -95,7 +95,7 @@ export function ChoiceList<T extends string>({ label, value, options, onChange, 
   );
 }
 
-export type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'neutral' | 'live';
+export type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'neutral' | 'live' | 'skipped' | 'plain';
 
 /** Status always as words; the tone only reinforces it. */
 export function Tag({ tone, children }: { tone: Tone; children: ReactNode }) {
@@ -150,12 +150,13 @@ export function Loading({ children }: { children: ReactNode }) {
   return <p className="loading" role="status">{children}</p>;
 }
 
-export function Usage({ used, total, label }: { used: number; total: number; label: string }) {
+/** Space meters turn amber at 70% and red at 90%; progress meters stay in the accent. The number is always printed. */
+export function Usage({ used, total, label, progress }: { used: number; total: number; label: string; progress?: boolean }) {
   const pct = total ? Math.min(100, (used / total) * 100) : 0;
   return (
     <span className="usage">
-      <span className="usage-text">{label}</span>
-      <span className="usage-bar" aria-hidden="true"><i style={{ width: `${pct}%` }} className={pct > 85 ? 'high' : ''} /></span>
+      <span className="usage-text">{label} · {Math.round(pct)}%{progress ? '' : ' used'}</span>
+      <span className="usage-bar" aria-hidden="true"><i style={{ width: `${pct}%` }} className={progress ? 'run' : pct >= 90 ? 'high' : pct >= 70 ? 'mid' : ''} /></span>
     </span>
   );
 }
@@ -187,21 +188,38 @@ const STEP_STATUS_WORD: Record<string, string> = {
   pending: 'waiting', running: 'running', done: 'done', skipped: 'skipped', failed: 'failed', warning: 'done with warnings',
 };
 
-/** The motif: one segment per step, filled by status. */
+/**
+ * The motif: one segment per step, filled by status. The large form (labels) adds a legend line: where the job is,
+ * and the reason on the right when it failed.
+ */
 export function Pipeline({ job, labels }: { job: MigrationJob; labels?: boolean }) {
+  const cur = job.steps.findIndex((s) => s.status === 'running' || s.status === 'failed');
+  const at = cur >= 0 ? job.steps[cur] : undefined;
   return (
-    <ol className={`pipeline${labels ? ' labelled' : ''}`} aria-label="Job steps">
-      {job.steps.map((s) => (
-        <li key={s.id} className={`seg ${s.status}`}>
-          <span className="seg-bar" aria-hidden="true">
-            {s.status === 'running' && <i style={{ width: `${s.progress ?? 8}%` }} />}
+    <div>
+      <ol className={`pipeline${labels ? ' labelled' : ''}`} aria-label="Job steps">
+        {job.steps.map((s) => {
+          const pct = s.progress !== undefined ? `, ${Math.round(s.progress)} percent` : '';
+          return (
+            <li key={s.id} className={`seg ${s.status}`} title={`${stepLabel(s.id, job)}: ${STEP_STATUS_WORD[s.status]}`}>
+              <span className="seg-bar" aria-hidden="true">
+                {s.status === 'running' && <i className={s.progress === undefined ? 'indeterminate' : ''} style={{ width: `${s.progress ?? 0}%` }} />}
+              </span>
+              <span className="sr-only">{stepLabel(s.id, job)}, {STEP_STATUS_WORD[s.status]}{s.status === 'running' ? pct : ''}</span>
+            </li>
+          );
+        })}
+      </ol>
+      {labels && (
+        <p className="strip-legend">
+          <span>
+            {at ? <>Step {cur + 1} of {job.steps.length} · <b className={at.status === 'failed' ? 'bad' : 'run'}>{stepLabel(at.id, job)}{at.status === 'running' && at.progress !== undefined ? ` ${Math.round(at.progress)}%` : ''}</b>{at.status === 'running' && at.progress === undefined ? ' · No % for this step' : ''}</>
+              : job.status === 'done' ? <>All {job.steps.length} steps finished</> : job.status === 'queued' ? 'Waiting for a free job slot' : <>{job.steps.filter((s) => s.status === 'done').length} of {job.steps.length} steps done</>}
           </span>
-          {labels
-            ? <span className="seg-label">{stepLabel(s.id, job)}<span className="sr-only">: {STEP_STATUS_WORD[s.status]}</span></span>
-            : <span className="sr-only">{stepLabel(s.id, job)}: {STEP_STATUS_WORD[s.status]}</span>}
-        </li>
-      ))}
-    </ol>
+          {at?.status === 'failed' ? <span>Failed at this step</span> : at?.detail ? <span>{at.detail}</span> : null}
+        </p>
+      )}
+    </div>
   );
 }
 

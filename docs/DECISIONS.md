@@ -327,3 +327,17 @@ Why things are the way they are. Check here before "fixing" something that looks
 - **Appliance images in GitHub Actions, from the release package:** the build uses the tar.gz attached to the release
   (it holds `virtio-win-guest-tools.exe`, which is not in git), so the images match the package byte for byte in the
   app. The session cannot run or push workflows; Azzam pushes it and checks the first run.
+
+## 0.9.14
+
+- **Design direction version 2 (DESIGN.md, Azzam):** brand blue, three status colours, Switzer and IBM Plex Mono. The
+  redesign keeps every page, panel and action; it changes looks and layout only. Existing class names were kept where
+  possible and restyled, so the pages did not need rewriting; Overview and Jobs were rebuilt.
+- **Overview shows only real data:** counts, chips and names come from the jobs and the saved connections. There are
+  no stored connection test results, so the "Before the next batch" panel says what is saved, not what passed.
+- **Legacy mode trusts the running domain, not the one it changed:** VME may start the instance on another node or
+  write its definition again. After the start the job reads the running domain; if its disks are not SATA it switches
+  them on that node and starts the domain with virsh. A later start from VME Manager may undo this again, so the log
+  says how to repeat it (Toolkit, SLES 11 convert).
+- **msahci needs more than Start=0 on Windows before 8:** the controller only gets a boot driver through the
+  CriticalDeviceDatabase, so the entries for QEMU's ICH9 AHCI (8086:2922, class 010601) are added when missing.

@@ -281,11 +281,12 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
   );
 }
 
-export function PageHead({ title, lead, actions }: { title: string; lead?: string; actions?: React.ReactNode }) {
+export function PageHead({ title, lead, actions, meta }: { title: React.ReactNode; lead?: string; actions?: React.ReactNode; meta?: string }) {
   return (
     <header className="page-head">
       <div>
-        <h1>{title}</h1>
+        {meta && <p className="meta">{meta}</p>}
+        <h1 className="headline">{title}</h1>
         {lead && <p className="lead">{lead}</p>}
       </div>
       {actions && <div className="page-actions">{actions}</div>}
@@ -738,7 +739,7 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
     : (precheckBlock[0] ?? (!mustShutdownOk ? `${poweredOn.length} VM${poweredOn.length === 1 ? ' is' : 's are'} still on: allow guest shutdown in the Shutdown section.` : ''))
       || (!options.dryRun && hostVms.length && !hvmCount ? `${vmCount(hostVms.length)} need${hostVms.length === 1 ? 's' : ''} an HVM host: add one under Connections, HVM hosts.` : '');
   const v2vReady = status?.tools ? status.tools.v2v : true;
-  const dryNote = options.dryRun ? <Tag tone="neutral">Not used in a dry run</Tag> : null;
+  const dryNote = options.dryRun ? <Tag tone="skipped">Not used in a dry run</Tag> : null;
 
   return (
     <div className="review">
@@ -746,11 +747,11 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
         {fromFiles ? (
           <>
             <section className="panel stage" aria-labelledby="st-precheck">
-              <div className="stage-head"><h2 className="panel-title" id="st-precheck"><span className="stage-num">1</span> Precheck in the source VM</h2><Tag tone="neutral">Not for imported files</Tag></div>
+              <div className="stage-head"><h2 className="panel-title" id="st-precheck"><span className="stage-num">1</span> Precheck in the source VM</h2><Tag tone="skipped">Not for imported files</Tag></div>
               <p className="muted small">An imported file has no running VM to check. Windows gets the VirtIO drivers injected into the converted disk (step 3). Linux needs the VirtIO modules in its initramfs already: run the kit in the VM before it is exported, or <a href="#/toolkit/precheck">Toolkit, Precheck by address</a> on the original VM.</p>
             </section>
             <section className="panel stage" aria-labelledby="st-shutdown">
-              <div className="stage-head"><h2 className="panel-title" id="st-shutdown"><span className="stage-num">2</span> Source VM shutdown</h2><Tag tone="neutral">Not for imported files</Tag></div>
+              <div className="stage-head"><h2 className="panel-title" id="st-shutdown"><span className="stage-num">2</span> Source VM shutdown</h2><Tag tone="skipped">Not for imported files</Tag></div>
               <p className="muted small">Nothing to shut down: the disks are read from the files, which are not changed.</p>
             </section>
           </>

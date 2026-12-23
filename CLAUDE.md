@@ -43,7 +43,7 @@ precheck-kit/    guest scripts (bash 3.2 safe for old Linux), Windows PowerShell
 appliance/       OVA build (debootstrap Ubuntu 24.04) and the urwid console (DESIGN.md colours)
 deploy/          systemd unit and env example
 install.sh       installer and upgrader (--appliance for the OVA build)
-DESIGN.md        design rules: paper and ink, one accent, Source Serif 4 + IBM Plex
+DESIGN.md        design rules (version 2): brand blue, status colours, Switzer + IBM Plex Mono
 ```
 
 `precheck-kit/virtio-win-guest-tools.exe` (about 30 MB) is **not in git**. It is attached to the

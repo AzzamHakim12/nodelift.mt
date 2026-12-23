@@ -704,6 +704,11 @@ export class MockVme implements VmeApi {
     if (want) this.nets.set(id, want);
     const d = mockDomains.get(this.names.get(id) ?? '');
     if (d) d.state = 'running';
+    // Tests only: VME writing its own definition again on start, as seen in the lab.
+    if (d && process.env.VMM_MOCK_VME_REDEFINE === '1') {
+      d.disks = d.disks.map((x) => ({ ...x, bus: 'virtio', target: x.target.replace(/^sd/, 'vd') }));
+      d.nic = 'virtio';
+    }
   }
 
   private failedOnce = new Set<string>();

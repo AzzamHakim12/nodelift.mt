@@ -5,7 +5,8 @@ Only the converted image is opened; the source VM is never involved.
 
 Windows:
   --legacy   Make the inbox SATA/IDE drivers boot-start (msahci, storahci, intelide, pciide, atapi),
-             for Windows that runs on SATA disks and an e1000 NIC instead of VirtIO.
+             for Windows that runs on SATA disks and an e1000 NIC instead of VirtIO. A missing msahci
+             service and its CriticalDeviceDatabase entries are created; no AHCI driver at all is refused.
   --net F    F is JSON: [{"mac", "ipv4": [{"address", "prefix"}], "gateway", "dns": [], "dnsSuffix"}].
              Old adapters that hold one of these addresses are switched to DHCP in the registry, so the
              address is free for the new adapter. A first-boot service (rhsrvany) then sets the addresses
@@ -27,6 +28,14 @@ REG_SZ, REG_EXPAND_SZ, REG_DWORD, REG_MULTI_SZ = 1, 2, 4, 7
 RHSRVANY = '/usr/share/virt-tools/rhsrvany.exe'
 SERVICE = 'NodeliftFirstboot'
 LEGACY_DRIVERS = ('msahci', 'storahci', 'intelide', 'pciide', 'atapi')
+# QEMU's q35 SATA controller is an ICH9 AHCI (8086:2922). Windows before 8 picks a boot driver for a new controller
+# only from the CriticalDeviceDatabase, so msahci needs these entries as well as Start=0.
+AHCI_DEVICES = ('pci#ven_8086&dev_2922&cc_010601', 'pci#cc_010601')
+SCSI_ADAPTER_CLASS = '{4D36E96A-E325-11CE-BFC1-08002BE10318}'
+
+
+class Refused(Exception):
+    pass
 
 
 def log(msg):
@@ -179,6 +188,14 @@ def windows(g, root, a, out):
     nics = json.load(open(a.net)) if a.net else []
     nics = [n for n in nics if n.get('ipv4')]
 
+    ahci = None
+    if a.legacy:
+        drivers = g.case_sensitive_path(f'{sysroot}/system32/drivers')
+        ahci = next((d for d in ('msahci', 'storahci') if g.exists(f'{drivers}/{d}.sys')), None)
+        if not ahci:
+            raise Refused('Windows legacy mode: neither msahci.sys nor storahci.sys is in System32\\drivers, so this Windows '
+                          'cannot boot from SATA disks. Nothing was uploaded.')
+
     g.hivex_open(hive, write=True, unsafe=False)
     h = Hive(g)
     rootn = g.hivex_root()
@@ -194,6 +211,24 @@ def windows(g, root, a, out):
                     g.hivex_node_set_value(node, 'Start', REG_DWORD, dword(0))
                     out['changes'].append(f'{cs}\\{drv}: Start -> 0 (boot)')
                     changed = True
+            if ahci == 'msahci':
+                if not h.child(services, 'msahci'):
+                    node = g.hivex_node_add_child(services, 'msahci')
+                    for k, t, v in (('Type', REG_DWORD, dword(1)), ('Start', REG_DWORD, dword(0)), ('ErrorControl', REG_DWORD, dword(3)),
+                                    ('Group', REG_SZ, sz('SCSI miniport')), ('ImagePath', REG_EXPAND_SZ, sz('system32\\drivers\\msahci.sys'))):
+                        g.hivex_node_set_value(node, k, t, v)
+                    out['changes'].append(f'{cs}\\msahci: service created, boot-start')
+                    changed = True
+                cdd = h.path(csn, 'Control', 'CriticalDeviceDatabase')
+                if not cdd:
+                    out['warnings'].append(f'{cs} has no CriticalDeviceDatabase: the SATA controller may not get a boot driver.')
+                for dev in AHCI_DEVICES if cdd else ():
+                    if not h.child(cdd, dev):
+                        node = g.hivex_node_add_child(cdd, dev)
+                        g.hivex_node_set_value(node, 'Service', REG_SZ, sz('msahci'))
+                        g.hivex_node_set_value(node, 'ClassGUID', REG_SZ, sz(SCSI_ADAPTER_CLASS))
+                        out['changes'].append(f'{cs}\\CriticalDeviceDatabase\\{dev}: -> msahci')
+                        changed = True
         if want:
             ifs = h.path(services, 'Tcpip', 'Parameters', 'Interfaces')
             for guid, node in h.kids(ifs):
@@ -409,6 +444,9 @@ def main():
             out['error'] = f'Unsupported operating system type: {kind}'
             return out
         out['status'] = 'fixed' if out['changes'] else 'ok'
+        return out
+    except Refused as e:
+        out['error'] = str(e)
         return out
     except Exception as e:
         out['error'] = f'{type(e).__name__}: {e}'

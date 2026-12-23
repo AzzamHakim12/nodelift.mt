@@ -1,10 +1,15 @@
 # Nodelift Migration Tools
 
-Version 0.9.13. Tool idea by hfzhakim.
+Version 0.9.14. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
 The app has a built-in **Guide** (the "?" in the sidebar, and next to the settings it explains) that covers the pipeline, the read methods, the work location, compression, which method to use when, multi-disk VMs, Windows drivers, SLES 11, the Toolkit and worker sizing.
+
+New in 0.9.14: a **new look** (DESIGN.md version 2: brand blue, Switzer, status chips with glyphs, the step strip on
+every job) and an **Overview** home page that shows what needs you first. The job log can be copied or downloaded in
+full. Windows legacy mode (Windows older than Server 2012) checks the disk bus of the running instance and switches it
+to SATA again when VME put it back on VirtIO.
 
 New in 0.9.13: **Import files**, a source without vCenter: upload an OVA, OVF or VMDK from the browser (in pieces that
 resume after a dropped connection) or read it from an NFS or SMB share mounted read-only, then pick **Import library** as
@@ -494,7 +499,7 @@ Jobs page, **Download CSV report**: a list of VMs (OS, sizing, source IP and net
 
 ## Fonts and licenses
 
-The UI uses Source Serif 4 (Adobe) and IBM Plex Sans and Mono (IBM), self-hosted, all under the SIL Open Font License 1.1. License texts are in `licenses/`.
+The UI uses Switzer (Indian Type Foundry, ITF Free Font License) and IBM Plex Mono (IBM, SIL Open Font License 1.1), self-hosted. See `licenses/README.txt`; the Switzer licence still has to be checked for bundling in the appliance.
 
 ## Least-privilege accounts (verify in lab)
 
@@ -537,7 +542,8 @@ server/src/
   mock.ts       simulated data and transfers
   report.ts     CSV export
 precheck-kit/   precheck scripts and the VirtIO installer uploaded to guests
-web/src/        React UI: pages/ (New migration, Jobs, Import files, Toolkit, Connections, Storage, Worker), help.tsx (Guide)
+web/src/        React UI: pages/ (Overview, New migration, Jobs, Import files, Toolkit, Connections, Storage, Worker, System),
+                jobs.tsx (job status and the choices after a failure, shared by Overview and Jobs), help.tsx (Guide)
 scripts/        package.sh (release package), build-update.sh, sign-update.mjs, release-key.mjs, apply-update.sh
 release-keys/   public keys trusted to sign update bundles
 .github/workflows/appliance.yml  builds the OVA and qcow2 when a release is published

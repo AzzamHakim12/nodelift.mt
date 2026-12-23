@@ -85,8 +85,8 @@ export function SystemPage({ onChanged }: { onChanged: () => void }) {
         <div className="cols">
           <section className="panel" aria-labelledby="sys-version">
             <h2 className="panel-title" id="sys-version">This version</h2>
+            <p className="bundle-version">{info.version || 'dev'}</p>
             <dl className="job-facts">
-              <dt>Version</dt><dd className="mono">{info.version || 'dev'}</dd>
               <dt>Node.js</dt><dd className="mono">{info.node}</dd>
               <dt>Release keys</dt>
               <dd>{info.keys.length ? <span className="mono">{info.keys.join(', ')}</span> : 'None installed'}</dd>
@@ -283,7 +283,7 @@ function CertPanel() {
         <>
           <dl className="job-facts">
             <dt>Address</dt><dd className="mono">{address}</dd>
-            <dt>Certificate</dt><dd>{tls.cert.subject} {tls.cert.selfSigned && <Tag tone="neutral">self-signed</Tag>}</dd>
+            <dt>Certificate</dt><dd>{tls.cert.subject} {tls.cert.selfSigned && <Tag tone="plain">self-signed</Tag>}</dd>
             {!tls.cert.selfSigned && <><dt>Issued by</dt><dd>{tls.cert.issuer}</dd></>}
             <dt>Names</dt><dd className="mono">{tls.cert.names}</dd>
             <dt>Valid until</dt><dd>{new Date(tls.cert.validTo).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</dd>

@@ -733,8 +733,9 @@ export class Engine {
       // No running VM: nothing to check in a guest. Windows still gets the VirtIO drivers injected at convert.
       const win = guestOsOf(vm) === 'windows';
       this.setStep(job, 'precheck', { status: 'skipped', detail: 'Imported files: no running VM to check' });
-      this.log(job, 'warn', `No guest precheck for imported files. ${win
-        ? 'The VirtIO drivers are injected into the converted disk (unless that option is off).'
+      this.log(job, 'warn', `No guest precheck for imported files. ${win && isWindowsLegacy(vm, job.options)
+        ? 'Windows legacy mode: no VirtIO drivers; the SATA drivers are made boot-start on the converted disk and the instance gets SATA disks and an e1000 NIC.'
+        : win ? 'The VirtIO drivers are injected into the converted disk (unless that option is off).'
         : 'The VirtIO modules must already be in the initramfs: run the kit in the VM before exporting it, or run Toolkit, Precheck by address on the source VM.'}`);
       return;
     }
@@ -1896,8 +1897,53 @@ export class Engine {
     if (state !== 'running') await vme.startInstance(job.result!.instanceId!);
     else this.log(job, 'info', `Domain ${name} is already running on ${api.conn.host}; waiting for VME.`);
     await this.waitRunning(job, 'hvm', job.result!.instanceId!, job.result!.instanceName!, 0, signal);
+    if (work.sles || work.legacy) await this.checkSataAfterStart(job, name, signal);
     this.setStep(job, 'hvm', { detail: `${did}; instance running` });
     if (work.dataDisks) this.log(job, 'info', 'Instance running. Check the data disks inside the guest, for example with Toolkit, Multi-disk check, after migration.');
+  }
+
+  /**
+   * VME can start the instance on another node than the one whose definition was changed, or write the definition
+   * again when it starts it (lab, 2026-12-23: SATA switch done, guest booted with a VirtIO disk). So the running
+   * domain is checked; if its disks are not SATA, it is switched again on that node and started there with virsh.
+   */
+  private async checkSataAfterStart(job: MigrationJob, name: string, signal: AbortSignal) {
+    const where: Array<{ api: HvmHostApi; domain: string; state: string }> = [];
+    for (const h of this.deps.hvm()) {
+      try {
+        const d = (await h.listDomains()).find((x) => x.name === name || looseName(x.name) === looseName(name));
+        if (d) where.push({ api: h, domain: d.name, state: d.state });
+      } catch (e) {
+        this.log(job, 'warn', `HVM host ${h.conn.host}: ${(e as Error).message}`);
+      }
+    }
+    const run = where.find((w) => w.state === 'running');
+    if (!run) throw new StepFailure(`Instance "${name}" runs in VME, but no saved HVM host shows its domain running. Add every node of the cluster under Connections, HVM hosts, then click Resume.`);
+    if (run.api.conn.host !== job.result!.hvmHost) this.log(job, 'warn', `VME started the instance on ${run.api.conn.host}, not on ${job.result!.hvmHost} where the definition was changed.`);
+    job.result!.hvmHost = run.api.conn.host;
+    job.result!.domain = run.domain;
+    const notSata = (await run.api.domainDisks(run.domain)).filter((d) => d.device === 'disk' && d.bus !== 'sata');
+    if (!notSata.length) {
+      this.log(job, 'info', `Checked on ${run.api.conn.host}: the running domain has SATA disks.`);
+      return;
+    }
+    this.log(job, 'warn', `The running domain on ${run.api.conn.host} has ${notSata.map((d) => `${d.target} (${d.bus})`).join(', ')}: VME brought back the old definition. Switching it again on that node.`);
+    if (signal.aborted) throw new Cancelled();
+    this.setStep(job, 'hvm', { detail: `Switching disks to SATA again on ${run.api.conn.host}...` });
+    try {
+      await run.api.destroy(run.domain);
+      const r = await run.api.convertSataE1000(run.domain);
+      for (const c of r.changes) this.log(job, 'info', `Definition changed on ${run.api.conn.host}: ${c}.`);
+      await run.api.start(run.domain);
+    } catch (e) {
+      throw new StepFailure(`Switching the disks to SATA on ${run.api.conn.host} failed: ${(e as Error).message} The guest cannot boot from VirtIO disks; stop the instance and run Toolkit, SLES 11 convert on that node, or click Resume.`);
+    }
+    const again = (await run.api.domainDisks(run.domain)).filter((d) => d.device === 'disk' && d.bus !== 'sata');
+    if (again.length) {
+      throw new StepFailure(`The domain on ${run.api.conn.host} still has ${again.map((d) => `${d.target} (${d.bus})`).join(', ')} after the switch. The guest cannot boot from VirtIO disks. Check the instance's disk controller in VME Manager.`);
+    }
+    this.log(job, 'info', `Started on ${run.api.conn.host} with virsh, SATA disks and an e1000 NIC.`);
+    this.log(job, 'warn', 'VME rewrote the definition once. If the instance is later started from VME Manager and does not boot, run Toolkit, SLES 11 convert on its node again.');
   }
 
   // Attached disks (HotAdd source disks and temporary scratch disks).

@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **0.9.13** (0.9.12 plus the import source and the appliance-layer update; released 2026-12-23 with one known issue, see below). Next: the UI redesign batch, with the fixes listed under 0.9.13. 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+Current release: **0.9.13**; 0.9.14 (new look, Overview, legacy-mode fixes) is built as a release candidate (0.9.12 plus the import source and the appliance-layer update; released 2026-12-23 with one known issue, see below). Next: the UI redesign batch, with the fixes listed under 0.9.13. 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
 qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
 for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
@@ -140,6 +140,21 @@ Lab checks for 0.9.12 (before push):
 - A job with Stream read from a vCenter or ESXi with "Allow self-signed": nbdkit through the proxy, speed as before.
 - Export settings on the lab worker, import on a new appliance, Test in Connections.
 - Trust a changed certificate (asks the password); login from another browser tab works; live updates work.
+
+## 0.9.14 (built, release candidate)
+
+- DESIGN.md version 2 applied to every page; new Overview home page; Jobs redesign with Copy log and Download log.
+- Windows legacy mode fixes (running domain checked, msahci and CriticalDeviceDatabase on the disk), wording fix.
+
+Lab checks for 0.9.14 (before push):
+- Windows Server 2008 R2 again, on a real VME if possible: the job log shows "Checked on <host>: the running domain has
+  SATA disks", or the re-switch lines; Windows boots to the desktop. Also check `Converted disk: ... msahci` lines.
+- The new UI on the worker: Overview, Jobs (Copy log, Download log), New migration, phone and dark.
+- Switzer licence: confirm the ITF Free Font License allows bundling in the appliance (DESIGN.md 4.2) before release.
+
+Not done in 0.9.14 (DESIGN.md parts left for a later batch): the appliance console still uses the old colours; New
+migration keeps its sticky footer instead of a side summary on every step; Toolkit keeps its tabs instead of one card
+per tool; the Disconnected banner has no countdown.
 
 ## 0.9.13 (released 2026-12-23; 0.9.13 and the planned 0.9.14 merged, Azzam 2026-12-05)
 

@@ -140,7 +140,7 @@ export function Imports({ onChanged }: { onChanged: () => void }) {
 
             {sending && (
               <div className="upload-row" aria-live="polite">
-                <Usage used={sending.sent} total={sending.file.size}
+                <Usage progress used={sending.sent} total={sending.file.size}
                   label={`${sending.file.name}: ${fmtGiB(sending.sent)} of ${fmtGiB(sending.file.size)}${sending.state === 'sending' && sending.rate ? `, ${fmtRate(sending.rate)}` : ''}${sending.state === 'finishing' ? ', checking' : ''}${sending.state === 'paused' ? ', paused' : ''}`} />
                 {sending.error && <p className={sending.state === 'failed' ? 'small bad-text' : 'small muted'} role={sending.state === 'failed' ? 'alert' : undefined}>{sending.error}</p>}
                 <div className="actions start">
@@ -158,7 +158,7 @@ export function Imports({ onChanged }: { onChanged: () => void }) {
                 <ul className="plain-list">
                   {unfinished.map((u) => (
                     <li key={u.id} className="upload-row">
-                      <Usage used={u.received} total={u.size} label={`${u.name}: ${fmtGiB(u.received)} of ${fmtGiB(u.size)}`} />
+                      <Usage progress used={u.received} total={u.size} label={`${u.name}: ${fmtGiB(u.received)} of ${fmtGiB(u.size)}`} />
                       <div className="actions start">
                         <button type="button" className="btn small" onClick={() => picker.current?.click()} disabled={!!sending}>Pick the file to continue</button>
                         <button type="button" className="btn small quiet" onClick={() => void discard(u.id)}>Discard</button>
@@ -209,7 +209,7 @@ export function Imports({ onChanged }: { onChanged: () => void }) {
                       {info.items.map((i) => (
                         <tr key={i.id}>
                           <td><strong>{i.spec?.name ?? i.name}</strong></td>
-                          <td><span className="mono small">{i.file}</span> <Tag tone="neutral">{KIND_LABEL[i.kind]}</Tag>
+                          <td><span className="mono small">{i.file}</span> <Tag tone="plain">{KIND_LABEL[i.kind]}</Tag>
                             {i.sha256 && <span className="sha small muted" title={i.sha256 === 'pending' ? undefined : i.sha256}>{i.sha256 === 'pending' ? 'SHA-256 being computed' : `SHA-256 ${i.sha256.slice(0, 12)}...`}</span>}
                           </td>
                           <td className="small">{i.where}</td>

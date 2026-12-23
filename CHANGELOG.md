@@ -2,6 +2,34 @@
 
 Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
+## 0.9.14
+
+Release candidate first: it changes what the job does on the HVM host after VME starts an instance (SSH, virsh).
+
+### Changed
+- New look from DESIGN.md version 2 (Azzam, 23 Dec 2026): brand palette (Vibrant Blue, Light Blue, Deep Navy) with
+  one colour per status, Switzer for UI text and IBM Plex Mono for machine text (the serif is retired), status chips
+  with a label and a glyph, the rail on the canvas beside one white panel, nav in three groups (Migrate, Get ready,
+  Appliance) with count badges, larger page headlines. Light and dark both follow the system setting.
+- New home page **Overview**: what needs you (failed jobs with their choices: Resume, Power on source VM, Retry), what
+  runs, what waits, what finished today with the instance name and IP to copy, and what is saved for the next batch.
+- Jobs: filter tabs with counts, search by VM name, steps as a timeline, the step strip with a legend line, copy boxes
+  for instance name, IP and ID, Remove from queue for a queued job.
+- Space meters turn amber at 70% and red at 90% and print the percentage.
+- The wordmark is text only, as DESIGN.md asks; the logo files stay in `web/public/`.
+
+### Added
+- Job log: Copy log and Download log take the whole log, not only the lines in view; level toggles for info, warn
+  and error; the log follows the end while the job runs.
+
+### Fixed
+- Windows legacy mode: the job checks the running domain after VME starts the instance. When VME started it on
+  another node or brought back its own definition (disk on VirtIO, lab 2026-12-23), the domain is switched to SATA and
+  e1000 again on that node and started with virsh; if that fails, the job fails instead of reporting Done.
+- Windows legacy mode on the converted disk: a missing msahci service is created and the CriticalDeviceDatabase gets
+  the entries for QEMU's SATA controller; a Windows without any AHCI driver is refused before the upload.
+- Imported files with Windows legacy mode no longer say that VirtIO drivers are injected.
+
 ## 0.9.13
 
 ### Known issue

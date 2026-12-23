@@ -259,3 +259,10 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   mode checks the running domain and prepares msahci with CriticalDeviceDatabase entries. Tested in demo mode (61
   tests, click-through of the shell, Overview, Jobs, wizard, phone menu, dark) and with a mock VME that rewrites the
   definition on start. Not tested: a real Windows 2008 R2 disk through the msahci change, a real VME start.
+
+- 2026-12-23 (afternoon): 0.9.14 RC on the lab (nested VME). The 2008 R2 OVF job failed once with "name must be
+  unique" (old instance left), and once because VME started the instance on a node saved with a wrong IP (host key
+  changed); the job stopped instead of reporting Done. After the IP was fixed, Resume found the running domain on SATA.
+  Windows still opened Startup Repair (the first VME boot on VirtIO had failed), and booted to the desktop after
+  `virsh reset` and Start Windows Normally. Azzam asked about several sources (Nutanix, Proxmox, two VME), an Inventory
+  page, VME to VME, and hot migration (answer: warm, with a clean stop at cutover); the plan above was agreed.

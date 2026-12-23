@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **0.9.13**; 0.9.14 (new look, Overview, legacy-mode fixes) is built as a release candidate (0.9.12 plus the import source and the appliance-layer update; released 2026-12-23 with one known issue, see below). Next: the UI redesign batch, with the fixes listed under 0.9.13. 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+Current release: **0.9.13** (import source and the appliance-layer update; released 2026-12-23 with one known issue, see below); 0.9.14 (new look, Overview, legacy-mode fixes) is built as a release candidate and passed the 2008 R2 lab test on 2026-12-23. Next: 0.9.15 (see "Plan"). 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
 qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
 for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
@@ -189,18 +189,24 @@ Lab checks for 0.9.13 (with the 0.9.12 checks above, before push):
 - GitHub Actions: publish the release with the tar.gz attached first; the workflow attaches the OVA and qcow2 (or
   build them by hand as before if it fails: disk space or the 2 GiB asset limit).
 
-## Proposed later versions (not approved yet)
+## Plan (agreed with Azzam, 2026-12-23)
 
-| Version | Content |
-|---|---|
-| 0.10.0 | New UI framework (draft first) and warm migration |
-| 0.11.0 | Proxmox source |
-| 0.12.0 | Nutanix source |
-| 0.13.0 | PostgreSQL DB cutover |
-| 0.14.0 | Nutanix target (only on demand) |
-| Unscheduled | Storage snapshots, Sangfor, parallel data-disk write, ora2pg report |
-| Skipped | QEMU Guest Agent for Linux at convert: no package source offline (2026-11-28) |
-| Skipped | Mode for VMware without API license and read method "SSH from ESXi": no unlicensed ESXi to test on (Azzam, 2026-11-28) |
+| Version | Content | Lab |
+|---|---|---|
+| 0.9.14 (RC) | New look, Overview, Copy and Download log, legacy-mode fixes | One more check: stop and start the 2008 R2 instance from VME Manager (does it stay on SATA?), the new UI, then push and release |
+| 0.9.15 | Legacy mode: `bootstatuspolicy IgnoreAllFailures` set on the converted disk, create the instance stopped if the VME API allows it, use a SATA controller in VME itself if a layout or API setting exists, name the HVM host that could not be checked and why, hold the job at preflight when a node's host key changed. New Connections page (Sources and Targets, one Add connection, saved test results). Several VME Managers (HVM hosts per VME, wizard picks the VME, job records it). Inventory page (VMs of every source, Migrate selected). VME to VME source (cold). Instance name checked in VME at preflight | Two VME Managers (one may be nested) |
+| 0.9.16 | DESIGN.md leftovers: appliance console colours, wizard side summary on every step, one card per tool in Toolkit, countdown in the disconnected banner | Light |
+| 0.10.0 | Nutanix source (cold): Prism API v3/v4, disk access, Nutanix VirtIO drivers on Windows | Nutanix in the lab |
+| 0.11.0 | Warm migration VMware to VME: snapshot, CBT and HotAdd without VDDK (VDDK only as a fallback), disks written straight into the HVM volumes, a cutover button | vCenter and VME |
+| 0.12.0 | Warm VME to VME: libvirt disk-only snapshot | Two VME |
+| 0.13.0 | Warm Nutanix to VME: Changed Regions Tracking | Nutanix |
+| Later | Proxmox source (no Proxmox in the lab yet), PostgreSQL DB cutover, Nutanix target (on demand), Sangfor, storage snapshots, parallel data-disk write, ora2pg report | |
+| Skipped | QEMU Guest Agent for Linux at convert: no package source offline (2026-11-28) | |
+| Skipped | Mode for VMware without API license and read method "SSH from ESXi": no unlicensed ESXi to test on (Azzam, 2026-11-28) | |
+
+Warm migration never means zero downtime: services keep running during the copies, and the app and database are
+stopped cleanly right before the cutover (minutes). Live migration VME to VME with libvirt is possible but leaves an
+instance VME Manager does not know, so it is not planned.
 
 ## Lab checks still open from 0.9.1 and 0.9.0
 
@@ -210,11 +216,6 @@ Lab checks for 0.9.13 (with the 0.9.12 checks above, before push):
 - Real VME virtual image status values and Finalizing timing; `diskUsers` and NIC disconnect on real vCenter.
 - Entra pause on a real ADSync server; DC detection on 2008 R2 and 2019.
 - OVA: Configuration page in vCenter, nested virtualization, GRUB lock at boot.
-
-## Not now
-
-- Warm migration (snapshot + CBT, read through HotAdd, cutover in minutes; storage snapshots on NFS and
-  HPE Alletra later). Discussed 2026-10-25; Azzam: not now (now proposed for 0.10.0).
 
 ## Also open
 

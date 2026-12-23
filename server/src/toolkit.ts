@@ -233,11 +233,11 @@ async function agentSlot(): Promise<() => void> {
 
 /** VME agent check or install on several VME servers, one Toolkit run per server. */
 export function agentRuns(o: { vme: VmeApi; servers: Array<{ id: number; name: string; os: 'windows' | 'linux' | 'other'; host?: string }>;
-  accounts: { windows?: GuestAccount; linux?: GuestAccount }; mode: 'check' | 'install'; reinstall?: boolean }) {
+  accounts: { windows?: GuestAccount; linux?: GuestAccount }; mode: 'check' | 'install'; reinstall?: boolean; vmeId?: string }) {
   return o.servers.map((sv) => {
     const account = sv.os === 'windows' ? o.accounts.windows : sv.os === 'linux' ? o.accounts.linux : o.accounts.windows ?? o.accounts.linux;
     if (!account) throw new Error(`Pick a ${sv.os === 'linux' ? 'Linux' : 'Windows'} account for ${sv.name}.`);
-    const request = { serverId: sv.id, accountId: account.id, host: sv.host };
+    const request = { serverId: sv.id, accountId: account.id, host: sv.host, vmeId: o.vmeId };
     return start({ kind: 'agent', mode: o.mode, target: sv.name, where: sv.host || 'address from VME', request }, 'vme-agent', async (r, append) => {
       append('Waiting for a free slot (5 installs run at once)...\n');
       const release = await agentSlot();

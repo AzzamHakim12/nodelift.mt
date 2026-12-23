@@ -5,7 +5,7 @@ import { config } from './config.js';
 import type { SettingsData } from './settingsfile.js';
 import type { SmbShare } from './smb.js';
 import { DEFAULT_ENGINE_SETTINGS } from './types.js';
-import type { DatastoreAccess, DiskLease, EngineSettings, GuestAccount, HvmHost, ImportShare, ImportSpec, JobOptions, KnownHosts, MigrationJob, SourceConnection, TargetSpec, VmeConnection, WorkerRef } from './types.js';
+import type { ConnTest, DatastoreAccess, DiskLease, EngineSettings, GuestAccount, HvmHost, ImportShare, ImportSpec, JobOptions, KnownHosts, MigrationJob, SourceConnection, TargetSpec, VmeConnection, WorkerRef } from './types.js';
 
 // Credentials are encrypted at rest with AES-256-GCM.
 
@@ -41,6 +41,11 @@ function decrypt(blob: string): string {
 
 
 type StoredSource = Omit<SourceConnection, 'password'> & { password: string /* encrypted */ };
+type StoredVme = Omit<VmeConnection, 'token' | 'password'> & { token?: string; password?: string /* encrypted */ };
+
+/** The id the first VME Manager gets when a pre-0.9.15 state or settings file is read. */
+export const FIRST_VME_ID = 'vme';
+export const vmeLabelFromUrl = (url: string) => url.replace(/^https?:\/\//, '').replace(/[/:].*$/, '') || 'VME Manager';
 
 interface PersistedState {
   // Before 0.3 there was a single vCenter; it becomes source "vc" on load.
@@ -53,7 +58,10 @@ interface PersistedState {
   hvmHosts?: Array<Omit<HvmHost, 'password'> & { password: string /* encrypted */ }>;
   knownHosts?: KnownHosts;
   tlsPins?: Record<string, string>;  // host:port -> SHA-256 of a self-signed certificate seen on first contact
-  vme?: Omit<VmeConnection, 'token' | 'password'> & { token?: string; password?: string /* encrypted */ };
+  // Before 0.9.15 there was one VME Manager; it becomes vmes[0] with id "vme" on load.
+  vme?: StoredVme;
+  vmes?: StoredVme[];
+  connTests?: Record<string, ConnTest>; // keys source:<id>, vme:<id>, hvm:<id>
   lastTarget?: TargetSpec;
   lastOptions?: JobOptions;
   datastoreAccess?: Record<string, DatastoreAccess>;
@@ -83,6 +91,8 @@ export function initStore() {
       for (const j of state.jobs) j.sourceId ??= 'vc';
     }
     delete state.vcenter;
+    if (state.vme && !state.vmes?.length) state.vmes = [{ ...state.vme, id: FIRST_VME_ID, name: state.vme.name || vmeLabelFromUrl(state.vme.url) }];
+    delete state.vme;
     // Jobs that were mid-flight when the server stopped cannot be resumed safely.
     for (const job of state.jobs) {
       if (job.status === 'running' || job.status === 'queued') {
@@ -155,11 +165,12 @@ export function setSource(c: SourceConnection) {
 export function removeSource(id: string) {
   state.sources = (state.sources ?? []).filter((x) => x.id !== id);
   if (state.workers) delete state.workers[id];
+  connTests.drop(`source:${id}`);
   saveNow();
 }
 
 export function publicSources() {
-  return (state.sources ?? []).map(({ password: _p, ...c }) => ({ ...c, hasPassword: true }));
+  return (state.sources ?? []).map(({ password: _p, ...c }) => ({ ...c, hasPassword: true, lastTest: connTests.get(`source:${c.id}`) }));
 }
 
 export const worker = {
@@ -180,9 +191,9 @@ export const kitActive = {
  * but lose their passwords; guest accounts and HVM hosts are removed.
  */
 export function forgetSecrets() {
-  const n = { sources: 0, guest: (state.guestAccounts ?? []).length, hvm: (state.hvmHosts ?? []).length, vme: !!state.vme, smb: !!state.workSmb?.password };
+  const n = { sources: 0, guest: (state.guestAccounts ?? []).length, hvm: (state.hvmHosts ?? []).length, vme: !!state.vmes?.length, vmes: (state.vmes ?? []).length, smb: !!state.workSmb?.password };
   for (const s of state.sources ?? []) { if (s.password) n.sources++; s.password = encrypt(''); }
-  if (state.vme) state.vme = { ...state.vme, token: undefined, password: undefined };
+  state.vmes = (state.vmes ?? []).map((v) => ({ ...v, token: undefined, password: undefined }));
   state.guestAccounts = [];
   state.hvmHosts = [];
   if (state.workSmb) state.workSmb = { ...state.workSmb, password: undefined };
@@ -196,6 +207,7 @@ export function exportSettings(): SettingsData {
   return {
     sources: listSources(),
     vme: getVme() ?? null,
+    vmes: listVmes(),
     guestAccounts: guestAccounts.all(),
     hvmHosts: hvmHosts.all(),
     tlsPins: { ...(state.tlsPins ?? {}) },
@@ -212,7 +224,10 @@ export function exportSettings(): SettingsData {
 /** Replaces the connections and settings with those of a settings file (checked by openSettings). */
 export function importSettings(d: SettingsData) {
   state.sources = d.sources.map((c) => ({ ...c, password: encrypt(c.password) }));
-  state.vme = d.vme ? { ...d.vme, token: d.vme.token ? encrypt(d.vme.token) : undefined, password: d.vme.password ? encrypt(d.vme.password) : undefined } : undefined;
+  // Files from 0.9.14 and earlier carry one VME in "vme"; it becomes the first, with the id old HVM hosts and jobs refer to.
+  const vmes = d.vmes?.length ? d.vmes : d.vme ? [{ ...d.vme, id: FIRST_VME_ID, name: d.vme.name || vmeLabelFromUrl(d.vme.url) }] : [];
+  state.vmes = vmes.map((v) => sealVme({ ...v, id: v.id || FIRST_VME_ID, name: v.name || vmeLabelFromUrl(v.url) }));
+  state.connTests = {};
   state.guestAccounts = d.guestAccounts.map((a) => ({ ...a, password: encrypt(a.password) }));
   state.hvmHosts = d.hvmHosts.map((h) => ({ ...h, password: encrypt(h.password) }));
   state.tlsPins = { ...(d.tlsPins ?? {}) };
@@ -226,7 +241,7 @@ export function importSettings(d: SettingsData) {
   // The worker VM found per source belongs to the old connections.
   state.workers = {};
   saveNow();
-  return { sources: state.sources.length, vme: !!state.vme, guestAccounts: state.guestAccounts.length, hvmHosts: state.hvmHosts.length };
+  return { sources: state.sources.length, vme: !!state.vmes.length, vmes: state.vmes.length, guestAccounts: state.guestAccounts.length, hvmHosts: state.hvmHosts.length };
 }
 
 export const engineSettings = {
@@ -252,7 +267,12 @@ export const guestAccounts = {
 export const hvmHosts = {
   all: (): HvmHost[] => (state.hvmHosts ?? []).map((h) => ({ ...h, password: decrypt(h.password) })),
   get: (id: string): HvmHost | undefined => hvmHosts.all().find((h) => h.id === id),
-  public: () => (state.hvmHosts ?? []).map(({ password: _p, ...h }) => ({ ...h, fingerprint: knownHosts.get(h.host, h.port)?.fingerprint })),
+  public: () => (state.hvmHosts ?? []).map(({ password: _p, ...h }) => ({ ...h, vmeId: h.vmeId ?? defaultVmeId(), fingerprint: knownHosts.get(h.host, h.port)?.fingerprint, lastTest: connTests.get(`hvm:${h.id}`) })),
+  /** Nodes of one VME Manager's cluster. A host saved before 0.9.15 belongs to the first VME. */
+  forVme: (vmeId?: string): HvmHost[] => {
+    const want = vmeId || defaultVmeId();
+    return hvmHosts.all().filter((h) => (h.vmeId || defaultVmeId()) === want);
+  },
   set: (h: HvmHost) => {
     const list = state.hvmHosts ?? [];
     const stored = { ...h, password: encrypt(h.password) };
@@ -261,7 +281,17 @@ export const hvmHosts = {
     state.hvmHosts = list;
     saveNow();
   },
-  remove: (id: string) => { state.hvmHosts = (state.hvmHosts ?? []).filter((h) => h.id !== id); saveNow(); },
+  remove: (id: string) => { state.hvmHosts = (state.hvmHosts ?? []).filter((h) => h.id !== id); connTests.drop(`hvm:${id}`); saveNow(); },
+};
+
+/** Last test result per connection: shown on the Connections page until the next test. Never holds a secret. */
+export const connTests = {
+  get: (key: string): ConnTest | undefined => state.connTests?.[key],
+  set: (key: string, ok: boolean, message: string) => {
+    state.connTests = { ...(state.connTests ?? {}), [key]: { at: new Date().toISOString(), ok, message: message.slice(0, 500) } };
+    saveSoon();
+  },
+  drop: (key: string) => { if (state.connTests) delete state.connTests[key]; },
 };
 
 /** SSH host keys, pinned the first time a host is reached. A changed key is refused until it is forgotten. */
@@ -316,27 +346,57 @@ export const leases = {
   remove: (id: string) => { state.leases = (state.leases ?? []).filter((x) => x.id !== id); saveNow(); },
 };
 
-export function getVme(): VmeConnection | undefined {
-  if (!state.vme) return undefined;
-  const v = state.vme;
+function sealVme(c: VmeConnection): StoredVme {
+  return { ...c, token: c.token ? encrypt(c.token) : undefined, password: c.password ? encrypt(c.password) : undefined };
+}
+
+function openVme(v: StoredVme): VmeConnection {
   return { ...v, token: v.token ? decrypt(v.token) : undefined, password: v.password ? decrypt(v.password) : undefined };
 }
 
+export function listVmes(): VmeConnection[] { return (state.vmes ?? []).map(openVme); }
+
+/** The VME Manager a job or HVM host without a vmeId belongs to: the first one saved. */
+export function defaultVmeId() { return state.vmes?.[0]?.id ?? FIRST_VME_ID; }
+
+/** One VME Manager by id; without an id, the first saved one. */
+export function getVme(id?: string): VmeConnection | undefined {
+  const v = id ? state.vmes?.find((x) => x.id === id) : state.vmes?.[0];
+  return v ? openVme(v) : undefined;
+}
+
 export function setVme(c: VmeConnection) {
-  state.vme = {
-    ...c,
-    token: c.token ? encrypt(c.token) : undefined,
-    password: c.password ? encrypt(c.password) : undefined,
-  };
+  const id = c.id || FIRST_VME_ID;
+  const stored = sealVme({ ...c, id, name: c.name?.trim() || vmeLabelFromUrl(c.url) });
+  const list = state.vmes ?? [];
+  const i = list.findIndex((x) => x.id === id);
+  if (i === -1) list.push(stored); else list[i] = stored;
+  state.vmes = list;
+  saveNow();
+}
+
+/** Removing the first VME makes the next one the default, so HVM hosts without a vmeId are pinned to the old id first. */
+export function removeVme(id: string) {
+  const first = defaultVmeId();
+  for (const h of state.hvmHosts ?? []) h.vmeId ??= first;
+  // Old jobs keep pointing at the VME they ran against (Retry then says it is gone instead of using another one).
+  for (const j of state.jobs) j.target.vmeId ??= first;
+  state.vmes = (state.vmes ?? []).filter((v) => v.id !== id);
+  connTests.drop(`vme:${id}`);
   saveNow();
 }
 
 /** Connection info safe to send to the browser (no secrets). */
 export function publicConnections() {
-  const vme = state.vme;
+  const vmes = (state.vmes ?? []).map((v) => ({
+    id: v.id ?? FIRST_VME_ID, name: v.name || vmeLabelFromUrl(v.url), url: v.url, authMode: v.authMode, username: v.username, allowSelfSigned: v.allowSelfSigned,
+    hasSecret: !!(v.token || v.password), lastTest: connTests.get(`vme:${v.id}`),
+  }));
   return {
     sources: publicSources(),
-    vme: vme ? { url: vme.url, authMode: vme.authMode, username: vme.username, allowSelfSigned: vme.allowSelfSigned, hasSecret: true } : null,
+    vmes,
+    // The first VME, as 0.9.14 and earlier sent it.
+    vme: vmes[0] ?? null,
   };
 }
 

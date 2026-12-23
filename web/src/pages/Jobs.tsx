@@ -109,6 +109,9 @@ function JobDetail({ job, status, sectionRef }: { job: MigrationJob; status: Sta
   const r = job.result;
   const roles = [r?.roles?.dc && 'domain controller', r?.roles?.dns && 'DNS server', r?.roles?.adsync && 'Entra Connect'].filter(Boolean).join(', ');
   const source = status?.connections.sources.find((s) => s.id === (job.sourceId ?? 'vc'));
+  const vmes = status?.connections.vmes ?? [];
+  const sourceVme = job.sourceId?.startsWith('vme:') ? vmes.find((v) => `vme:${v.id}` === job.sourceId) : undefined;
+  const targetVme = vmes.find((v) => v.id === (job.target.vmeId ?? vmes[0]?.id));
   const disks = job.snapshot?.disks ?? [];
   const size = disks.length ? `${disks.length} disk${disks.length > 1 ? 's' : ''}, ${fmtGiB(disks.reduce((t, d) => t + d.capacityBytes, 0))}` : '';
 
@@ -174,7 +177,7 @@ function JobDetail({ job, status, sectionRef }: { job: MigrationJob; status: Sta
       {job.status === 'done' && r?.agent?.serverId && r.agent.status !== 'installed' && (
         <Notice tone={r.agent.status === 'script' ? 'info' : 'warn'} title={r.agent.status === 'script' ? 'VME agent script ready' : 'VME agent not installed'}>
           {r.agent.status === 'script' ? 'Run the script in the VM as Administrator (Windows) or root (Linux). ' : `${r.agent.reason ?? 'See the job log.'} `}
-          <a href={`/api/vme/servers/${r.agent.serverId}/agent-script`} download>Download agent script</a>, or retry from <a href="#/toolkit/agent">Toolkit, VME agents</a>.
+          <a href={`/api/vme/servers/${r.agent.serverId}/agent-script${job.target.vmeId ? `?vme=${encodeURIComponent(job.target.vmeId)}` : ''}`} download>Download agent script</a>, or retry from <a href="#/toolkit/agent">Toolkit, VME agents</a>.
           {' '}The script holds this VM's agent key: delete it after the run.
         </Notice>
       )}
@@ -188,7 +191,8 @@ function JobDetail({ job, status, sectionRef }: { job: MigrationJob; status: Sta
       {live && <p className="small muted">Jobs keep running on the worker. You can close this page and come back.</p>}
 
       <dl className="job-facts">
-        <dt>Source</dt><dd>{source ? <span className="mono">{source.host}</span> : job.sourceId === 'files' ? 'Import library' : 'not known'}</dd>
+        <dt>Source</dt><dd>{source ? <span className="mono">{source.host}</span> : sourceVme ? <>{sourceVme.name} (VME){r?.sourceHost ? <>, node <span className="mono">{r.sourceHost}</span></> : null}</> : job.sourceId === 'files' ? 'Import library' : job.sourceId?.startsWith('vme:') ? 'A VME Manager that is no longer saved' : 'not known'}</dd>
+        <dt>Target</dt><dd>{targetVme ? targetVme.name : job.target.vmeId ? 'A VME Manager that is no longer saved' : 'VME Manager'}</dd>
         {r?.transfer && <><dt>Transfer</dt><dd>{TRANSFER_LABEL[r.transfer]}{r.workTarget === 'tempdisk' ? ', temporary vdisk' : ''}</dd></>}
         {job.startedAt && <><dt>Started</dt><dd>{timeShort(job.startedAt)}</dd></>}
         {r?.hvmHost && <><dt>HVM host</dt><dd className="mono">{r.hvmHost}</dd></>}

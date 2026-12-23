@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { go } from '../App';
 import { ALL_FIX_KEYS, FIX_GROUPS } from '../../../server/src/fixkeys';
 import {
-  api, fmtGiB, loadPref, savePref, sourceLabel, TRANSFER_LABEL, type JobOptions, type MigrationJob, type StatusInfo, type TargetSpec,
+  api, fmtGiB, loadPref, savePref, sourceLabel, TRANSFER_LABEL, VME_SOURCE_PREFIX, vmeSourceOf, type JobOptions, type MigrationJob, type PublicVme, type StatusInfo, type TargetSpec,
   type PublicSource, type TransferPlan, type VmDetail, type VmSummary, type VmeCloudOptions, type VmeTargetOptions,
 } from '../api';
 import { cleanName, instanceNameFor, instanceNameProblem, namePartProblem } from '../../../server/src/naming';
@@ -54,13 +54,20 @@ type PlanRow = TransferPlan | { vmId: string; error: string; transfer?: undefine
 // The import library shows up as one more source once it holds a file that can be migrated.
 const FILES_SOURCE: PublicSource = { id: 'files', kind: 'esxi', host: 'Import library', username: '', allowSelfSigned: false, hasPassword: false };
 
+/** Inventory hands its selection to the wizard (which stays mounted) with this event: source id and VM ids. */
+export const PRESELECT_EVENT = 'vmm-preselect';
+export type Preselect = { sourceId: string; ids: string[] };
+
 export function Wizard({ status, ready }: { status: StatusInfo | null; ready: boolean }) {
-  const sources = useMemo(() => [...(status?.connections.sources ?? []), ...(status?.importLibrary?.items ? [FILES_SOURCE] : [])], [status]);
+  const vmes = useMemo(() => status?.connections.vmes ?? [], [status]);
+  const sources = useMemo(() => [...(status?.connections.sources ?? []), ...vmes.map(vmeSourceOf), ...(status?.importLibrary?.items ? [FILES_SOURCE] : [])], [status, vmes]);
+
   const [step, setStep] = useState(0);
   const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null);
   const [problemSlot, setProblemSlot] = useState<HTMLElement | null>(null);
 
   const [sourcePick, setSourcePick] = useState(() => loadPref('vmm-source') ?? '');
+  const pendingPick = useRef<Preselect | null>(null);
   const sourceId = sources.some((s) => s.id === sourcePick) ? sourcePick : sources[0]?.id ?? '';
   const source = sources.find((s) => s.id === sourceId);
 
@@ -95,14 +102,50 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
   const loadVms = useCallback(() => {
     if (!sourceId) return;
     setVms(null); setLoadErr('');
-    api.get<VmSummary[]>(`/api/sources/${sourceId}/vms`).then(setVms).catch((e) => setLoadErr(e.message));
+    api.get<VmSummary[]>(`/api/sources/${sourceId}/vms`).then((list) => {
+      setVms(list);
+      // VMs picked on the Inventory page are ticked once their source has loaded.
+      const p = pendingPick.current;
+      if (p && p.sourceId === sourceId) {
+        pendingPick.current = null;
+        setSelected(p.ids.filter((id) => list.some((v) => v.id === id)));
+      }
+    }).catch((e) => setLoadErr(e.message));
   }, [sourceId]);
 
   useEffect(() => { setSelected([]); setDetails({}); setDetailErr({}); setPlans(null); loadVms(); }, [loadVms]);
 
+  const sourceRef = useRef(sourceId);
+  sourceRef.current = sourceId;
+  useEffect(() => {
+    const onPick = (e: Event) => {
+      const p = (e as CustomEvent<Preselect>).detail;
+      if (!p?.sourceId || !Array.isArray(p.ids)) return;
+      pendingPick.current = p;
+      setStep(0);
+      setSourcePick(p.sourceId);
+      savePref('vmm-source', p.sourceId);
+      // Same source as shown: its list is read again so the picked VMs get ticked.
+      if (p.sourceId === sourceRef.current) loadVms();
+    };
+    window.addEventListener(PRESELECT_EVENT, onPick);
+    return () => window.removeEventListener(PRESELECT_EVENT, onPick);
+  }, [loadVms]);
+
+  // The VME Manager the instances go to; a saved default that no longer exists falls back to the first one.
+  const vmeId = vmes.some((v) => v.id === target.vmeId) ? target.vmeId! : vmes[0]?.id ?? '';
+  const vmeQ = vmeId ? `vme=${encodeURIComponent(vmeId)}` : '';
+  useEffect(() => { if (vmeId && target.vmeId !== vmeId) setTarget((t) => ({ ...t, vmeId })); }, [vmeId, target.vmeId]);
+  // Another VME has other clouds, layouts, datastores and networks, so everything picked for the old one is cleared.
+  const pickVme = (id: string) => setTarget((t) => ({ ...EMPTY_TARGET, sizing: t.sizing, vmeId: id }));
+  useEffect(() => {
+    if (!ready || !vmeId) return;
+    setOpts(null); setOptsErr('');
+    api.get<VmeTargetOptions>(`/api/vme/options?${vmeQ}`).then(setOpts).catch((e) => setOptsErr(e.message));
+  }, [ready, vmeId, vmeQ]);
+
   useEffect(() => {
     if (!ready) return;
-    api.get<VmeTargetOptions>('/api/vme/options').then(setOpts).catch((e) => setOptsErr(e.message));
     api.get<{ target: TargetSpec | null; options: JobOptions | null }>('/api/defaults').then((d) => {
       if (d.target) setTarget({ ...EMPTY_TARGET, ...d.target, sizing: d.target.sizing ?? EMPTY_TARGET.sizing });
       // A new plan always starts as a dry run; the last run's choice is not carried over.
@@ -112,11 +155,11 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
   }, [ready]);
 
   useEffect(() => {
-    if (!target.cloudId) { setCloudOpts(null); return; }
+    if (!target.cloudId || !vmeId) { setCloudOpts(null); return; }
     setCloudErr('');
-    const q = target.layoutId ? `?layoutId=${target.layoutId}` : '';
-    api.get<VmeCloudOptions>(`/api/vme/clouds/${target.cloudId}/options${q}`).then(setCloudOpts).catch((e) => setCloudErr(e.message));
-  }, [target.cloudId, target.layoutId]);
+    const q = [target.layoutId ? `layoutId=${target.layoutId}` : '', vmeQ].filter(Boolean).join('&');
+    api.get<VmeCloudOptions>(`/api/vme/clouds/${target.cloudId}/options?${q}`).then(setCloudOpts).catch((e) => setCloudErr(e.message));
+  }, [target.cloudId, target.layoutId, vmeId, vmeQ]);
 
   useEffect(() => {
     for (const id of selected) {
@@ -228,10 +271,12 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
             vms={vms} loadErr={loadErr} onReload={loadVms}
             selected={selected} setSelected={setSelected} details={details} detailErr={detailErr}
             hvmHosts={status?.hvmHosts?.length ?? 0}
+            vmeSourceHosts={sourceId.startsWith(VME_SOURCE_PREFIX) ? (status?.hvmHosts ?? []).filter((h) => `${VME_SOURCE_PREFIX}${h.vmeId}` === sourceId).length : null}
           />
         )}
         {step === 1 && (
           <StepTarget
+            vmes={vmes} vmeId={vmeId} onVme={pickVme}
             opts={opts} optsErr={optsErr} cloudOpts={cloudOpts} cloudErr={cloudErr}
             target={target} setTarget={setTarget} runnable={runnable} portGroups={portGroups}
           />
@@ -244,7 +289,8 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
         )}
         {step === 3 && (
           <StepReview
-            sourceLabelText={source ? sourceLabel(source) : ''} sourceId={sourceId} fromFiles={sourceId === FILES_SOURCE.id}
+            sourceLabelText={source ? sourceLabel(source) : ''} sourceId={sourceId} fromFiles={sourceId === FILES_SOURCE.id} fromVme={sourceId.startsWith(VME_SOURCE_PREFIX)}
+            vmeName={vmes.find((v) => v.id === vmeId)?.name ?? ''}
             toRun={toRun} excluded={[...blocked, ...runnable.filter((d) => !okIds.has(d.id))]}
             plans={planOk as TransferPlan[]} target={target} setTarget={setTarget} opts={opts} cloudOpts={cloudOpts} portGroups={portGroups}
             options={options} setOptions={setOptions} status={status} onRefresh={refreshDetails} refreshing={refreshing} footerSlot={footerSlot} problemSlot={problemSlot}
@@ -294,7 +340,7 @@ export function PageHead({ title, lead, actions, meta }: { title: React.ReactNod
   );
 }
 
-function StepVms({ sources, sourceId, onSource, vms, loadErr, onReload, selected, setSelected, details, detailErr, hvmHosts }: {
+function StepVms({ sources, sourceId, onSource, vms, loadErr, onReload, selected, setSelected, details, detailErr, hvmHosts, vmeSourceHosts }: {
   sources: StatusInfo['connections']['sources'];
   sourceId: string;
   onSource: (id: string) => void;
@@ -306,6 +352,7 @@ function StepVms({ sources, sourceId, onSource, vms, loadErr, onReload, selected
   details: Record<string, VmDetail>;
   detailErr: Record<string, string>;
   hvmHosts: number;
+  vmeSourceHosts: number | null;   // VME source: saved HVM hosts of that Manager; null for other sources
 }) {
   const [query, setQuery] = useState('');
   const [onlySelected, setOnlySelected] = useState(false);
@@ -332,6 +379,7 @@ function StepVms({ sources, sourceId, onSource, vms, loadErr, onReload, selected
         <button type="button" className="btn small" onClick={onReload}>Reload</button>
       </div>
 
+      {vmeSourceHosts === 0 && <Notice tone="warn" title="This VME Manager has no HVM host saved">Its instances are listed, but their disks are read on the HVM node over SSH. Add the nodes of that cluster under <a href="#/connections">Connections</a> before you pick a VM.</Notice>}
       {loadErr && <Notice tone="bad" title="Inventory could not be loaded">{loadErr}. Check the credentials on the <a href="#/connections">Connections</a> page.</Notice>}
       {!vms && !loadErr && <Loading>Loading VMs from the source...</Loading>}
       {vms && vms.length === 0 && <Empty title="This source has no VMs">Templates are not listed. Pick another source or check the user's permissions.</Empty>}
@@ -389,7 +437,10 @@ function StepVms({ sources, sourceId, onSource, vms, loadErr, onReload, selected
   );
 }
 
-function StepTarget({ opts, optsErr, cloudOpts, cloudErr, target, setTarget, runnable, portGroups }: {
+function StepTarget({ vmes, vmeId, onVme, opts, optsErr, cloudOpts, cloudErr, target, setTarget, runnable, portGroups }: {
+  vmes: PublicVme[];
+  vmeId: string;
+  onVme: (id: string) => void;
   opts: VmeTargetOptions | null;
   optsErr: string;
   cloudOpts: VmeCloudOptions | null;
@@ -417,8 +468,8 @@ function StepTarget({ opts, optsErr, cloudOpts, cloudErr, target, setTarget, run
   const showDebug = async () => {
     setErr('');
     try {
-      const q = target.layoutId ? `?layoutId=${target.layoutId}` : '';
-      setDebug(JSON.stringify(await api.get<unknown>(`/api/vme/clouds/${target.cloudId}/debug${q}`), null, 2));
+      const q = [target.layoutId ? `layoutId=${target.layoutId}` : '', `vme=${encodeURIComponent(vmeId)}`].join('&');
+      setDebug(JSON.stringify(await api.get<unknown>(`/api/vme/clouds/${target.cloudId}/debug?${q}`), null, 2));
     } catch (x) { setErr((x as Error).message); }
   };
 
@@ -426,6 +477,13 @@ function StepTarget({ opts, optsErr, cloudOpts, cloudErr, target, setTarget, run
     <div className="cols">
       <div className="panel">
         <h2 className="panel-title">Where instances are created</h2>
+        {vmes.length > 1 ? (
+          <Field label="VME Manager" hint="Cloud, layout, datastore and networks below come from this Manager. Changing it clears them.">
+            <select value={vmeId} onChange={(e) => onVme(e.target.value)}>
+              {vmes.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+          </Field>
+        ) : vmes[0] ? <p className="small">VME Manager: <span className="strong">{vmes[0].name}</span></p> : null}
         {optsErr && <Notice tone="bad" title="VME options could not be loaded">{optsErr}</Notice>}
         {!opts && !optsErr && <Loading>Loading clouds and layouts from VME Manager...</Loading>}
         <div className="form-grid">
@@ -547,7 +605,7 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
   err: string;
   onRecheck: () => void;
   runnable: VmDetail[];
-  sourceKind: 'vcenter' | 'esxi' | 'files';
+  sourceKind: 'vcenter' | 'esxi' | 'vme' | 'files';
   status: StatusInfo | null;
 }) {
   const setOpt = <K extends keyof JobOptions>(k: K, v: JobOptions[K]) => setOptions((o) => ({ ...o, [k]: v }));
@@ -563,6 +621,11 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
         <div className="panel">
           <p className="option-title">How the disk is read</p>
           <p>Imported files are read where they are: a disk inside an OVA is read from the archive directly, so nothing is unpacked or downloaded first. The work folder only needs room for the converted qcow2.</p>
+        </div>
+      ) : sourceKind === 'vme' ? (
+        <div className="panel">
+          <p className="option-title">How the disk is read</p>
+          <p>Once the source instance is stopped, each volume is copied from its HVM node over SSH into the work folder, converted to qcow2, and the copy is removed. The work folder needs room for the largest disk plus the qcow2 files. The source instance is not changed.</p>
         </div>
       ) : (
       <div className="panel">
@@ -657,10 +720,12 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
 const SPACE_WORD = { ok: 'Room', tight: 'Tight', blocked: 'Too full', 'not-checked': 'Not checked' } as const;
 const fmtDur = (s: number) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${(s / 3600).toFixed(1)} h`);
 
-function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, plans, target, setTarget, opts, cloudOpts, portGroups, options, setOptions, onSubmitted, status, onRefresh, refreshing, footerSlot, problemSlot }: {
+function StepReview({ sourceLabelText, sourceId, fromFiles, fromVme, vmeName, toRun, excluded, plans, target, setTarget, opts, cloudOpts, portGroups, options, setOptions, onSubmitted, status, onRefresh, refreshing, footerSlot, problemSlot }: {
   sourceLabelText: string;
   sourceId: string;
   fromFiles: boolean;
+  fromVme: boolean;
+  vmeName: string;
   toRun: VmDetail[];
   excluded: VmDetail[];
   plans: TransferPlan[];
@@ -700,12 +765,13 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
   const legacyVms = winVms.filter((d) => usesLegacyBus(d, options.windowsLegacy));
   const oldWinVms = winVms.filter(isOldWindows);
   const hostVms = toRun.filter((d) => d.disks.length > 1 || (isSles11(d) && options.slesConvert !== false) || usesLegacyBus(d, options.windowsLegacy));
-  const hvmCount = status?.hvmHosts?.length ?? 0;
+  // HVM hosts of the VME Manager the instances go to; nodes of another cluster cannot finish these jobs.
+  const hvmCount = (status?.hvmHosts ?? []).filter((h) => !target.vmeId || h.vmeId === target.vmeId).length;
   const fixKeys = options.precheckFixKeys ?? ALL_FIX_KEYS;
   const fixLabel = fixKeys.length === ALL_FIX_KEYS.length ? 'all items' : fixKeys.join(', ') || 'no items';
   const toggleFix = (k: string, on: boolean) => setOpt('precheckFixKeys', on ? [...new Set([...fixKeys, k])] : fixKeys.filter((x) => x !== k));
   const precheckBlock: string[] = [];
-  if (pcMode === 'required' && !fromFiles) {
+  if (pcMode === 'required' && !fromFiles && !fromVme) {
     if (winVms.length && !options.guestAccountWindows) precheckBlock.push(`Select a Windows account for the precheck (${winVms.length} Windows VM${winVms.length === 1 ? '' : 's'}).`);
     if (linVms.length && !options.guestAccountLinux) precheckBlock.push(`Select a Linux account for the precheck (${linVms.length} Linux VM${linVms.length === 1 ? '' : 's'}).`);
     if (offVms.length) precheckBlock.push(`${offVms.map((d) => d.name).join(', ')} is off: the precheck needs the VM running. Power it on, or choose Warn only / Skip.`);
@@ -737,7 +803,7 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
   const runBlock = !toRun.length ? 'No VM can be run.'
     : nameBlock ? `Instance name: ${nameBlock}`
     : (precheckBlock[0] ?? (!mustShutdownOk ? `${poweredOn.length} VM${poweredOn.length === 1 ? ' is' : 's are'} still on: allow guest shutdown in the Shutdown section.` : ''))
-      || (!options.dryRun && hostVms.length && !hvmCount ? `${vmCount(hostVms.length)} need${hostVms.length === 1 ? 's' : ''} an HVM host: add one under Connections, HVM hosts.` : '');
+      || (!options.dryRun && hostVms.length && !hvmCount ? `${vmCount(hostVms.length)} need${hostVms.length === 1 ? 's' : ''} an HVM host of ${vmeName || 'this VME Manager'}: add one under Connections.` : '');
   const v2vReady = status?.tools ? status.tools.v2v : true;
   const dryNote = options.dryRun ? <Tag tone="skipped">Not used in a dry run</Tag> : null;
 
@@ -756,6 +822,12 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
             </section>
           </>
         ) : (<>
+        {fromVme ? (
+          <section className="panel stage" aria-labelledby="st-precheck">
+            <div className="stage-head"><h2 className="panel-title" id="st-precheck"><span className="stage-num">1</span> Precheck in the source VM</h2><Tag tone="skipped">Not for a VME source</Tag></div>
+            <p className="muted small">The guest already boots on VME with VirtIO drivers, so there is nothing to prepare inside it. Windows legacy mode still gives the new instance SATA disks and an e1000 NIC.</p>
+          </section>
+        ) : (
         <section className="panel stage" aria-labelledby="st-precheck">
           <div className="stage-head"><h2 className="panel-title" id="st-precheck"><span className="stage-num">1</span> Precheck in the source VM</h2></div>
           <p className="muted small">The precheck kit runs inside the VM through VMware Tools, before the VM is shut down. Without Guest Operations it checks over WinRM or SSH instead, and applies no fixes.</p>
@@ -824,19 +896,23 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
             </Notice>
           )}
         </section>
+        )}
 
         <section className="panel stage" aria-labelledby="st-shutdown">
           <div className="stage-head"><h2 className="panel-title" id="st-shutdown"><span className="stage-num">2</span> Source VM shutdown</h2>{dryNote}</div>
+          {fromVme && <p className="muted small">The source instance is stopped through VME Manager and stays stopped; it is never deleted.</p>}
           <fieldset className="opts" disabled={options.dryRun}>
             <legend className="sr-only">Shutdown options</legend>
             <label className="check"><input type="checkbox" checked={options.allowShutdown} onChange={(e) => setOpt('allowShutdown', e.target.checked)} /> Allow guest shutdown for VMs that are on{poweredOn.length > 0 && <span className="muted"> ({poweredOn.length} on)</span>}</label>
             <label className="check indent"><input type="checkbox" checked={options.allowHardStop} onChange={(e) => setOpt('allowHardStop', e.target.checked)} disabled={!options.allowShutdown} /> Force power off after the timeout</label>
             <Field label="Shutdown timeout (seconds)"><input type="number" min={60} step={30} value={options.shutdownTimeoutSec} onChange={(e) => setOpt('shutdownTimeoutSec', Number(e.target.value))} /></Field>
-            <label className="check">
-              <input type="checkbox" checked={!!options.ejectCdrom} onChange={(e) => setOpt('ejectCdrom', e.target.checked)} />
-              <span>Eject CD-ROM media after shutdown
-                <span className="muted"> {withMedia.length ? 'The ISO path is written to the job log so it can be mounted again.' : 'None of the selected VMs has CD-ROM media.'}</span></span>
-            </label>
+            {!fromVme && (
+              <label className="check">
+                <input type="checkbox" checked={!!options.ejectCdrom} onChange={(e) => setOpt('ejectCdrom', e.target.checked)} />
+                <span>Eject CD-ROM media after shutdown
+                  <span className="muted"> {withMedia.length ? 'The ISO path is written to the job log so it can be mounted again.' : 'None of the selected VMs has CD-ROM media.'}</span></span>
+              </label>
+            )}
             {withMedia.length > 0 && (
               <ul className="plain-list small media-list">
                 {withMedia.map((d) => d.cdroms!.filter((c) => c.media !== 'none').map((c) => (
@@ -854,6 +930,9 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
             <legend className="sr-only">Disk options</legend>
             {winVms.length > 0 && (
               <>
+                {fromVme ? (
+                  <p className="hint">VirtIO drivers: not installed again, the guest already runs on VME with them.</p>
+                ) : (<>
                 <label className="check">
                   <input type="checkbox" checked={options.offlineFix !== false} onChange={(e) => setOpt('offlineFix', e.target.checked)} />
                   <span>Install VirtIO drivers into the converted disk (virt-v2v)
@@ -863,6 +942,7 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
                   <Notice tone="warn">The worker is not ready: {status?.tools.v2vReason ?? 'virt-v2v is missing'}. Run install.sh again. Until then, Windows migrations stop at preflight.</Notice>
                 )}
                 {options.offlineFix === false && <Notice tone="warn">Without this, Windows can stop with INACCESSIBLE_BOOT_DEVICE on VME even when the precheck passed.</Notice>}
+                </>)}
                 <div className="option-block">
                   <p className="option-title with-help">Windows legacy mode <HelpButton topic="legacywin" label="Windows legacy mode" /></p>
                   <Segmented label="Windows legacy mode" value={options.windowsLegacy ?? 'auto'} onChange={(v) => setOpt('windowsLegacy', v)}
@@ -877,8 +957,10 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
                 </label>
               </>
             )}
-            {fromFiles ? (
-              <p className="hint">Static IP: imported files carry no IP settings, so the guest starts with the network configuration saved on its disk. Check the address after the first boot.</p>
+            {fromFiles || fromVme ? (
+              <p className="hint">{fromFiles
+                ? 'Static IP: imported files carry no IP settings, so the guest starts with the network configuration saved on its disk. Check the address after the first boot.'
+                : 'Static IP: not read from a VME source. The new NIC gets another MAC address: Windows sees a new adapter without the old static address, so set it again after the first boot. Linux keeps its configuration when it is not bound to the MAC.'}</p>
             ) : (
               <label className="check">
                 <input type="checkbox" checked={options.keepStaticIp !== false} onChange={(e) => setOpt('keepStaticIp', e.target.checked)} />
@@ -1003,6 +1085,7 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
           </div>
           <dl className="summary">
             <dt>Source</dt><dd className="mono">{sourceLabelText}</dd>
+            <dt>VME Manager</dt><dd>{vmeName}</dd>
             <dt>VM ({toRun.length})</dt><dd>{toRun.map((d) => d.name).join(', ')}</dd>
             <dt>Instance name{toRun.length === 1 ? '' : 's'}</dt><dd className="mono">{nameBlock ? <span className="bad-text">Fix the names in section 4</span> : toRun.map((d) => instanceNameFor(d.name, nameOf(d))).join(', ')}</dd>
             {excluded.length > 0 && <><dt>Skipped</dt><dd className="bad-text">{excluded.map((d) => d.name).join(', ')}</dd></>}
@@ -1013,9 +1096,9 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
             <dt>Sizing</dt><dd>{target.sizing.mode === 'source' ? 'Match source VM' : target.sizing.mode === 'custom' ? `${target.sizing.cores} vCPU / ${target.sizing.memoryGiB} GB` : name(cloudOpts?.plans, target.planId)}</dd>
             <dt>Network</dt><dd>{portGroups.map(([id, n]) => `${n} to ${name(cloudOpts?.networks, target.networkMap[id])}`).join('; ') || 'No NICs'}</dd>
             <dt>Transfer</dt><dd>{modes}{options.compress && options.compress !== 'off' ? `, qcow2 ${options.compress}` : ''}</dd>
-            <dt>Precheck</dt><dd>{fromFiles ? 'Not for imported files' : <>{PC_LABEL[pcMode]}{pcMode !== 'skip' && options.precheckFix ? `, fix: ${fixLabel}${options.dryRun ? ' (listed only)' : ''}` : ''}{pcMode !== 'skip' && linVms.length > 0 && options.legacyPrep !== false ? ', older Linux prepared' : ''}</>}</dd>
-            {winVms.length > 0 && <><dt>Windows drivers</dt><dd>{options.offlineFix !== false ? 'Installed into the converted disk (virt-v2v)' : 'Not installed'}{legacyVms.length ? `; legacy mode (SATA + e1000) for ${legacyVms.map((d) => d.name).join(', ')}` : ''}</dd></>}
-            <dt>Static IP</dt><dd>{fromFiles ? 'As saved inside the guest' : options.keepStaticIp !== false ? 'Kept on the new NIC' : 'Not carried over (DHCP or set by hand)'}</dd>
+            <dt>Precheck</dt><dd>{fromFiles ? 'Not for imported files' : fromVme ? 'Not for a VME source' : <>{PC_LABEL[pcMode]}{pcMode !== 'skip' && options.precheckFix ? `, fix: ${fixLabel}${options.dryRun ? ' (listed only)' : ''}` : ''}{pcMode !== 'skip' && linVms.length > 0 && options.legacyPrep !== false ? ', older Linux prepared' : ''}</>}</dd>
+            {winVms.length > 0 && <><dt>Windows drivers</dt><dd>{fromVme ? 'Already in the guest' : options.offlineFix !== false ? 'Installed into the converted disk (virt-v2v)' : 'Not installed'}{legacyVms.length ? `; legacy mode (SATA + e1000) for ${legacyVms.map((d) => d.name).join(', ')}` : ''}</dd></>}
+            <dt>Static IP</dt><dd>{fromFiles ? 'As saved inside the guest' : fromVme ? 'Not read: set it again on Windows' : options.keepStaticIp !== false ? 'Kept on the new NIC' : 'Not carried over (DHCP or set by hand)'}</dd>
             {multiVms.length > 0 && <><dt>Data disks</dt><dd>Written through the HVM host ({vmCount(multiVms.length)}, {multiVms.reduce((t, d) => t + d.disks.length - 1, 0)} disks)</dd></>}
             {slesVms.length > 0 && <><dt>SLES 11</dt><dd>{options.slesConvert !== false ? 'SATA disks and e1000 NIC on the HVM host' : 'Left on VirtIO (will most likely not boot)'}</dd></>}
             {withMedia.length > 0 && <><dt>CD-ROM</dt><dd>{options.ejectCdrom && !options.dryRun ? `Ejected after shutdown (${vmCount(withMedia.length)})` : `Media in ${vmCount(withMedia.length)}, left as is`}</dd></>}
@@ -1050,9 +1133,9 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, pla
             <li>Transfer: {modes}. Downtime per VM lasts from shutdown until the instance runs in VME.</li>
             {pcMode !== 'skip' && options.precheckFix && <li><strong>Automatic fixes on ({fixLabel}):</strong> the items the kit offers are applied. Linux VMs reboot once in VMware when something changed; Windows VMs are shut down directly.</li>}
             {options.ejectCdrom && withMedia.length > 0 && <li>CD-ROM media is ejected in VMware for: {withMedia.map((d) => d.name).join(', ')}.</li>}
-            {winVms.length > 0 && options.offlineFix !== false && <li>VirtIO drivers are installed into the converted disk of {winVms.length} Windows VM{winVms.length === 1 ? '' : 's'} before upload (virt-v2v). The first boot in VME can restart a few times.</li>}
+            {winVms.length > 0 && options.offlineFix !== false && !fromVme && <li>VirtIO drivers are installed into the converted disk of {winVms.length} Windows VM{winVms.length === 1 ? '' : 's'} before upload (virt-v2v). The first boot in VME can restart a few times.</li>}
             {hostVms.length > 0 && <li><strong>{vmCount(hostVms.length)} finish on the HVM host:</strong> VME starts each new instance once; the job stops it, {[multiVms.length ? 'writes the data disks' : '', (slesVms.length && options.slesConvert !== false) || legacyVms.length ? 'switches disks to SATA and the NIC to e1000' : ''].filter(Boolean).join(' and ')}, then {options.powerAfter === 'off' ? 'leaves it stopped' : 'starts it again'}.</li>}
-            {options.keepStaticIp !== false && !fromFiles && <li>Static IP settings are read before the shutdown and set on the new NIC. Do not power the source VM on while the VME copy runs: both would use the same address.</li>}
+            {options.keepStaticIp !== false && !fromFiles && !fromVme && <li>Static IP settings are read before the shutdown and set on the new NIC. Do not power the source VM on while the VME copy runs: both would use the same address.</li>}
             {options.powerAfter === 'off' && <li>Instances are stopped after provisioning.</li>}
             <li>Source VMs are not deleted and are not powered on again automatically. Roll back with the button on the Jobs page.</li>
           </ul>

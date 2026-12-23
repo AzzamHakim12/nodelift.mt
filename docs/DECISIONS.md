@@ -341,3 +341,35 @@ Why things are the way they are. Check here before "fixing" something that looks
   says how to repeat it (Toolkit, SLES 11 convert).
 - **msahci needs more than Start=0 on Windows before 8:** the controller only gets a boot driver through the
   CriticalDeviceDatabase, so the entries for QEMU's ICH9 AHCI (8086:2922, class 010601) are added when missing.
+
+## 0.9.15
+
+- **0.9.15 to 0.9.17 merged into one release** (Azzam, 23 Dec 2026). It ships as a release candidate first because it
+  connects to more VME Managers and reads volumes from HVM nodes over SSH.
+- **Several VME Managers, the first one is the default:** a state or settings file from 0.9.14 has one VME; it gets the
+  id `vme`. HVM hosts and jobs without a VME id belong to the first VME. Removing the first VME pins the hosts and jobs
+  that relied on the default to it first, so they never move to another Manager silently. A VME with HVM hosts cannot be
+  removed until its hosts are removed or moved.
+- **A VME Manager is a source without a second set of credentials:** the source id `vme:<id>` uses the saved VME
+  connection and its HVM hosts. Instances come from the API (only those on HVM nodes); disks are read on the node that
+  runs the domain, while it is shut off, as a byte copy of the volume (`cat` over SSH into the work folder), then
+  converted locally. qemu-nbd on the node was not used: it is not certain to be installed and would need another port
+  or tunnel. A volume with a backing file is refused rather than flattened on the node.
+- **VME source skips the precheck and the driver injection:** the guest already runs on VME with VirtIO. Static IPs are
+  not read; Windows gets a warning because a new MAC means a new adapter without the old address.
+- **Instance name checked at preflight:** `GET /api/instances?phrase=` and an exact, case-insensitive comparison. A dry
+  run warns, a real run stops before the source VM is touched.
+- **Legacy mode and SLES 11 need every node reachable:** VME may start the instance on any node, and the bus check runs
+  where it runs. A node that does not answer (wrong IP, changed host key) holds the job at preflight. Data-disk-only
+  jobs keep going with the nodes that answer.
+- **bootstatuspolicy IgnoreAllFailures on legacy Windows:** set offline on every Windows boot loader entry of every BCD
+  store found (System Reserved, EFI partition or C:\Boot), with a backup next to it. The first start by VME is on VirtIO
+  and fails; without this the next boot opens Startup Repair (lab, 2026-12-23). Tested against a real hivex hive in
+  `server/test/bcd_policy_check.py`.
+- **SATA controller through the VME API deferred:** VME records the volume on SATA 0:0 after the switch (Reconfigure
+  dialog, lab), but the API field names are not known. The job logs VME's device record so the next version can set the
+  controller at provisioning instead of switching it afterwards.
+- **Test results are kept per connection** (time, passed or failed, message without secrets) and shown on Connections and
+  Overview; a failed one counts on the Connections nav item.
+- **Inventory hands its selection to New migration with a browser event:** the wizard stays mounted, so a stored value
+  read at mount time would be missed.

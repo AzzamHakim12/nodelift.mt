@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { api, loadPref, savePref, type MigrationJob, type StatusInfo, type ToolkitRun } from './api';
 import { HelpDialog, openHelp, useHelpRequests, type HelpTopic } from './help';
-import { Connections } from './pages/Connections';
+import { Connections, failingTests } from './pages/Connections';
+import { Inventory } from './pages/Inventory';
 import { Jobs } from './pages/Jobs';
 import { Overview } from './pages/Overview';
 import { Storage } from './pages/Storage';
@@ -13,12 +14,12 @@ import { SystemPage } from './pages/System';
 import { WorkerPage } from './pages/Worker';
 import { Field, Notice } from './ui';
 
-export type Route = 'overview' | 'migrate' | 'jobs' | 'import' | 'toolkit' | 'connections' | 'storage' | 'worker' | 'system';
+export type Route = 'overview' | 'inventory' | 'migrate' | 'jobs' | 'import' | 'toolkit' | 'connections' | 'storage' | 'worker' | 'system';
 
 const PRODUCT = 'Nodelift Migration Tools';
 
 const NAV_GROUPS: Array<{ label: string; items: Array<{ route: Route; label: string }> }> = [
-  { label: 'Migrate', items: [{ route: 'overview', label: 'Overview' }, { route: 'migrate', label: 'New migration' }, { route: 'jobs', label: 'Jobs' }] },
+  { label: 'Migrate', items: [{ route: 'overview', label: 'Overview' }, { route: 'inventory', label: 'Inventory' }, { route: 'migrate', label: 'New migration' }, { route: 'jobs', label: 'Jobs' }] },
   { label: 'Get ready', items: [{ route: 'toolkit', label: 'Toolkit' }, { route: 'import', label: 'Import files' }, { route: 'connections', label: 'Connections' }] },
   { label: 'Appliance', items: [{ route: 'storage', label: 'Storage' }, { route: 'worker', label: 'Worker' }, { route: 'system', label: 'System' }] },
 ];
@@ -184,7 +185,9 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
 
   const open = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length;
   const failed = jobs.filter((j) => j.status === 'failed').length;
-  const ready = (!!status?.connections.sources.length || !!status?.importLibrary?.items) && !!status?.connections.vme;
+  // A saved VME Manager is the target, and it can also be read as a source, so it is enough to start.
+  const ready = !!status?.connections.vmes?.length;
+  const failing = failingTests(status);
 
   const changeTheme = (t: Theme) => { setTheme(t); savePref('vmm-theme', t); applyTheme(t); };
 
@@ -213,6 +216,7 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
                       <span className="label">{n.label}</span>
                       {n.route === 'overview' && failed > 0 && <span className="count danger" aria-label={`${failed} failed ${failed === 1 ? 'job needs' : 'jobs need'} action`}>{failed}</span>}
                       {n.route === 'jobs' && open > 0 && <span className="count plain" aria-label={`${open} open ${open === 1 ? 'job' : 'jobs'}`}>{open}</span>}
+                      {n.route === 'connections' && failing > 0 && <span className="count danger" aria-label={`${failing} ${failing === 1 ? 'connection test' : 'connection tests'} failed`}>{failing}</span>}
                     </a>
                   </li>
                 ))}
@@ -258,12 +262,13 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
         )}
         {status && !ready && route === 'migrate' && (
           <Notice tone="info" title="Connections are incomplete">
-            Add a source (vCenter or ESXi on the <a href="#/connections">Connections</a> page, or a file on the <a href="#/import">Import files</a> page) and the VME Manager on the Connections page.
+            Add the VME Manager on the <a href="#/connections">Connections</a> page. VMs come from a vCenter or ESXi host saved there, a file on the <a href="#/import">Import files</a> page, or another VME Manager.
           </Notice>
         )}
         {route === 'overview' && <Overview jobs={jobs} loaded={jobsLoaded} status={status} ready={ready} />}
         {/* Kept mounted so a dry run's selection is still there when the user comes back to run it for real. */}
         <div hidden={route !== 'migrate'} className="route-keep"><Wizard status={status} ready={ready} /></div>
+        {route === 'inventory' && <Inventory status={status} jobs={jobs} />}
         {route === 'jobs' && <Jobs jobs={jobs} loaded={jobsLoaded} status={status} />}
         {route === 'import' && <Imports onChanged={loadStatus} />}
         {route === 'toolkit' && <Toolkit status={status} runs={runs} jobs={jobs} />}

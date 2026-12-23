@@ -267,3 +267,8 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   `virsh reset` and Start Windows Normally. Azzam asked about several sources (Nutanix, Proxmox, two VME), an Inventory
   page, VME to VME, and hot migration (answer: warm, with a clean stop at cutover); the plan above was agreed.
 - 2026-12-23: v0.9.14 released by Azzam (finish-0.9.14.ps1). The appliance workflow failed for v0.9.13 and v0.9.14 at the upload step (root-owned output folder, mv refused); fixed in 599f58f and both rebuilt by hand (workflow_dispatch). OVA and qcow2 are on both releases.
+- 2026-12-23 (afternoon): 2008 R2 lab run on 0.9.14: VME's Reconfigure dialog shows the volume on SATA 0:0 and the NIC as
+  E1000 after the switch, and Add Instance offers a SATA controller. `bcdedit /set {default} bootstatuspolicy
+  ignoreallfailures` in the guest stopped the Startup Repair loop. Azzam asked to build 0.9.15 to 0.9.17 as one release
+  (several VME Managers, Connections page, Inventory, VME to VME, legacy fixes); built as 0.9.15 RC.
+

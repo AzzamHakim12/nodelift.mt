@@ -1,12 +1,18 @@
 # Nodelift Migration Tools
 
-Version 0.9.14. Tool idea by hfzhakim.
+Version 0.9.15. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
 The app has a built-in **Guide** (the "?" in the sidebar, and next to the settings it explains) that covers the pipeline, the read methods, the work location, compression, which method to use when, multi-disk VMs, Windows drivers, SLES 11, the Toolkit and worker sizing.
 
-New in 0.9.14: a **new look** (DESIGN.md version 2: brand blue, Switzer, status chips with glyphs, the step strip on
+New in 0.9.15: **several VME Managers** (each with its own HVM hosts; New migration picks the target), a **VME Manager
+as a source** (VME to VME, cold: the instance is stopped through VME and its disks are copied from the HVM node over
+SSH), an **Inventory** page with the VMs of every source, and a new **Connections** page (Sources and Targets, one Add
+connection, test results kept). Preflight stops a job whose instance name already exists in VME. Windows legacy mode sets
+bootstatuspolicy IgnoreAllFailures on the converted disk and waits until every node of the cluster can be reached.
+
+Earlier, 0.9.14: a **new look** (DESIGN.md version 2: brand blue, Switzer, status chips with glyphs, the step strip on
 every job) and an **Overview** home page that shows what needs you first. The job log can be copied or downloaded in
 full. Windows legacy mode (Windows older than Server 2012) checks the disk bus of the running instance and switches it
 to SATA again when VME put it back on VirtIO.
@@ -532,17 +538,18 @@ server/src/
   update.ts     signed update bundles: verify, status, history, backups (update-cli.ts for scripts)
   imports.ts    import library: OVA/OVF/VMDK files (tar index, OVF parse), resumable uploads, read-only shares
   ssh.ts        SSH sessions: pinned host keys, sudo, script runs with nohup, reverse port forwarding
-  hvm.ts        HVM node: domains, volumes, data disk writes (qemu-nbd + tunnel), SATA/e1000 switch
+  hvm.ts        HVM node: domains, volumes, data disk writes (qemu-nbd + tunnel), SATA/e1000 switch, volume copies
+  vmesource.ts  a saved VME Manager read as a source: instances from the API, disks from the HVM node
   toolkit.ts    Toolkit runs: vme-disks before/after, precheck by address, SLES 11 convert, VME agents
   agent.ts      VME agent check and install from the worker (scripts/vme-agent-*.ps1/.sh)
   winrm.ts      WinRM runs through scripts/winrm-run.py
-  store.ts      JSON state and credential encryption (sources, VME, guest accounts)
+  store.ts      JSON state and credential encryption (sources, VME Managers, guest accounts, test results)
   settingsfile.ts  the settings file: export and import, encrypted with a password (scrypt, AES-256-GCM)
   guard.ts      login limit key (IPv6 by /64) and the Origin check on requests that change something
   mock.ts       simulated data and transfers
   report.ts     CSV export
 precheck-kit/   precheck scripts and the VirtIO installer uploaded to guests
-web/src/        React UI: pages/ (Overview, New migration, Jobs, Import files, Toolkit, Connections, Storage, Worker, System),
+web/src/        React UI: pages/ (Overview, Inventory, New migration, Jobs, Import files, Toolkit, Connections, Storage, Worker, System),
                 jobs.tsx (job status and the choices after a failure, shared by Overview and Jobs), help.tsx (Guide)
 scripts/        package.sh (release package), build-update.sh, sign-update.mjs, release-key.mjs, apply-update.sh
 release-keys/   public keys trusted to sign update bundles

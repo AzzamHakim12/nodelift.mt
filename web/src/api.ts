@@ -2,7 +2,8 @@ export type {
   Compression, DatastoreAccess, DiskLease, EngineSettings, GuestNic, GuestPrecheckResult, ImportItem, ImportSpec, SpaceCheck, JobOptions, PrecheckMode, MigrationJob, ResolvedTransfer, SourceKind, StepId, TargetSpec, TransferMode,
   TransferPlan, VcDatastore, VmDetail, VmSummary, VmeCloudOptions, VmeOption, VmeTargetOptions, WorkTarget, WorkerRef,
 } from '../../server/src/types';
-import type { DiskLease, GuestPrecheckResult, ImportItem, ImportShare, ResolvedTransfer, SourceKind, WorkerRef } from '../../server/src/types';
+import type { ConnTest, DiskLease, GuestPrecheckResult, ImportItem, ImportShare, ResolvedTransfer, SourceKind, WorkerRef } from '../../server/src/types';
+export type { ConnTest } from '../../server/src/types';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -94,7 +95,24 @@ export interface PublicSource {
   allowSelfSigned: boolean;
   hostAlias?: string;
   hasPassword: boolean;
+  lastTest?: ConnTest;
 }
+
+/** A saved VME Manager as the browser sees it (no token or password). */
+export interface PublicVme {
+  id: string;
+  name: string;
+  url: string;
+  authMode: 'token' | 'password';
+  username?: string;
+  allowSelfSigned: boolean;
+  hasSecret: boolean;
+  lastTest?: ConnTest;
+}
+
+/** Prefix of the source id that reads a saved VME Manager as a source (VME to VME). */
+export const VME_SOURCE_PREFIX = 'vme:';
+export const vmeSourceOf = (v: PublicVme): PublicSource => ({ id: `${VME_SOURCE_PREFIX}${v.id}`, kind: 'vme', host: v.name, username: '', allowSelfSigned: v.allowSelfSigned, hasPassword: v.hasSecret });
 
 export interface ToolStatus {
   qemuImg: string | null;
@@ -145,11 +163,12 @@ export interface StatusInfo {
   importLibrary?: { items: number };
   connections: {
     sources: PublicSource[];
-    vme: { url: string; authMode: 'token' | 'password'; username?: string; allowSelfSigned: boolean; hasSecret: boolean } | null;
+    vmes: PublicVme[];
+    vme: PublicVme | null;   // the first VME Manager
   };
 }
 
-export interface PublicHvmHost { id: string; host: string; port: number; username: string; fingerprint?: string }
+export interface PublicHvmHost { id: string; host: string; port: number; username: string; vmeId: string; fingerprint?: string; lastTest?: ConnTest }
 
 export interface HvmTest {
   hostname: string; user: string; root: boolean; fingerprint: string;
@@ -193,10 +212,11 @@ export function duration(a?: string, b?: string) {
   return m ? `${m} min ${s} s` : `${s} s`;
 }
 
-export const sourceLabel = (s: Pick<PublicSource, 'id' | 'kind' | 'host'>) => (s.id === 'files' ? 'Import library (OVA, OVF, VMDK)' : `${s.host} (${s.kind === 'esxi' ? 'ESXi' : 'vCenter'})`);
+export const SOURCE_KIND_LABEL: Record<SourceKind, string> = { vcenter: 'vCenter', esxi: 'ESXi', vme: 'VME Manager' };
+export const sourceLabel = (s: Pick<PublicSource, 'id' | 'kind' | 'host'>) => (s.id === 'files' ? 'Import library (OVA, OVF, VMDK)' : `${s.host} (${SOURCE_KIND_LABEL[s.kind]})`);
 
 export const TRANSFER_LABEL: Record<ResolvedTransfer, string> = {
-  hotadd: 'HotAdd', stream: 'Stream', export: 'Export', mount: 'Mount NFS', file: 'Import library',
+  hotadd: 'HotAdd', stream: 'Stream', export: 'Export', mount: 'Mount NFS', file: 'Import library', ssh: 'Copy over SSH',
 };
 
 /** Read a per-browser preference; storage can be unavailable (private mode, blocked site data). */

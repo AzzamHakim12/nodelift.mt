@@ -334,13 +334,17 @@ function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: T
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const vmes = status?.connections.vmes ?? [];
+  const [vmePick, setVmePick] = useState('');
+  const vmeId = vmes.some((v) => v.id === vmePick) ? vmePick : vmes[0]?.id ?? '';
+  const vq = vmeId ? `?vme=${encodeURIComponent(vmeId)}` : '';
 
   const load = () => {
     setLoading(true); setLoadErr('');
-    api.get<VmeServer[]>('/api/vme/servers').then((l) => { setServers(l); setPicked((p) => p.filter((id) => l.some((s) => s.id === id))); })
+    api.get<VmeServer[]>(`/api/vme/servers${vq}`).then((l) => { setServers(l); setPicked((p) => p.filter((id) => l.some((s) => s.id === id))); })
       .catch((e) => setLoadErr(e.message)).finally(() => setLoading(false));
   };
-  useEffect(load, []);
+  useEffect(() => { setServers(null); setPicked([]); setHosts({}); load(); }, [vmeId]); // eslint-disable-line react-hooks/exhaustive-deps
   // A finished install changes the agent column: read the list again when the number of finished runs grows.
   const doneCount = runs.filter((r) => r.status !== 'running' && r.mode === 'install').length;
   const seen = useRef(doneCount);
@@ -371,7 +375,7 @@ function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: T
     setConfirming(false); setBusy(true); setErr('');
     try {
       const r = await api.post<ToolkitRun[]>('/api/toolkit/agent', {
-        mode, reinstall, accountWindows: needWin ? win?.id : undefined, accountLinux: needLin ? lin?.id : undefined,
+        mode, reinstall, vmeId: vmeId || undefined, accountWindows: needWin ? win?.id : undefined, accountLinux: needLin ? lin?.id : undefined,
         servers: chosen.map((s) => ({ id: s.id, host: ipOf(s).trim() !== (s.ips[0] ?? '') ? ipOf(s).trim() : undefined })),
       });
       if (r[0]) onRun(r[0]);
@@ -383,6 +387,13 @@ function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: T
     <section className="panel" aria-labelledby="tk-agent" aria-busy={loading}>
       <h2 className="panel-title with-help" id="tk-agent">VME agents <HelpButton topic="agent" label="VME agent" /></h2>
       <p className="muted small">Installs the VME agent from the worker into VMs that run on the HVM nodes, migrated by Nodelift or not. VMs of a VMware cloud connected to VME are not listed. The worker signs in over WinRM (Windows) or SSH (Linux); the VM must reach the VME Manager on port 443.</p>
+      {vmes.length > 1 && (
+        <Field label="VME Manager" className="inline">
+          <select value={vmeId} onChange={(e) => setVmePick(e.target.value)}>
+            {vmes.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+          </select>
+        </Field>
+      )}
       <div className="stage-head">
         <Segmented label="Show" value={show} onChange={setShow} options={[['missing', 'Without agent'], ['all', 'All VMs']]} />
         <label className="check compact"><input type="checkbox" checked={onlyOn} onChange={(e) => setOnlyOn(e.target.checked)} /><span>Powered on only</span></label>
@@ -429,7 +440,7 @@ function AgentForm({ status, runs, onRun }: { status: StatusInfo | null; runs: T
                   </td>
                   <td>
                     {s.agentInstalled ? <Tag tone="ok">{s.agentVersion ? `v${s.agentVersion}` : 'Installed'}</Tag> : <Tag tone="neutral">None</Tag>}
-                    {!s.agentInstalled && <a className="small block" href={`/api/vme/servers/${s.id}/agent-script`} download aria-label={`Download the agent script for ${s.name}`}>Script</a>}
+                    {!s.agentInstalled && <a className="small block" href={`/api/vme/servers/${s.id}/agent-script${vq}`} download aria-label={`Download the agent script for ${s.name}`}>Script</a>}
                   </td>
                 </tr>
               ))}
@@ -689,7 +700,7 @@ function RunView({ run, onRun }: { run: ToolkitRun; onRun: (r: ToolkitRun) => vo
         </fieldset>
       )}
       {run.kind === 'agent' && run.status !== 'running' && (c?.fail ?? 1) > 0 && typeof run.request?.serverId === 'number' && (
-        <p className="small">Cannot be fixed from here? <a href={`/api/vme/servers/${run.request.serverId}/agent-script`} download>Download agent script</a> and run it in the VM as Administrator or root, then delete it: it holds the VM's agent key.</p>
+        <p className="small">Cannot be fixed from here? <a href={`/api/vme/servers/${run.request.serverId}/agent-script${typeof run.request.vmeId === 'string' ? `?vme=${encodeURIComponent(run.request.vmeId)}` : ''}`} download>Download agent script</a> and run it in the VM as Administrator or root, then delete it: it holds the VM's agent key.</p>
       )}
       {err && <Notice tone="bad">{err}</Notice>}
       <details className="advanced" open={run.status === 'running' || run.kind === 'sles'}>

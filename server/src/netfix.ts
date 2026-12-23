@@ -34,7 +34,7 @@ export async function runGuestNet(disk: string, o: { nics?: GuestNic[]; legacy?:
     }
     const changes = [
       ...(o.legacy ? ['ControlSet001\\msahci: Start -> 0 (boot)', 'ControlSet001\\pciide: Start -> 0 (boot)',
-        'ControlSet001\\CriticalDeviceDatabase\\pci#ven_8086&dev_2922&cc_010601: -> msahci'] : []),
+        'ControlSet001\\CriticalDeviceDatabase\\pci#ven_8086&dev_2922&cc_010601: -> msahci', 'BCD on /dev/sda1: bootstatuspolicy IgnoreAllFailures on 2 boot entries'] : []),
       ...(o.nics?.length ? ['ControlSet001: old adapter {4D36E972-DEMO} released ' + o.nics[0].ipv4[0].address,
         `first-boot service NodeliftFirstboot: sets ${o.nics.length} adapter(s), log in Windows\\Temp\\nodelift-network.log`] : []),
     ];

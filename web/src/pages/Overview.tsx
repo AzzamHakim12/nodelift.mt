@@ -46,8 +46,8 @@ export function Overview({ jobs, loaded, status, ready }: { jobs: MigrationJob[]
           <ul className="list" style={{ width: '100%' }}>
             <li className="row"><span>Source: {status?.connections.sources.length ? `${status.connections.sources.length} saved` : status?.importLibrary?.items ? `${status.importLibrary.items} file(s) in the import library` : 'none yet'}</span>
               {status?.connections.sources.length || status?.importLibrary?.items ? <Tag tone="ok">Saved</Tag> : <a className="btn small" href="#/connections">Add in Connections</a>}</li>
-            <li className="row"><span>VME Manager: {status?.connections.vme ? <span className="mono">{hostOf(status.connections.vme.url)}</span> : 'none yet'}</span>
-              {status?.connections.vme ? <Tag tone="ok">Saved</Tag> : <a className="btn small" href="#/connections">Add in Connections</a>}</li>
+            <li className="row"><span>VME Manager: {status?.connections.vmes?.length ? status.connections.vmes.map((v) => v.name).join(', ') : 'none yet'}</span>
+              {status?.connections.vmes?.length ? <Tag tone="ok">Saved</Tag> : <a className="btn small" href="#/connections">Add in Connections</a>}</li>
           </ul>
           <div className="actions start">
             <a className="btn" href="#/import">Import files</a>
@@ -183,7 +183,9 @@ function NextBatch({ status, running }: { status: StatusInfo | null; running: nu
   useEffect(() => { api.get<ImportsInfo>('/api/imports').then(setImp).catch(() => setImp(null)); }, []);
   if (!status) return null;
   const sources = status.connections.sources;
-  const missing = [!sources.length && !status.importLibrary?.items && 'a source', !status.connections.vme && 'the VME Manager'].filter(Boolean);
+  const vmes = status.connections.vmes ?? [];
+  const failing = [...sources.map((s) => s.lastTest), ...vmes.map((v) => v.lastTest), ...status.hvmHosts.map((h) => h.lastTest)].filter((t) => t && !t.ok).length;
+  const missing = [!vmes.length && 'a VME Manager'].filter(Boolean);
   return (
     <section className="blue-panel" aria-labelledby="ov-next">
       <div className="blue-head">
@@ -191,23 +193,34 @@ function NextBatch({ status, running }: { status: StatusInfo | null; running: nu
           <h2 id="ov-next">Before the next batch</h2>
           <p>What is saved on this worker. Run Test on the Connections page to check each one.</p>
         </div>
-        {missing.length ? <Tag tone="warn">{`Missing ${missing.join(' and ')}`}</Tag> : <Tag tone="ok">Connections saved</Tag>}
+        {missing.length ? <Tag tone="warn">{`Missing ${missing.join(' and ')}`}</Tag> : failing ? <Tag tone="bad">{`${failing} test${failing === 1 ? '' : 's'} failed`}</Tag> : <Tag tone="ok">Connections saved</Tag>}
       </div>
       <div className="check-cards">
         <div className="check-card">
           <span className="strong">VMware sources</span>
           {sources.length ? sources.map((s) => <span key={s.id} className="host">{s.host}</span>) : <span className="muted small">None saved{status.importLibrary?.items ? `; ${status.importLibrary.items} file(s) in the import library` : ''}</span>}
         </div>
-        <div className="check-card">
-          <span className="strong">VME Manager</span>
-          {status.connections.vme ? <span className="host">{hostOf(status.connections.vme.url)}</span> : <span className="muted small">Not saved. <a href="#/connections">Add it in Connections</a></span>}
-        </div>
-        <div className="check-card">
-          <span className="strong">HVM hosts</span>
-          {status.hvmHosts.length ? status.hvmHosts.map((h) => (
-            <span key={h.id}><span className="host">{h.host}</span> <span className="minis"><Tag tone={h.fingerprint ? 'ok' : 'warn'}>{h.fingerprint ? 'Host key pinned' : 'Host key not pinned'}</Tag></span></span>
-          )) : <span className="muted small">None saved. Needed for multi-disk VMs and older Windows.</span>}
-        </div>
+        {vmes.length === 0 && (
+          <div className="check-card">
+            <span className="strong">VME Manager</span>
+            <span className="muted small">Not saved. <a href="#/connections">Add it in Connections</a></span>
+          </div>
+        )}
+        {vmes.map((v) => {
+          const nodes = status.hvmHosts.filter((h) => h.vmeId === v.id);
+          return (
+            <div className="check-card" key={v.id}>
+              <span className="strong">{v.name}</span>
+              <span className="host">{hostOf(v.url)}</span>
+              {v.lastTest && !v.lastTest.ok && <span className="minis"><Tag tone="bad">Last test failed</Tag></span>}
+              {nodes.length ? nodes.map((h) => (
+                <span key={h.id}><span className="host">{h.host}</span> <span className="minis">
+                  {h.lastTest && !h.lastTest.ok ? <Tag tone="bad">Test failed</Tag> : <Tag tone={h.fingerprint ? 'ok' : 'warn'}>{h.fingerprint ? 'Host key pinned' : 'Host key not pinned'}</Tag>}
+                </span></span>
+              )) : <span className="muted small">No HVM host. Needed for data disks, older Windows and reading VME instances.</span>}
+            </div>
+          );
+        })}
         <div className="check-card">
           <span className="strong">Worker</span>
           <span className="small">Job slots: {running} of {status.maxParallel} in use</span>

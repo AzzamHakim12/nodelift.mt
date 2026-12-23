@@ -12,7 +12,7 @@ export interface Converter {
   check(): Promise<string>;
   /** VMDK descriptor (or a raw block device) -> qcow2 (compat 1.1, sparse). */
   /** format 'json': src is a qemu json: spec (a disk inside an OVA), opened by the drivers it names. */
-  toQcow2(src: string, dst: string, onProgress: (pct: number) => void, signal: AbortSignal, format?: 'vmdk' | 'raw' | 'json', compress?: Compression): Promise<void>;
+  toQcow2(src: string, dst: string, onProgress: (pct: number) => void, signal: AbortSignal, format?: 'vmdk' | 'raw' | 'json' | 'qcow2', compress?: Compression): Promise<void>;
   /** Read a flat extent over HTTPS with nbdkit and write qcow2 as the bytes arrive. */
   fromHttp(fa: FileAccess, dst: string, onProgress: (pct: number) => void, signal: AbortSignal, compress?: Compression): Promise<void>;
   info(file: string): Promise<{ virtualSize: number; actualSize: number; format: string }>;
@@ -72,7 +72,7 @@ export class QemuImgConverter implements Converter {
     });
   }
 
-  toQcow2(src: string, dst: string, onProgress: (pct: number) => void, signal: AbortSignal, format: 'vmdk' | 'raw' | 'json' = 'vmdk', compress: Compression = 'off') {
+  toQcow2(src: string, dst: string, onProgress: (pct: number) => void, signal: AbortSignal, format: 'vmdk' | 'raw' | 'json' | 'qcow2' = 'vmdk', compress: Compression = 'off') {
     if (format === 'json' && !src.startsWith('json:')) return Promise.reject(new Error('A json: source is expected.'));
     if (format !== 'json' && src.startsWith('json:')) return Promise.reject(new Error('A json: source needs the json format.'));
     const p = spawn(this.bin, ['convert', '-p', ...(format === 'json' ? [] : ['-f', format]), ...qcow2OutArgs(compress), src, dst], { signal });

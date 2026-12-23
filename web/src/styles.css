@@ -535,6 +535,7 @@ a.job-name:hover { text-decoration: underline; }
 .cert-upload .actions { grid-column: 1 / -1; }
 .danger-zone { border: 1.5px solid var(--danger); border-radius: var(--r-card); padding: var(--s5); display: grid; gap: var(--s3); background: var(--panel); }
 .danger-zone .panel-title { color: var(--danger); }
+.danger-zone > .btn { justify-self: start; }
 
 /* Worker: kit and driver versions */
 .kit-upload { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: var(--s3); align-items: end; margin: var(--s3) 0; }
@@ -558,6 +559,21 @@ a.job-name:hover { text-decoration: underline; }
 .sha { display: block; }
 .dropzone { border: 2px dashed var(--control); border-radius: var(--r-card); padding: var(--s5); display: grid; gap: var(--s2); justify-items: start; background: var(--panel); }
 .dropzone.over { border-color: var(--accent); background: var(--accent-tint); }
+
+/* Connections: saved test results, and each VME Manager with the HVM nodes of its cluster. */
+.last-test { display: inline-flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.last-test-why { flex-basis: 100%; max-width: 46ch; overflow-wrap: anywhere; }
+.target { display: flex; flex-direction: column; gap: var(--s3); border-top: 1px solid var(--line); padding-top: var(--s4); }
+.target-head { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--s4); flex-wrap: wrap; }
+.target-head p { margin: 2px 0 0; }
+.target-name { font-size: 16px; overflow-wrap: anywhere; }
+.target-side { display: flex; flex-direction: column; align-items: flex-end; gap: var(--s2); }
+.target-hosts { display: flex; flex-direction: column; gap: var(--s2); }
+.target-hosts-head { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+.target-hosts-head h4 { font-size: 14px; }
+/* Inventory: long VM names are cut with the full name in the tooltip. */
+.inventory-tools { margin-bottom: var(--s4); }
+.trunc { display: block; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 1100px) {
   .cols, .jobs, .ov-grid, .action-card, .review, .toolkit, .toolkit.wide-form { grid-template-columns: minmax(0, 1fr); }
@@ -612,6 +628,8 @@ a.job-name:hover { text-decoration: underline; }
 }
 @media (max-width: 560px) {
   .page-actions, .page-actions .btn { width: 100%; }
+  .target-side { align-items: flex-start; }
+  .trunc { max-width: 22ch; }
   .panel, .job-detail, .job-card, .action-card, .blue-panel { padding: var(--s4); }
   .choice-row { grid-template-columns: minmax(0, 1fr); }
   .choice-row .btn { width: 100%; }

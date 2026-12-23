@@ -388,7 +388,7 @@ function AccessDialog({ row, sourceId, defaults, onClose, onSaved }: { row: DsRo
 interface CleanupResponse {
   workRoot: string;
   folders: Array<{ jobId: string; path: string; bytes: number; modified: string; deletable: boolean; job: { vmName: string; status: string; endedAt?: string } | null }>;
-  images: Array<{ id: number; name: string; sizeBytes?: number; createdAt?: string; jobId: string; job: { vmName: string; status: string; instanceId?: number; instanceStatus?: string } | null }>;
+  images: Array<{ id: number; name: string; sizeBytes?: number; createdAt?: string; jobId: string; vmeId?: string; vmeName?: string; job: { vmName: string; status: string; instanceId?: number; instanceStatus?: string } | null }>;
   imagesError: string;
   leases: DiskLease[];
 }
@@ -402,6 +402,8 @@ function Leftovers({ onChanged }: { onChanged: () => void }) {
   const [busy, setBusy] = useState('');
   const [confirm, setConfirm] = useState<{ title: string; body: string; run: () => Promise<unknown> } | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // With more than one VME Manager, each image says which one holds it.
+  const multiVme = new Set((data?.images ?? []).map((i) => i.vmeId)).size > 1;
 
   const load = useCallback(() => {
     setErr('');
@@ -485,8 +487,8 @@ function Leftovers({ onChanged }: { onChanged: () => void }) {
                   <thead><tr><th>Image</th><th>VM</th><th>Instance</th><th className="num">Size</th><th aria-label="Actions" /></tr></thead>
                   <tbody>
                     {data.images.map((i) => (
-                      <tr key={i.id}>
-                        <td className="mono small">{i.name} <span className="muted">#{i.id}</span></td>
+                      <tr key={`${i.vmeId ?? ''}-${i.id}`}>
+                        <td className="mono small">{i.name} <span className="muted">#{i.id}</span>{i.vmeName && multiVme ? <span className="block muted">{i.vmeName}</span> : null}</td>
                         <td>{i.job?.vmName ?? <span className="muted">job deleted</span>}</td>
                         <td>{i.job?.instanceId ? <>#{i.job.instanceId} {i.job.instanceStatus && <Tag tone={i.job.instanceStatus === 'running' ? 'ok' : 'neutral'}>{i.job.instanceStatus}</Tag>}</> : <span className="muted">none yet</span>}</td>
                         <td className="num">{i.sizeBytes ? fmtGiB(i.sizeBytes) : ''}</td>
@@ -494,7 +496,7 @@ function Leftovers({ onChanged }: { onChanged: () => void }) {
                           <button type="button" className="btn small quiet" disabled={!!busy} onClick={() => setConfirm({
                             title: `Delete image ${i.name}?`,
                             body: i.job?.status === 'running' || i.job?.status === 'queued' ? 'The job that owns this image is still running.' : 'The image is deleted from VME Manager. Instances already created from it are not deleted.',
-                            run: () => act(`img${i.id}`, () => api.del(`/api/cleanup/images/${i.id}`), `Image ${i.name} deleted from VME.`),
+                            run: () => act(`img${i.id}`, () => api.del(`/api/cleanup/images/${i.id}${i.vmeId ? `?vme=${encodeURIComponent(i.vmeId)}` : ''}`), `Image ${i.name} deleted from ${i.vmeName ?? 'VME'}.`),
                           })}>Delete</button>
                         </td>
                       </tr>

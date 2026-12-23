@@ -7,6 +7,8 @@ Windows:
   --legacy   Make the inbox SATA/IDE drivers boot-start (msahci, storahci, intelide, pciide, atapi),
              for Windows that runs on SATA disks and an e1000 NIC instead of VirtIO. A missing msahci
              service and its CriticalDeviceDatabase entries are created; no AHCI driver at all is refused.
+             Every Windows boot entry in the BCD store gets bootstatuspolicy IgnoreAllFailures, so the failed
+             first start on VirtIO (before the switch to SATA) does not send the next boot into Startup Repair.
   --net F    F is JSON: [{"mac", "ipv4": [{"address", "prefix"}], "gateway", "dns": [], "dnsSuffix"}].
              Old adapters that hold one of these addresses are switched to DHCP in the registry, so the
              address is free for the new adapter. A first-boot service (rhsrvany) then sets the addresses
@@ -24,7 +26,7 @@ import os
 import re
 import sys
 
-REG_SZ, REG_EXPAND_SZ, REG_DWORD, REG_MULTI_SZ = 1, 2, 4, 7
+REG_SZ, REG_EXPAND_SZ, REG_BINARY, REG_DWORD, REG_MULTI_SZ = 1, 2, 3, 4, 7
 RHSRVANY = '/usr/share/virt-tools/rhsrvany.exe'
 SERVICE = 'NodeliftFirstboot'
 LEGACY_DRIVERS = ('msahci', 'storahci', 'intelide', 'pciide', 'atapi')
@@ -32,6 +34,10 @@ LEGACY_DRIVERS = ('msahci', 'storahci', 'intelide', 'pciide', 'atapi')
 # only from the CriticalDeviceDatabase, so msahci needs these entries as well as Start=0.
 AHCI_DEVICES = ('pci#ven_8086&dev_2922&cc_010601', 'pci#cc_010601')
 SCSI_ADAPTER_CLASS = '{4D36E96A-E325-11CE-BFC1-08002BE10318}'
+# BCD store: object type of a Windows boot loader entry, and BcdOSLoaderInteger_BootStatusPolicy (1 = IgnoreAllFailures).
+BCD_OSLOADER = 0x10200003
+BCD_BOOT_STATUS_POLICY = '250000E0'
+BCD_IGNORE_ALL_FAILURES = 1
 
 
 class Refused(Exception):
@@ -267,6 +273,65 @@ def windows(g, root, a, out):
         out['changes'].append(f'first-boot service {SERVICE}: sets {len(nics)} adapter(s), log in Windows\\Temp\\nodelift-network.log')
 
 
+def bcd_policy(g, path):
+    """Set bootstatuspolicy IgnoreAllFailures on every Windows boot loader entry of one BCD hive. Returns the count changed."""
+    g.hivex_open(path, write=True, unsafe=False)
+    h = Hive(g)
+    changed = 0
+    want = BCD_IGNORE_ALL_FAILURES.to_bytes(8, 'little')
+    try:
+        for _guid, node in h.kids(h.child(g.hivex_root(), 'Objects')):
+            if h.dword(h.child(node, 'Description'), 'Type') != BCD_OSLOADER:
+                continue
+            elements = h.child(node, 'Elements')
+            if not elements:
+                continue
+            el = h.child(elements, BCD_BOOT_STATUS_POLICY) or g.hivex_node_add_child(elements, BCD_BOOT_STATUS_POLICY)
+            cur = h.value(el, 'Element')
+            if cur and cur[0] == REG_BINARY and cur[1][:8] == want:
+                continue
+            g.hivex_node_set_value(el, 'Element', REG_BINARY, want)
+            changed += 1
+        if changed:
+            bak = path + '.nodelift-bak'
+            if not g.exists(bak):
+                g.cp(path, bak)
+            g.hivex_commit(None)
+    finally:
+        g.hivex_close()
+    return changed
+
+
+def bcd_ignore_failures(g, out):
+    """The BCD store sits on the System Reserved partition (BIOS), the EFI partition (UEFI) or C:\\Boot; each is tried."""
+    g.umount_all()
+    found = 0
+    for dev, fstype in sorted(g.list_filesystems().items()):
+        if fstype not in ('ntfs', 'vfat'):
+            continue
+        try:
+            g.mount(dev, '/')
+        except RuntimeError:
+            continue
+        try:
+            for cand in ('/Boot/BCD', '/EFI/Microsoft/Boot/BCD'):
+                try:
+                    path = g.case_sensitive_path(cand)
+                except RuntimeError:
+                    continue
+                if not g.is_file(path):
+                    continue
+                found += 1
+                n = bcd_policy(g, path)
+                if n:
+                    out['changes'].append(f'BCD on {dev}: bootstatuspolicy IgnoreAllFailures on {n} boot entr{"y" if n == 1 else "ies"}')
+        finally:
+            g.umount_all()
+    if not found:
+        out['warnings'].append('No BCD store was found, so Windows may open Startup Repair after the first start. Choose Start Windows Normally, '
+                               'then run: bcdedit /set {default} bootstatuspolicy ignoreallfailures')
+
+
 # ---------------------------------------------------------------- Linux
 
 def read(g, p):
@@ -438,6 +503,8 @@ def main():
                 a.firstboot = False
                 out['warnings'].append(f'{RHSRVANY} is missing (package rhsrvany): the address cannot be set at first boot. Set it by hand.')
             windows(g, root, a, out)
+            if a.legacy:
+                bcd_ignore_failures(g, out)
         elif kind == 'linux':
             linux(g, a, out)
         else:

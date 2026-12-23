@@ -4,7 +4,7 @@ import { DOMAIN_NAME, toSataE1000, type HvmDisk, type HvmHostApi, type HvmTest }
 import { knownHosts } from './store.js';
 import { folderUrl, type FileAccess, type ProgressFn, type SourceApi } from './source.js';
 import type { GuestAuth, GuestOps, ScsiSlot, WorkerOps, WorkerVmInfo } from './vim.js';
-import type { ProvisionRequest, VmeApi, VmeServer } from './vme.js';
+import type { ProvisionRequest, VmeApi, VmeInstanceInfo, VmeServer } from './vme.js';
 import type { HvmHost, SourceConnection, VcDatastore, VmDetail, VmSummary, VmeCloudOptions, VmeTargetOptions } from './types.js';
 
 // Demo data so the UI and job engine can be exercised without a lab.
@@ -432,8 +432,16 @@ export class MockHvmHost implements HvmHostApi {
     return d;
   }
 
+  /** Tests only: hosts listed in VMM_MOCK_HVM_DOWN refuse every connection, like a node whose host key changed. */
+  private down() {
+    if ((process.env.VMM_MOCK_HVM_DOWN ?? '').split(',').includes(this.conn.host)) {
+      throw new Error(`The SSH host key of ${this.conn.host} changed: it now presents SHA256:demo-new, but SHA256:demo-old was pinned.`);
+    }
+  }
+
   async test(): Promise<HvmTest> {
     await sleep(500);
+    this.down();
     if (this.conn.password === 'salah') throw new Error(`Login to ${this.conn.host} failed.`);
     const fingerprint = 'SHA256:q3Vb7c0nNhL1xY2uFQk9mZcP4dEw8rTt6sGa5hJ1oKs';
     // Same as a real first login: the key is pinned.
@@ -444,7 +452,7 @@ export class MockHvmHost implements HvmHostApi {
     };
   }
 
-  async listDomains() { await sleep(300); return [...mockDomains.values()].map((d) => ({ name: d.name, state: d.state })); }
+  async listDomains() { await sleep(300); this.down(); return [...mockDomains.values()].map((d) => ({ name: d.name, state: d.state })); }
   async domState(name: string) { await sleep(150); return this.dom(name).state; }
   async domainDisks(name: string) { await sleep(200); return this.dom(name).disks.map(({ virtualSize: _v, ...x }) => x); }
   async imageInfo(file: string) {
@@ -452,6 +460,16 @@ export class MockHvmHost implements HvmHostApi {
     const disk = [...mockDomains.values()].flatMap((d) => d.disks).find((x) => x.source === file);
     if (!disk) throw new Error(`qemu-img info ${file} failed: Could not open '${file}': No such file or directory`);
     return { format: disk.format, virtualSize: disk.virtualSize };
+  }
+  async domainFirmware(name: string) { await sleep(100); return /UEFI|EFI/i.test(this.dom(name).name) ? 'EFI' as const : 'BIOS' as const; }
+  async readDisk(remoteFile: string, localFile: string, onBytes: (done: number, total: number) => void, signal: AbortSignal) {
+    const disk = [...mockDomains.values()].flatMap((d) => d.disks).find((x) => x.source === remoteFile);
+    if (!disk) throw new Error(`Cannot read the size of ${remoteFile} on ${this.conn.host}: No such file or directory`);
+    // A qcow2 volume holds only the used part of the disk.
+    const total = Math.round(disk.virtualSize * 0.35);
+    await simulate(8, 250, (i) => onBytes((total * i) / 8, total), signal);
+    fs.writeFileSync(localFile, 'mock volume copy');
+    return total;
   }
   async destroy(name: string) { await sleep(400); this.dom(name).state = 'shut off'; }
   async start(name: string) { await sleep(400); this.dom(name).state = 'running'; }
@@ -629,7 +647,9 @@ export class MockConverter implements Converter {
 }
 
 export class MockVme implements VmeApi {
-  private nextId = 500;
+  private nextId: number;
+  /** firstId: a second demo VME numbers its instances elsewhere, so ids never clash between Managers. */
+  constructor(firstId = 500) { this.nextId = firstId; }
   private instances = new Map<number, number>();
   private stopped = new Set<number>();
   private images = new Map<number, { id: number; name: string; sizeBytes: number; createdAt: string }>();
@@ -777,6 +797,63 @@ export class MockVme implements VmeApi {
   async managerKeys() { return { sha1: '0F'.repeat(20), spkiSha256: Buffer.alloc(32, 7).toString('base64') }; }
   /** Called by the demo install: the agent registers with VME. */
   markAgent(id: number) { const s = this.serverFor(id); if (s) { s.agentInstalled = true; s.agentVersion = '5.4.2'; } }
+
+  // VME as a source: the demo servers above are instances too (instance id = server id + 8000), each with a domain.
+  private demoReady = false;
+  private demoInstances() {
+    if (this.demoReady) return;
+    this.demoReady = true;
+    for (const s of [...this.servers.values()].filter((x) => x.id < 1000)) {
+      const id = s.id + 8000;
+      s.instanceId = id;
+      this.names.set(id, s.name);
+      this.osOf.set(id, s.os === 'windows' ? 'windows' : 'linux');
+      if (s.powerState === 'off') this.stopped.add(id);
+      if (!mockDomains.has(s.name)) mockDomains.set(s.name, mockDomain(s.name, s.id, /DB01/.test(s.name) ? [40, 100] : [40], 'virtio', s.powerState === 'off' ? 'shut off' : 'running'));
+    }
+  }
+
+  private infoOf(id: number): VmeInstanceInfo {
+    const name = this.names.get(id)!;
+    const d = mockDomains.get(name);
+    const srv = [...this.servers.values()].find((x) => x.instanceId === id) ?? this.serverFor(id + 1000);
+    const running = !this.stopped.has(id) && d?.state !== 'shut off';
+    return {
+      id, name, status: running ? 'running' : 'stopped', cores: /DB01|LEGACY/.test(name) ? 4 : 2, memoryMiB: /DB01/.test(name) ? 16384 : 8192,
+      os: this.osOf.get(id) ?? 'linux', osName: srv?.osName ?? (this.osOf.get(id) === 'windows' ? 'windows server 2019' : 'rocky 9'), host: srv?.host ?? 'hvm01', serverId: srv?.id,
+      networks: [{ id: 21, name: 'HVM-VLAN110-APP' }],
+      volumes: (d?.disks ?? []).map((x, i) => ({ name: i === 0 ? 'root' : `data-${i}`, sizeBytes: x.virtualSize, root: i === 0 })),
+    };
+  }
+
+  async listInstances() {
+    await sleep(300);
+    this.demoInstances();
+    return [...this.names.keys()].map((id) => this.infoOf(id));
+  }
+
+  async getInstanceInfo(id: number) {
+    await sleep(150);
+    this.demoInstances();
+    if (!this.names.has(id)) throw new Error(`VME API 404: instance ${id} not found`);
+    return this.infoOf(id);
+  }
+
+  async findInstancesByName(name: string) {
+    await sleep(100);
+    this.demoInstances();
+    return [...this.names.entries()].filter(([, n]) => n.toLowerCase() === name.toLowerCase()).map(([id, n]) => ({ id, name: n, status: this.infoOf(id).status }));
+  }
+
+  async deviceRecord(instanceId: number) {
+    await sleep(100);
+    const d = mockDomains.get(this.names.get(instanceId) ?? '');
+    if (!d) return ['VME did not return the server behind the instance.'];
+    return [
+      ...d.disks.map((x, i) => `volume ${i === 0 ? 'root' : `data-${i}`}: controllerMountPoint=${x.bus === 'sata' ? '1:0:3:' : '2:0:1:'}${i}, type=${x.bus}`),
+      `interface 1: type={"code":"${d.nic}"}`,
+    ];
+  }
 
   async getInstance(id: number) {
     const n = (this.instances.get(id) ?? 0) + 1;

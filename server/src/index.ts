@@ -34,7 +34,8 @@ import {
   appendChunk, cancelUpload, checkSpec, CHUNK_MAX, deleteUploaded, FileSource, FILES_SOURCE_ID, findItem, finishUpload, freeBytes, importShareProblem,
   importsDir, listUploads, mountShare, normalizeImportShare, remountShares, scan, startUpload, unmountShare,
 } from './imports.js';
-import type { DatastoreAccess, EngineSettings, GuestAccount, HvmHost, JobOptions, SourceConnection, TargetSpec, VmDetail, VmeConnection, WorkerRef } from './types.js';
+import type { DatastoreAccess, EngineSettings, GuestAccount, HvmHost, JobOptions, MigrationJob, SourceConnection, TargetSpec, VmDetail, VmeConnection, WorkerRef } from './types.js';
+import { isVmeSourceId, vmeIdOfSource, VME_SOURCE_PREFIX, VmeSource } from './vmesource.js';
 
 const APP_VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8')).version as string; } catch { return ''; }
@@ -50,11 +51,14 @@ store.initStore();
 // API clients are cached per connection and rebuilt when a connection changes.
 
 const sourceClients = new Map<string, SourceApi>();
-let vmeClient: VmeApi | null = null;
-const mockVme = new MockVme();
+const vmeClients = new Map<string, VmeApi>();
+const mockVmes = new Map<string, MockVme>();
 
 if (config.mock && !store.listSources().length) {
   store.setSource({ id: 'vc', kind: 'vcenter', host: 'vcenter.demo.local', username: 'administrator@vsphere.local', password: 'demo', allowSelfSigned: true });
+}
+if (config.mock && !store.listVmes().length) {
+  store.setVme({ id: store.FIRST_VME_ID, name: 'VME DC', url: 'https://vme-manager.demo.local', authMode: 'token', token: 'demo', allowSelfSigned: true });
 }
 
 function makeSource(c: SourceConnection): SourceApi {
@@ -66,6 +70,13 @@ const fileSource = new FileSource();
 
 function source(id: string): SourceApi {
   if (id === FILES_SOURCE_ID) return fileSource;
+  // A VME Manager read as a source; built per call, so a changed connection or HVM host is used at once.
+  if (isVmeSourceId(id)) {
+    const vmeId = vmeIdOfSource(id);
+    const c = store.getVme(vmeId);
+    if (!c) throw new Error('This VME Manager is not saved any more. Pick another source.');
+    return new VmeSource(vmeId, c.name ?? c.url, vme(vmeId), store.hvmHosts.forVme(vmeId).map(hvmApi));
+  }
   let s = sourceClients.get(id);
   if (!s) {
     const c = store.getSource(id);
@@ -76,17 +87,27 @@ function source(id: string): SourceApi {
   return s;
 }
 
+const hvmApi = (h: HvmHost): HvmHostApi => (config.mock ? new MockHvmHost(h) : new RealHvmHost(h));
+
 const firstVcenter = () => store.listSources().find((s) => s.kind === 'vcenter') ?? store.listSources()[0];
 
-function vme(): VmeApi {
-  if (config.mock) return mockVme;
-  if (!vmeClient) {
-    const c = store.getVme();
-    if (!c) throw new Error('The VME Manager connection is not set up');
-    vmeClient = new RealVme(c);
+/** API client for one saved VME Manager; without an id, the first one. */
+function vme(id?: string): VmeApi {
+  const c = store.getVme(id);
+  if (!c) throw new Error(id ? 'This VME Manager is not saved any more. Pick another one under Connections.' : 'The VME Manager connection is not set up');
+  const key = c.id ?? store.FIRST_VME_ID;
+  if (config.mock) {
+    let m = mockVmes.get(key);
+    if (!m) { m = new MockVme(500 + mockVmes.size * 10_000); mockVmes.set(key, m); }
+    return m;
   }
-  return vmeClient;
+  let v = vmeClients.get(key);
+  if (!v) { v = new RealVme(c); vmeClients.set(key, v); }
+  return v;
 }
+
+/** The ?vme= query parameter of the VME option and Toolkit endpoints. */
+const vmeParam = (req: Request) => (typeof req.query.vme === 'string' && req.query.vme ? req.query.vme : undefined);
 
 const converter: Converter = config.mock ? new MockConverter() : new QemuImgConverter(config.qemuImg);
 const precheck = createPrecheck();
@@ -169,8 +190,7 @@ io.use((socket, next) => {
   next(new Error('unauthorized'));
 });
 
-const hvmApi = (h: HvmHost): HvmHostApi => (config.mock ? new MockHvmHost(h) : new RealHvmHost(h));
-const engine = new Engine({ source, sources: store.listSources, vme, converter, precheck, hvm: () => store.hvmHosts.all().map(hvmApi), emit: (job) => io.emit('job', job) });
+const engine = new Engine({ source, sources: store.listSources, vme, converter, precheck, hvm: (vmeId) => store.hvmHosts.forVme(vmeId).map(hvmApi), emit: (job) => io.emit('job', job) });
 setToolkitEmitter((r) => io.emit('toolkit-run', r));
 void engine.recoverLeases();
 void remountShares();
@@ -265,9 +285,7 @@ app.get('/api/status', h(async () => {
     hvmHosts: store.hvmHosts.public(),
     precheckKit: { files: kitStatus() },
     importLibrary: { items: libraryCount() },
-    connections: config.mock
-      ? { ...conns, vme: { url: 'https://vme-manager.demo.local', authMode: 'token', allowSelfSigned: true, hasSecret: true } }
-      : conns,
+    connections: conns,
   };
 }));
 
@@ -294,8 +312,22 @@ app.put('/api/sources/:id', h(async (req) => {
   if (dup) throw new Error(`${conn.host} is already registered.`);
   const msg = await makeSource(conn).test();
   store.setSource(conn);
+  store.connTests.set(`source:${id}`, true, msg);
   sourceClients.delete(id);
   return { ok: true, id, message: msg };
+}));
+
+app.post('/api/sources/:id/test', h(async (req) => {
+  const c = store.getSource(req.params.id);
+  if (!c) throw new Error('Source connection not found.');
+  try {
+    const msg = await makeSource(c).test();
+    store.connTests.set(`source:${c.id}`, true, msg);
+    return { ok: true, message: msg };
+  } catch (e) {
+    store.connTests.set(`source:${c.id}`, false, (e as Error).message);
+    throw e;
+  }
 }));
 
 app.delete('/api/sources/:id', h(async (req) => {
@@ -306,18 +338,19 @@ app.delete('/api/sources/:id', h(async (req) => {
   sourceClients.delete(id);
 }));
 
-app.put('/api/connections/vme', h(async (req) => {
-  const b = req.body as Partial<VmeConnection>;
-  const prev = store.getVme();
+/** Test and save one VME Manager. A saved token or password is reused only for the same Manager URL. */
+async function saveVme(id: string, b: Partial<VmeConnection>) {
+  const prev = store.getVme(id);
   const conn: VmeConnection = {
-    url: String(b.url ?? '').replace(/\/+$/, ''),
+    id,
+    name: String(b.name ?? prev?.name ?? '').trim(),
+    url: String(b.url ?? '').trim().replace(/\/+$/, ''),
     authMode: b.authMode === 'password' ? 'password' : 'token',
     token: b.token || undefined,
-    username: b.username,
+    username: b.username ? String(b.username).trim() : undefined,
     password: b.password || undefined,
     allowSelfSigned: !!b.allowSelfSigned,
   };
-  // The saved token or password is reused only for the same Manager URL.
   const sameUrl = !!prev && prev.url.replace(/\/+$/, '').toLowerCase() === conn.url.toLowerCase();
   if (conn.authMode === 'token' && !conn.token) {
     if (prev?.token && !sameUrl) throw new Error('The VME Manager URL changed: enter the token again.');
@@ -327,13 +360,56 @@ app.put('/api/connections/vme', h(async (req) => {
     if (prev?.password && !sameUrl) throw new Error('The VME Manager URL changed: enter the password again.');
     conn.password = sameUrl ? prev?.password : undefined;
   }
-  if (!/^https:\/\//.test(conn.url)) throw new Error('URL VME harus diawali https://');
+  if (!/^https:\/\/[^/\s]+/.test(conn.url)) throw new Error('The VME Manager URL must start with https://');
   if (conn.authMode === 'token' && !conn.token) throw new Error('The token is required');
   if (conn.authMode === 'password' && (!conn.username || !conn.password)) throw new Error('Username and password are required');
-  const msg = config.mock ? await mockVme.test() : await new RealVme(conn).test();
+  if (conn.name && conn.name.length > 60) throw new Error('Keep the name under 60 characters.');
+  const dup = store.listVmes().find((v) => v.id !== id && v.url.replace(/\/+$/, '').toLowerCase() === conn.url.toLowerCase());
+  if (dup) throw new Error(`${conn.url} is already saved as "${dup.name}".`);
+  const named = store.listVmes().find((v) => v.id !== id && conn.name && (v.name ?? '').toLowerCase() === conn.name.toLowerCase());
+  if (named) throw new Error(`Another VME Manager is already called "${conn.name}". Pick another name.`);
+  const msg = config.mock ? await new MockVme().test() : await new RealVme(conn).test();
   store.setVme(conn);
-  vmeClient = null;
-  return { ok: true, message: msg };
+  store.connTests.set(`vme:${id}`, true, msg);
+  vmeClients.delete(id);
+  mockVmes.delete(id);
+  return { ok: true, id, message: msg };
+}
+
+app.put('/api/vmes/:id', h(async (req) => {
+  const id = req.params.id === 'new' ? crypto.randomUUID().slice(0, 6) : req.params.id;
+  if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) throw new Error('Invalid VME connection id.');
+  if (req.params.id !== 'new' && !store.getVme(id)) throw new Error('VME connection not found.');
+  return saveVme(id, req.body as Partial<VmeConnection>);
+}));
+
+// 0.9.14 and earlier: the one VME connection; now the first saved one (or a new first one).
+app.put('/api/connections/vme', h(async (req) => saveVme(store.getVme()?.id ?? store.FIRST_VME_ID, req.body as Partial<VmeConnection>)));
+
+app.post('/api/vmes/:id/test', h(async (req) => {
+  const c = store.getVme(req.params.id);
+  if (!c) throw new Error('VME connection not found.');
+  try {
+    const msg = await vme(c.id).test();
+    store.connTests.set(`vme:${c.id}`, true, msg);
+    return { ok: true, message: msg };
+  } catch (e) {
+    store.connTests.set(`vme:${c.id}`, false, (e as Error).message);
+    throw e;
+  }
+}));
+
+app.delete('/api/vmes/:id', h(async (req) => {
+  const id = req.params.id;
+  if (!store.getVme(id)) throw new Error('VME connection not found.');
+  const first = store.defaultVmeId();
+  const uses = (j: MigrationJob) => (j.target.vmeId ?? first) === id || j.sourceId === `${VME_SOURCE_PREFIX}${id}`;
+  if (store.jobs.all().some((j) => uses(j) && (j.status === 'running' || j.status === 'queued'))) throw new Error('Jobs for this VME Manager are still running or queued.');
+  const nodes = store.hvmHosts.forVme(id);
+  if (nodes.length) throw new Error(`Remove its HVM hosts first (${nodes.map((x) => x.host).join(', ')}), or edit them to belong to another VME Manager.`);
+  store.removeVme(id);
+  vmeClients.delete(id);
+  mockVmes.delete(id);
 }));
 
 app.get('/api/sources/:id/vms', h(async (req) => source(req.params.id).listVms()));
@@ -510,15 +586,15 @@ app.post('/api/worker/leases/:id/release', h(async (req) => {
   if (job) io.emit('job', job);
 }));
 
-app.get('/api/vme/options', h(async () => vme().targetOptions()));
+app.get('/api/vme/options', h(async (req) => vme(vmeParam(req)).targetOptions()));
 app.get('/api/vme/clouds/:id/options', h(async (req) => {
   const layoutId = req.query.layoutId ? Number(req.query.layoutId) : undefined;
-  return vme().cloudOptions(Number(req.params.id), layoutId);
+  return vme(vmeParam(req)).cloudOptions(Number(req.params.id), layoutId);
 }));
 
 app.get('/api/vme/clouds/:id/debug', h(async (req) => {
   const layoutId = req.query.layoutId ? Number(req.query.layoutId) : undefined;
-  return vme().debugCloud(Number(req.params.id), layoutId);
+  return vme(vmeParam(req)).debugCloud(Number(req.params.id), layoutId);
 }));
 
 // Datastore access settings.
@@ -706,7 +782,9 @@ app.put('/api/hvm-hosts/:id', h(async (req) => {
     port: Number(b.port) || 22,
     username: String(b.username ?? '').trim(),
     password: b.password || '',
+    vmeId: b.vmeId ? String(b.vmeId) : prev?.vmeId ?? store.defaultVmeId(),
   };
+  if (store.listVmes().length && !store.getVme(host.vmeId)) throw new Error('Pick the VME Manager this node belongs to.');
   // The saved password is reused only for the same host and port.
   if (!host.password && prev) {
     if (prev.host !== host.host || prev.port !== host.port) throw new Error('The host changed: enter the password again.');
@@ -718,13 +796,21 @@ app.put('/api/hvm-hosts/:id', h(async (req) => {
   // Test before saving, so a wrong password or a non-HVM machine is never stored.
   const t = await hvmApi(host).test();
   store.hvmHosts.set(host);
+  store.connTests.set(`hvm:${id}`, !t.problems.length, t.problems.length ? t.problems.join(' ') : `Ready: ${t.hostname} as ${t.user}${t.root ? '' : ' (sudo)'}, ${t.domains} domain(s).`);
   return { ok: true, id, test: t };
 }));
 
 app.post('/api/hvm-hosts/:id/test', h(async (req) => {
   const host = store.hvmHosts.get(req.params.id);
   if (!host) throw new Error('HVM host not found.');
-  return hvmApi(host).test();
+  try {
+    const t = await hvmApi(host).test();
+    store.connTests.set(`hvm:${host.id}`, !t.problems.length, t.problems.length ? t.problems.join(' ') : `Ready: ${t.hostname} as ${t.user}${t.root ? '' : ' (sudo)'}, ${t.domains} domain(s).`);
+    return t;
+  } catch (e) {
+    store.connTests.set(`hvm:${host.id}`, false, (e as Error).message);
+    throw e;
+  }
 }));
 
 app.delete('/api/hvm-hosts/:id', h(async (req) => { store.hvmHosts.remove(req.params.id); }));
@@ -842,12 +928,13 @@ app.post('/api/toolkit/sles', h(async (req) => {
 }));
 
 // VME agent: the servers VME manages, check or install from the worker, and the script for a manual run.
-app.get('/api/vme/servers', h(async () => vme().listServers()));
+app.get('/api/vme/servers', h(async (req) => vme(vmeParam(req)).listServers()));
 app.post('/api/toolkit/agent', h(async (req) => {
-  const b = req.body as { servers?: Array<{ id: number; host?: string }>; accountWindows?: string; accountLinux?: string; mode?: string; reinstall?: boolean };
+  const b = req.body as { servers?: Array<{ id: number; host?: string }>; accountWindows?: string; accountLinux?: string; mode?: string; reinstall?: boolean; vmeId?: string };
   const picked = Array.isArray(b.servers) ? b.servers.slice(0, 200) : [];
   if (!picked.length) throw new Error('Pick at least one VM.');
-  const all = await vme().listServers();
+  const api = vme(b.vmeId ? String(b.vmeId) : undefined);
+  const all = await api.listServers();
   const servers = picked.map((p) => {
     const s = all.find((x) => x.id === Number(p.id));
     if (!s) throw new Error(`Server #${p.id} is not in VME any more. Refresh the list.`);
@@ -859,16 +946,17 @@ app.post('/api/toolkit/agent', h(async (req) => {
     windows: b.accountWindows ? accountFor(b.accountWindows, 'windows') : undefined,
     linux: b.accountLinux ? accountFor(b.accountLinux, 'linux') : undefined,
   };
-  return agentRuns({ vme: vme(), servers, accounts, mode: b.mode === 'install' ? 'install' : 'check', reinstall: !!b.reinstall });
+  return agentRuns({ vme: api, servers, accounts, mode: b.mode === 'install' ? 'install' : 'check', reinstall: !!b.reinstall, vmeId: b.vmeId ? String(b.vmeId) : undefined });
 }));
 // The script holds the server's apiKey: it is built on request and never written to disk or logs.
 app.get('/api/vme/servers/:id/agent-script', async (req, res) => {
   try {
-    const s = await vme().getServer(Number(req.params.id));
+    const api = vme(vmeParam(req));
+    const s = await api.getServer(Number(req.params.id));
     if (!s.apiKey) throw new Error('VME did not return the apiKey of this server.');
     const os = s.os === 'other' ? (req.query.os === 'linux' ? 'linux' : 'windows') : s.os;
-    const manager = await vme().applianceUrl();
-    const f = agentScript(os, manager, s.apiKey, await vme().managerKeys(manager).catch(() => null));
+    const manager = await api.applianceUrl();
+    const f = agentScript(os, manager, s.apiKey, await api.managerKeys(manager).catch(() => null));
     const name = `${s.name.replace(/[^A-Za-z0-9-]/g, '_')}-${f.name.replace('nodelift-', '')}`;
     res.setHeader('content-type', 'application/octet-stream');
     res.setHeader('content-disposition', `attachment; filename="${name}"`);
@@ -914,16 +1002,20 @@ function workFolders() {
 
 app.get('/api/cleanup', h(async () => {
   let images: Array<Record<string, unknown>> = [];
-  let imagesError = '';
-  try {
-    images = (await vme().listVirtualImages('-mig-'))
-      .map((i) => ({ ...i, jobId: /-mig-([0-9a-f]{8})$/.exec(i.name)?.[1] }))
-      .filter((i) => i.jobId)
-      .map((i) => {
-        const job = store.jobs.get(i.jobId!);
-        return { ...i, job: job ? { vmName: job.vmName, status: job.status, instanceId: job.result?.instanceId, instanceStatus: job.result?.instanceStatus } : null };
-      });
-  } catch (e) { imagesError = (e as Error).message; }
+  const errs: string[] = [];
+  for (const c of store.listVmes()) {
+    try {
+      images.push(...(await vme(c.id).listVirtualImages('-mig-'))
+        .map((i) => ({ ...i, jobId: /-mig-([0-9a-f]{8})$/.exec(i.name)?.[1], vmeId: c.id, vmeName: c.name }))
+        .filter((i) => i.jobId)
+        .map((i) => {
+          const job = store.jobs.get(i.jobId!);
+          return { ...i, job: job ? { vmName: job.vmName, status: job.status, instanceId: job.result?.instanceId, instanceStatus: job.result?.instanceStatus } : null };
+        }));
+    } catch (e) { errs.push(`${c.name}: ${(e as Error).message}`); }
+  }
+  if (!store.listVmes().length) images = [];
+  const imagesError = errs.join(' ');
   return { workRoot: workRoot(), folders: workFolders(), images, imagesError, leases: store.leases.all() };
 }));
 
@@ -949,11 +1041,12 @@ app.post('/api/cleanup/folders/purge', h(async () => {
 
 app.delete('/api/cleanup/images/:id', h(async (req) => {
   const id = Number(req.params.id);
-  const img = (await vme().listVirtualImages('-mig-')).find((i) => i.id === id);
+  const api = vme(vmeParam(req));
+  const img = (await api.listVirtualImages('-mig-')).find((i) => i.id === id);
   if (!img || !/-mig-[0-9a-f]{8}$/.test(img.name)) throw new Error('Only images this tool created (names ending in -mig-<job id>) can be deleted here.');
   const jobId = /-mig-([0-9a-f]{8})$/.exec(img.name)![1];
   if (activeJob(jobId)) throw new Error('The job that owns this image is still running.');
-  await vme().deleteVirtualImage(id);
+  await api.deleteVirtualImage(id);
   return { ok: true };
 }));
 
@@ -970,6 +1063,9 @@ app.post('/api/jobs', h(async (req) => {
   const { instanceNames: _names, instanceName: _one, ...options } = req.body.options as JobOptions;
   source(sourceId);
   if (!Array.isArray(vms) || !vms.length) throw new Error('Pick at least one VM');
+  if (target.vmeId && !store.getVme(target.vmeId)) throw new Error('The VME Manager picked for this migration is not saved any more. Pick another one.');
+  if (!target.vmeId) target.vmeId = store.defaultVmeId();
+  if (isVmeSourceId(sourceId) && !store.hvmHosts.forVme(vmeIdOfSource(sourceId)).length) throw new Error('Reading a VME instance needs an HVM host of that VME Manager. Add its nodes under Connections, HVM hosts.');
   // Checked here as well as in preflight, so a bad name never queues a job.
   const named = vms.map((v) => ({ v, o: { ...options, instanceName: String(v.instanceName ?? '').trim() || undefined } }));
   for (const { v, o } of named) {
@@ -998,8 +1094,8 @@ app.post('/api/credentials/forget', h(async (req) => {
   if (store.jobs.all().some((j) => j.status === 'running' || j.status === 'queued')) throw new Error('A job is running. Remove the credentials after it finishes.');
   const n = store.forgetSecrets();
   sourceClients.clear();
-  vmeClient = null;
-  console.log(`[credentials] removed: ${n.sources} source password(s), VME secret ${n.vme ? 'yes' : 'no'}, ${n.guest} guest account(s), ${n.hvm} HVM host(s), SMB password ${n.smb ? 'yes' : 'no'}`);
+  vmeClients.clear();
+  console.log(`[credentials] removed: ${n.sources} source password(s), ${n.vmes} VME secret(s), ${n.guest} guest account(s), ${n.hvm} HVM host(s), SMB password ${n.smb ? 'yes' : 'no'}`);
   return n;
 }));
 
@@ -1145,7 +1241,8 @@ app.post('/api/system/settings/import', h(async (req) => {
   const f = openSettings(String(req.body?.file ?? ''), String(req.body?.filePassword ?? ''));
   const n = store.importSettings(f.data);
   sourceClients.clear();
-  vmeClient = null;
+  vmeClients.clear();
+  mockVmes.clear();
   console.log(`[settings] imported a settings file from ${f.from.host} (${f.from.version}, ${f.exported})`);
   return { ...n, from: f.from, exported: f.exported };
 }));

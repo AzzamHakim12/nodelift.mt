@@ -2,6 +2,39 @@
 
 Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
+## 0.9.15
+
+Release candidate first: it adds connections to more VME Managers and reads VME instances over SSH. 0.9.15, 0.9.16 and
+0.9.17 of the plan were merged into this version (Azzam, 23 Dec 2026).
+
+### Added
+- Several VME Managers, each with a name and the HVM hosts of its own cluster. New migration picks the VME Manager the
+  instances go to; each job records it. A state or settings file from 0.9.14 keeps its one VME as the first, with its
+  HVM hosts and jobs.
+- VME as a source (VME to VME, cold): every saved VME Manager is also listed as a source. The instance is stopped
+  through VME (powered off on its node after the timeout if allowed), each volume is copied from the HVM node over SSH,
+  converted and uploaded to the target VME. No precheck and no driver injection: the guest already runs on VME. A
+  volume with a backing file (snapshot or linked clone) is refused.
+- Inventory page: the VMs of every source in one place, grouped by source, with search. The VMs ticked in one source
+  open in New migration already selected.
+- Connections: one Add connection button, Sources and Targets (each VME Manager with its HVM hosts), and the result of
+  every Test kept with its time. The Connections nav item counts failed tests.
+- Job log: what VME records about the disk controllers and NIC of a Windows legacy instance, to find out whether a start
+  from VME Manager keeps SATA.
+
+### Changed
+- Preflight checks that the instance name is free in the target VME. Before, VME refused the name only after the convert
+  and the upload. A dry run reports it as a warning.
+- Windows legacy mode and SLES 11 wait at preflight until every saved node of the cluster answers, because VME may start
+  the instance on any of them. The message names each node that failed and why.
+- Windows legacy mode sets bootstatuspolicy IgnoreAllFailures on every Windows boot entry of the BCD store, so the first
+  start on VirtIO (which fails) no longer sends the next boot into Startup Repair (lab, 2026-12-23).
+- A failed check of the running domain names the HVM hosts it could not reach.
+- Toolkit, VME agents and Storage, migration leftovers work with every saved VME Manager.
+
+### Fixed
+- The End of the project button no longer stretches across the panel.
+
 ## 0.9.14
 
 Release candidate first: it changes what the job does on the HVM host after VME starts an instance (SSH, virsh).

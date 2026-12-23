@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
 import { Client } from 'ssh2';
 import { knownHosts } from './store.js';
@@ -121,6 +122,48 @@ export class SshSession {
         stream.on('close', (code: number | null) => finish(code));
         if (viaSudo) stream.write(`${this.t.password}\n`);
         if (o.stdin !== undefined) stream.write(o.stdin);
+        stream.end();
+      });
+    });
+  }
+
+  /**
+   * Run a command whose stdout is binary data and write it to a local file as it arrives (a disk copied off an HVM
+   * node). stderr is kept for the error message. Resolves with the exit code and the number of bytes written.
+   */
+  execToFile(cmd: string, dest: string, o: { sudo?: boolean; signal?: AbortSignal; timeoutMs?: number; onBytes?: (n: number) => void } = {}): Promise<{ code: number | null; bytes: number; err: string }> {
+    const viaSudo = !!o.sudo && !this.root;
+    const full = viaSudo ? `sudo -S -p '' ${cmd}` : cmd;
+    return new Promise((resolve, reject) => {
+      this.c.exec(full, (err, stream) => {
+        if (err) return reject(new SshError(`SSH exec failed: ${err.message}`));
+        const out = fs.createWriteStream(dest, { mode: 0o600 });
+        let bytes = 0;
+        let errOut = '';
+        let done = false;
+        let code: number | null = null;
+        const end = (e?: Error) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          o.signal?.removeEventListener('abort', onAbort);
+          if (e) { out.destroy(); return reject(e); }
+          out.end(() => resolve({ code, bytes, err: errOut }));
+        };
+        const timer = setTimeout(() => { stream.close(); end(new SshError(`${cmd.split(' ')[0]} on ${this.t.host} did not finish in time.`)); }, o.timeoutMs ?? 48 * 3600_000);
+        const onAbort = () => { stream.close(); end(new Error('cancelled')); };
+        o.signal?.addEventListener('abort', onAbort, { once: true });
+        out.on('error', (e) => { stream.close(); end(new SshError(`Writing ${dest} failed: ${e.message}`)); });
+        stream.on('data', (d: Buffer) => {
+          bytes += d.length;
+          o.onBytes?.(bytes);
+          // Back-pressure: a slow work folder must not fill the worker's memory.
+          if (!out.write(d)) { stream.pause(); out.once('drain', () => stream.resume()); }
+        });
+        stream.stderr.on('data', (d: Buffer) => { if (errOut.length < 4000) errOut += d.toString('utf8'); });
+        stream.on('exit', (c: number | null) => { code = c; });
+        stream.on('close', (c: number | null) => { if (code === null) code = c; end(); });
+        if (viaSudo) stream.write(`${this.t.password}\n`);
         stream.end();
       });
     });

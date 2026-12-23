@@ -50,6 +50,28 @@ export interface VmeApi {
   applianceUrl(): Promise<string>;
   /** Certificate keys of the Manager at the Appliance URL, for the agent scripts to check; null when not readable. */
   managerKeys(url: string): Promise<ManagerKeys | null>;
+  /** Instances whose name equals `name` (case ignored): VME refuses a second instance with the same name. */
+  findInstancesByName(name: string): Promise<Array<{ id: number; name: string; status?: string }>>;
+  /** HVM instances (VMs on the VME cluster), for reading a VME as a source. */
+  listInstances(): Promise<VmeInstanceInfo[]>;
+  getInstanceInfo(id: number): Promise<VmeInstanceInfo>;
+  /** What VME records about the disk controllers and NIC types of an instance, one line per volume or interface. */
+  deviceRecord(instanceId: number): Promise<string[]>;
+}
+
+/** An HVM instance as a migration source. Sizes come from VME; the disks themselves are read on the HVM node. */
+export interface VmeInstanceInfo {
+  id: number;
+  name: string;
+  status: string;                 // running, stopped, provisioning, ...
+  cores?: number;
+  memoryMiB?: number;
+  os: 'windows' | 'linux' | 'other';
+  osName?: string;
+  host?: string;                  // HVM node VME says it runs on
+  serverId?: number;
+  networks: Array<{ id: number; name?: string }>;
+  volumes: Array<{ name: string; sizeBytes: number; root: boolean }>;
 }
 
 export interface InstanceState { status: string; ips: string[]; networks?: Array<{ id: number; name?: string }> }
@@ -162,6 +184,25 @@ export function buildVirtualImagePayload(name: string, vm: VmDetail, legacy = fa
 }
 
 type Named = { id: number; name: string };
+// VERIFY on 8.0.x and 9.0.x: field names of GET /api/instances, taken from the public API docs.
+type InstanceRaw = Named & {
+  status?: string; maxCores?: number; maxMemory?: number; plan?: { maxCores?: number; maxMemory?: number } | null;
+  volumes?: Array<{ name?: string; size?: number; rootVolume?: boolean }>; interfaces?: Array<{ network?: { id?: number | string; name?: string } }>;
+  containers?: number[];
+};
+
+function toInstanceInfo(i: InstanceRaw, server?: VmeServer & { networks?: Array<{ id: number; name?: string }> }): VmeInstanceInfo {
+  const nets = serverNetworks({ id: i.id, name: i.name, interfaces: i.interfaces });
+  const mem = i.maxMemory ?? i.plan?.maxMemory;
+  return {
+    id: i.id, name: i.name, status: (i.status ?? 'unknown').toLowerCase(),
+    cores: i.maxCores ?? i.plan?.maxCores ?? undefined,
+    memoryMiB: mem ? Math.round(mem / 1024 / 1024) : undefined,
+    os: server?.os ?? 'other', osName: server?.osName, host: server?.host, serverId: server?.id,
+    networks: nets.length ? nets : server?.networks ?? [],
+    volumes: (i.volumes ?? []).map((v, n) => ({ name: v.name ?? `disk ${n + 1}`, sizeBytes: Math.round((v.size ?? 0) * 1024 ** 3), root: !!v.rootVolume })),
+  };
+}
 type PlanRaw = Named & { maxCores?: number; maxMemory?: number; customCores?: boolean; customMaxMemory?: boolean };
 
 export class RealVme implements VmeApi {
@@ -397,6 +438,60 @@ export class RealVme implements VmeApi {
   }
 
   managerKeys(url: string) { return managerKeys(url, this.conn.allowSelfSigned); }
+
+  async findInstancesByName(name: string) {
+    // phrase matches part of the name; the exact comparison is done here.
+    const r = await this.api<{ instances?: InstanceRaw[] }>(`/api/instances?phrase=${encodeURIComponent(name)}&max=200`);
+    return (r.instances ?? []).filter((i) => i.name.toLowerCase() === name.toLowerCase()).map((i) => ({ id: i.id, name: i.name, status: i.status }));
+  }
+
+  /** Servers with their networks, keyed by instance id; only VMs on HVM nodes. */
+  private async hvmServersByInstance() {
+    const all: ServerRaw[] = [];
+    for (let offset = 0; offset < 20_000;) {
+      const r = await this.api<{ servers?: ServerRaw[]; meta?: { total?: number } }>(`/api/servers?max=200&offset=${offset}`);
+      const page = r.servers ?? [];
+      all.push(...page);
+      offset += page.length;
+      if (!page.length || (r.meta?.total !== undefined && offset >= r.meta.total)) break;
+    }
+    const map = new Map<number, VmeServer & { networks: Array<{ id: number; name?: string }> }>();
+    for (const s of all.filter(isHvmVm)) if (s.instance?.id) map.set(s.instance.id, { ...toServer(s), networks: serverNetworks(s) });
+    return map;
+  }
+
+  async listInstances() {
+    const servers = await this.hvmServersByInstance();
+    const out: VmeInstanceInfo[] = [];
+    for (let offset = 0; offset < 20_000;) {
+      const r = await this.api<{ instances?: InstanceRaw[]; meta?: { total?: number } }>(`/api/instances?max=200&offset=${offset}`);
+      const page = r.instances ?? [];
+      for (const i of page) { const s = servers.get(i.id); if (s) out.push(toInstanceInfo(i, s)); }
+      offset += page.length;
+      if (!page.length || (r.meta?.total !== undefined && offset >= r.meta.total)) break;
+    }
+    return out;
+  }
+
+  async getInstanceInfo(id: number) {
+    const r = await this.api<{ instance: InstanceRaw }>(`/api/instances/${id}`);
+    const sid = await this.serverOfInstance(id, r.instance.containers).catch(() => undefined);
+    const raw = sid ? await this.api<{ server: ServerRaw }>(`/api/servers/${sid}`).then((x) => x.server).catch(() => null) : null;
+    return toInstanceInfo(r.instance, raw ? { ...toServer(raw), networks: serverNetworks(raw) } : undefined);
+  }
+
+  async deviceRecord(instanceId: number) {
+    const sid = await this.serverOfInstance(instanceId);
+    if (!sid) return ['VME did not return the server behind the instance.'];
+    const r = await this.api<{ server: Record<string, unknown> & { volumes?: Array<Record<string, unknown>>; interfaces?: Array<Record<string, unknown>> } }>(`/api/servers/${sid}`);
+    const brief = (o: Record<string, unknown>) => Object.entries(o)
+      .filter(([k, v]) => /controller|bus|type|mount/i.test(k) && v !== null && v !== undefined && v !== '')
+      .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v).slice(0, 120) : String(v)}`).join(', ');
+    return [
+      ...(r.server.volumes ?? []).map((v, n) => `volume ${String(v.name ?? n + 1)}: ${brief(v) || 'no controller fields'}`),
+      ...(r.server.interfaces ?? []).map((v, n) => `interface ${n + 1}: ${brief(v) || 'no type fields'}`),
+    ];
+  }
 
   async applianceUrl() {
     const r = await this.api<{ applianceSettings?: { applianceUrl?: string } }>('/api/appliance-settings').catch(() => null);

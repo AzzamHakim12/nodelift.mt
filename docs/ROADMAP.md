@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **0.9.14** (new look, Overview, legacy-mode fixes; released 2026-12-23, OVA and qcow2 on the release). Next: 0.9.15 (see "Plan"). 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+Current release: **0.9.14** (new look, Overview, legacy-mode fixes; released 2026-12-23, OVA and qcow2 on the release). 0.9.15 (several VME Managers, VME as a source, Inventory, new Connections page, legacy-mode fixes) is built as a release candidate. 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
 qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
 for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
@@ -189,13 +189,24 @@ Lab checks for 0.9.13 (with the 0.9.12 checks above, before push):
 - GitHub Actions: publish the release with the tar.gz attached first; the workflow attaches the OVA and qcow2 (or
   build them by hand as before if it fails: disk space or the 2 GiB asset limit).
 
+## 0.9.15 lab checks
+
+- Settings: the 0.9.14 state on the lab worker comes up with its VME as the first VME Manager and the HVM hosts under it.
+- Connections: Test on a source, a VME Manager and an HVM host keeps its result; a failed test shows the reason.
+- A second VME Manager (nested is fine) with its own HVM host; New migration to it; Toolkit, VME agents on it.
+- VME to VME: one instance with two disks from the nested VME to the main one. Check that VME's stop shuts the guest
+  down, the copy speed over SSH, and that `GET /api/instances` gives vCPU, RAM and volumes (fields marked VERIFY).
+- Windows 2008 R2 again: no Startup Repair after the first start; the job log line "VME's record of the devices" (send it).
+- Instance name that already exists: the job stops at preflight before the convert.
+
 ## Plan (agreed with Azzam, 2026-12-23)
 
 | Version | Content | Lab |
 |---|---|---|
-| 0.9.14 (RC) | New look, Overview, Copy and Download log, legacy-mode fixes | One more check: stop and start the 2008 R2 instance from VME Manager (does it stay on SATA?), the new UI, then push and release |
-| 0.9.15 | Legacy mode: `bootstatuspolicy IgnoreAllFailures` set on the converted disk, create the instance stopped if the VME API allows it, use a SATA controller in VME itself if a layout or API setting exists, name the HVM host that could not be checked and why, hold the job at preflight when a node's host key changed. New Connections page (Sources and Targets, one Add connection, saved test results). Several VME Managers (HVM hosts per VME, wizard picks the VME, job records it). Inventory page (VMs of every source, Migrate selected). VME to VME source (cold). Instance name checked in VME at preflight | Two VME Managers (one may be nested) |
-| 0.9.16 | DESIGN.md leftovers: appliance console colours, wizard side summary on every step, one card per tool in Toolkit, countdown in the disconnected banner | Light |
+| 0.9.14 | Released 2026-12-23 | Done |
+| 0.9.15 (RC, merged 0.9.15 to 0.9.17) | Done in code: `bootstatuspolicy IgnoreAllFailures` on the converted disk, the unreachable HVM host named, legacy jobs held at preflight while a node does not answer, new Connections page with saved test results, several VME Managers, Inventory, VME to VME (cold), instance name checked at preflight, VME's device record in the job log. Not done: the instance created with a SATA controller and an e1000 NIC through the API (the field names are not known yet; the device record line in the job log shows them) | See "0.9.15 lab checks" |
+| 0.9.16 | Legacy mode: instance created with SATA and e1000 through the VME API, from the 0.9.15 device record | One 2008 R2 run |
+| 0.9.17 | DESIGN.md leftovers: appliance console colours, wizard side summary on every step, one card per tool in Toolkit, countdown in the disconnected banner | Light |
 | 0.10.0 | Nutanix source (cold): Prism API v3/v4, disk access, Nutanix VirtIO drivers on Windows | Nutanix in the lab |
 | 0.11.0 | Warm migration VMware to VME: snapshot, CBT and HotAdd without VDDK (VDDK only as a fallback), disks written straight into the HVM volumes, a cutover button | vCenter and VME |
 | 0.12.0 | Warm VME to VME: libvirt disk-only snapshot | Two VME |

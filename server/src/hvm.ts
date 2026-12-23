@@ -36,7 +36,11 @@ export interface HvmHostApi {
   listDomains(): Promise<HvmDomain[]>;
   domState(name: string): Promise<string>;
   domainDisks(name: string): Promise<HvmDisk[]>;
-  imageInfo(file: string): Promise<{ format: string; virtualSize: number }>;
+  imageInfo(file: string): Promise<{ format: string; virtualSize: number; backingFile?: string }>;
+  /** BIOS or EFI, from the domain definition (an OVMF loader means EFI). */
+  domainFirmware(name: string): Promise<'BIOS' | 'EFI'>;
+  /** Copy one volume (file or block device) of a shut-off domain to a local file, byte for byte. */
+  readDisk(remoteFile: string, localFile: string, onBytes: (done: number, total: number) => void, signal: AbortSignal): Promise<number>;
   destroy(name: string): Promise<void>;
   start(name: string): Promise<void>;
   /** SATA disks and an e1000 NIC; original XML kept in ~/vm-xml/<name>.xml.bak (same place as the kit script). */
@@ -87,6 +91,11 @@ export function parseDomainDisks(xml: string): HvmDisk[] {
     });
   }
   return out;
+}
+
+/** EFI when the domain boots through a firmware loader (OVMF), BIOS otherwise. */
+export function firmwareOf(xml: string): 'BIOS' | 'EFI' {
+  return /<os\b[^>]*\bfirmware=['"]efi['"]/.test(xml) || /<loader\b[^>]*>[^<]*(OVMF|edk2|\.fd)/i.test(xml) ? 'EFI' : 'BIOS';
 }
 
 /**
@@ -256,8 +265,28 @@ export class RealHvmHost implements HvmHostApi {
       // -U: read the header even while the image is open; a running domain is refused separately.
       const r = await s.exec(`qemu-img info -U --output=json ${shq(file)}`, { sudo: true });
       if (r.code !== 0) throw new SshError(`qemu-img info ${file} failed: ${(r.err || r.out).trim()}`);
-      const j = JSON.parse(r.out) as { format: string; 'virtual-size': number };
-      return { format: j.format, virtualSize: j['virtual-size'] };
+      const j = JSON.parse(r.out) as { format: string; 'virtual-size': number; 'backing-filename'?: string };
+      return { format: j.format, virtualSize: j['virtual-size'], backingFile: j['backing-filename'] || undefined };
+    });
+  }
+
+  async domainFirmware(name: string) {
+    checkDomainName(name);
+    return this.session(async (s) => firmwareOf(await this.virsh(s, `dumpxml ${shq(name)}`)));
+  }
+
+  async readDisk(remoteFile: string, localFile: string, onBytes: (done: number, total: number) => void, signal: AbortSignal) {
+    if (!/^\/[A-Za-z0-9._+:@/ -]+$/.test(remoteFile) || remoteFile.includes('..')) throw new SshError(`"${remoteFile}" is not a volume path this tool will read.`);
+    return this.session(async (s) => {
+      await s.checkSudo();
+      const q = shq(remoteFile);
+      const sz = await s.exec(`sh -c ${shq(`if [ -b ${q} ]; then blockdev --getsize64 ${q}; else stat -Lc %s ${q}; fi`)}`, { sudo: true });
+      const total = Number(sz.out.trim());
+      if (sz.code !== 0 || !Number.isFinite(total) || total <= 0) throw new SshError(`Cannot read the size of ${remoteFile} on ${this.conn.host}: ${(sz.err || sz.out).trim()}`);
+      const r = await s.execToFile(`cat ${q}`, localFile, { sudo: true, signal, onBytes: (n) => onBytes(n, total) });
+      if (r.code !== 0) throw new SshError(`Copying ${remoteFile} from ${this.conn.host} failed: ${r.err.trim() || `exit ${r.code}`}`);
+      if (r.bytes !== total) throw new SshError(`Copying ${remoteFile} from ${this.conn.host} stopped at ${r.bytes} of ${total} bytes.`);
+      return r.bytes;
     });
   }
 

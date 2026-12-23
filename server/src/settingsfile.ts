@@ -10,7 +10,8 @@ import type { DatastoreAccess, EngineSettings, GuestAccount, HvmHost, ImportShar
 
 export interface SettingsData {
   sources: SourceConnection[];
-  vme: VmeConnection | null;
+  vme: VmeConnection | null;      // the first VME, read by 0.9.14 and earlier
+  vmes?: VmeConnection[];         // 0.9.15 and later: every VME Manager, each with id and name
   guestAccounts: GuestAccount[];
   hvmHosts: HvmHost[];
   tlsPins: Record<string, string>;
@@ -76,14 +77,18 @@ function checkData(d: SettingsData) {
   for (const s of d.sources) {
     if (!str(s.id) || !/^[A-Za-z0-9_-]+$/.test(s.id) || !['vcenter', 'esxi'].includes(s.kind) || !str(s.host) || !HOST.test(s.host) || !str(s.username) || typeof s.password !== 'string') bad('vCenter or ESXi connection');
   }
-  if (d.vme) {
-    const v = d.vme;
+  if (d.vmes !== undefined && !Array.isArray(d.vmes)) bad('VME connection list');
+  for (const v of [...(d.vme ? [d.vme] : []), ...(d.vmes ?? [])]) {
     if (!str(v.url) || !/^https:\/\//.test(v.url) || !['token', 'password'].includes(v.authMode)) bad('VME connection');
+    if (v.id !== undefined && (!str(v.id) || !/^[A-Za-z0-9_-]+$/.test(v.id))) bad('VME connection id');
+    if (v.name !== undefined && typeof v.name !== 'string') bad('VME connection name');
   }
+  if (new Set((d.vmes ?? []).map((v) => v.id)).size !== (d.vmes ?? []).length) bad('VME connection list (duplicate id)');
   for (const a of d.guestAccounts) {
     if (!str(a.id) || !/^[A-Za-z0-9_-]+$/.test(a.id) || !str(a.name) || !['windows', 'linux'].includes(a.os) || !str(a.username) || !str(a.password)) bad('guest account');
   }
   for (const h of d.hvmHosts) {
+    if (h.vmeId !== undefined && (!str(h.vmeId) || !/^[A-Za-z0-9_-]+$/.test(h.vmeId))) bad('HVM host');
     if (!str(h.id) || !/^[A-Za-z0-9_-]+$/.test(h.id) || !str(h.host) || !HOST.test(h.host) || !Number.isInteger(h.port) || h.port < 1 || h.port > 65535 || !str(h.username) || !str(h.password)) bad('HVM host');
   }
   for (const a of d.datastoreAccess) { const why = validateAccess(a); if (why) bad(`datastore read setting (${a.datastore}: ${why})`); }

@@ -350,10 +350,10 @@ function SettingsFilePanel({ jobsRunning, onChanged }: { jobsRunning: boolean; o
   };
   const doImport = async (password: string) => {
     if (!file) return;
-    const r = await api.post<{ sources: number; vme: boolean; guestAccounts: number; hvmHosts: number; from: { version: string; host: string }; exported: string }>(
+    const r = await api.post<{ sources: number; vme: boolean; vmes?: number; guestAccounts: number; hvmHosts: number; from: { version: string; host: string }; exported: string }>(
       '/api/system/settings/import', { password, filePassword: filePw, file: await file.text() });
     setMode(null);
-    setMsg({ ok: true, text: `Imported from ${r.from.host} (version ${r.from.version}, ${timeShort(r.exported)}): ${r.sources} vCenter or ESXi connection${r.sources === 1 ? '' : 's'}, ${r.vme ? 'the VME connection' : 'no VME connection'}, ${r.guestAccounts} guest account${r.guestAccounts === 1 ? '' : 's'}, ${r.hvmHosts} HVM host${r.hvmHosts === 1 ? '' : 's'}. Run Test in Connections, then Detect on the Worker page.` });
+    setMsg({ ok: true, text: `Imported from ${r.from.host} (version ${r.from.version}, ${timeShort(r.exported)}): ${r.sources} vCenter or ESXi connection${r.sources === 1 ? '' : 's'}, ${r.vmes ? `${r.vmes} VME Manager${r.vmes === 1 ? '' : 's'}` : r.vme ? 'the VME connection' : 'no VME connection'}, ${r.guestAccounts} guest account${r.guestAccounts === 1 ? '' : 's'}, ${r.hvmHosts} HVM host${r.hvmHosts === 1 ? '' : 's'}. Run Test in Connections, then Detect on the Worker page.` });
     onChanged();
   };
 

@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { api, type HvmTest, type PublicGuestAccount, type PublicHvmHost, type PublicSource, type SourceKind, type StatusInfo } from '../api';
+import {
+  api, timeShort, type ConnTest, type HvmTest, type PublicGuestAccount, type PublicHvmHost, type PublicSource, type PublicVme, type SourceKind, type StatusInfo,
+} from '../api';
 import { HelpButton } from '../help';
 import { Dialog, Empty, Field, Loading, Notice, Segmented, Tag } from '../ui';
 import { PasswordConfirm } from './System';
 import { PageHead } from './Wizard';
 
-type Editing = { kind: SourceKind; source?: PublicSource } | null;
 interface ChangedCert { host: string; port: number; was: string; now: string; at: string }
 
 /** Self-signed certificates that differ from the one pinned on first contact: connections to these hosts are refused. */
@@ -42,70 +43,271 @@ function ChangedCerts() {
   );
 }
 
+type AddKind = 'vcenter' | 'esxi' | 'vme' | 'hvm';
+
+/** Connections whose last test failed: the nav badge counts these. */
+export function failingTests(status: StatusInfo | null) {
+  if (!status) return 0;
+  const tests = [...status.connections.sources.map((s) => s.lastTest), ...(status.connections.vmes ?? []).map((v) => v.lastTest), ...(status.hvmHosts ?? []).map((h) => h.lastTest)];
+  return tests.filter((t) => t && !t.ok).length;
+}
+
+/** The result of the last Test, kept by the server: chip, time, and the reason when it failed. */
+function LastTest({ t }: { t?: ConnTest }) {
+  if (!t) return <Tag tone="skipped">Not tested</Tag>;
+  return (
+    <span className="last-test">
+      <Tag tone={t.ok ? 'ok' : 'bad'}>{t.ok ? 'Passed' : 'Failed'}</Tag>
+      <span className="small muted">{timeShort(t.at)}</span>
+      {!t.ok && <span className="small bad-text last-test-why">{t.message}</span>}
+    </span>
+  );
+}
+
+/** Test button for one saved connection; the result is stored on the server and shown by LastTest after a refresh. */
+function TestButton({ url, label, onDone, onResult }: { url: string; label: string; onDone: () => void; onResult?: (r: unknown, err?: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <button type="button" className="btn small" disabled={busy} aria-label={`Test ${label}`} onClick={async () => {
+      setBusy(true);
+      // The request is made first: an optional call would skip evaluating its argument when there is no onResult.
+      try { const r = await api.post(url); onResult?.(r); } catch (e) { onResult?.(null, (e as Error).message); }
+      finally { setBusy(false); onDone(); }
+    }}>{busy ? 'Testing...' : 'Test'}</button>
+  );
+}
+
 export function Connections({ status, onSaved }: { status: StatusInfo | null; onSaved: () => void }) {
-  const [editing, setEditing] = useState<Editing>(null);
-  const [removing, setRemoving] = useState<PublicSource | null>(null);
-  const sources = status?.connections.sources ?? [];
+  const [adding, setAdding] = useState<AddKind | 'pick' | null>(null);
+  const [addHostFor, setAddHostFor] = useState<string | undefined>(undefined);
+  const vmes = status?.connections.vmes ?? [];
+
+  const startAdd = (k: AddKind | 'pick', vmeId?: string) => { setAddHostFor(vmeId); setAdding(k); };
+  const close = () => setAdding(null);
+  const saved = () => { setAdding(null); onSaved(); };
 
   return (
     <>
-      <PageHead title="Connections" lead="The VMware sources VMs are read from, and the VME Manager where instances are created." />
+      <PageHead
+        title="Connections"
+        lead="Where VMs are read from, the VME Managers instances are created in, and the logins the checks use."
+        actions={status ? <button type="button" className="btn primary" onClick={() => startAdd('pick')}>Add connection</button> : undefined}
+      />
       {!status && <Loading>Loading connections...</Loading>}
       <ChangedCerts />
 
-      {status && (
-        <section className="panel" aria-labelledby="src-title">
-          <div className="panel-head">
-            <h2 className="panel-title" id="src-title">VMware sources</h2>
-            <div className="actions">
-              <button type="button" className="btn small" onClick={() => setEditing({ kind: 'vcenter' })}>Add vCenter</button>
-              <button type="button" className="btn small" onClick={() => setEditing({ kind: 'esxi' })}>Add ESXi host</button>
-            </div>
-          </div>
-          <p className="muted small">
-            vCenter for inventory and HotAdd. An ESXi host for VMs on standalone hosts, or to read data straight from the host instead of through vCenter.
-          </p>
-          {sources.length === 0 ? (
-            <Empty title="No sources yet">Add a vCenter, or an ESXi host if the VMs are not managed by vCenter.</Empty>
-          ) : (
-            <div className="table-wrap">
-              <table className="grid">
-                <thead><tr><th>Type</th><th>Host</th><th>User</th><th>Name in vCenter</th><th>Worker</th><th aria-label="Actions" /></tr></thead>
-                <tbody>
-                  {sources.map((s) => {
-                    const w = status.workers.find((x) => x.sourceId === s.id);
-                    return (
-                      <tr key={s.id}>
-                        <td><Tag tone="plain">{s.kind === 'esxi' ? 'ESXi' : 'vCenter'}</Tag></td>
-                        <td className="mono">{s.host}</td>
-                        <td className="mono small">{s.username}</td>
-                        <td className="mono small">{s.kind === 'esxi' ? s.hostAlias ?? '' : ''}</td>
-                        <td className="small">{w ? <>VM <span className="mono">{w.name}</span></> : <span className="muted">not detected</span>}</td>
-                        <td className="row-actions">
-                          <button type="button" className="btn small quiet" onClick={() => setEditing({ kind: s.kind, source: s })}>Edit</button>
-                          <button type="button" className="btn small quiet" onClick={() => setRemoving(s)}>Remove</button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      )}
-
-      {status && <VmeForm status={status} onSaved={onSaved} />}
-
+      {status && <Sources status={status} onSaved={onSaved} onAdd={() => startAdd('pick')} />}
+      {status && <Targets status={status} onSaved={onSaved} onAddVme={() => startAdd('vme')} onAddHost={(vmeId) => startAdd('hvm', vmeId)} />}
       {status && <GuestAccounts accounts={status.guestAccounts} onSaved={onSaved} />}
-
-      {status && <HvmHosts hosts={status.hvmHosts ?? []} onSaved={onSaved} />}
-
       {status && <ForgetCredentials onDone={onSaved} />}
 
+      {adding === 'pick' && <AddPicker onClose={close} onPick={(k) => startAdd(k)} hasVme={vmes.length > 0} />}
+      {(adding === 'vcenter' || adding === 'esxi') && <SourceDialog editing={{ kind: adding }} onClose={close} onSaved={saved} />}
+      {adding === 'vme' && <VmeDialog vme={null} onClose={close} onSaved={saved} />}
+      {adding === 'hvm' && <HvmHostDialog host={null} vmes={vmes} presetVme={addHostFor} onClose={close} onChanged={onSaved} />}
+    </>
+  );
+}
+
+/** One "Add connection" entry point: pick what to add, then its form. */
+function AddPicker({ onClose, onPick, hasVme }: { onClose: () => void; onPick: (k: AddKind) => void; hasVme: boolean }) {
+  const [kind, setKind] = useState<AddKind>('vcenter');
+  const options: Array<{ k: AddKind; title: string; body: string; off?: string }> = [
+    { k: 'vcenter', title: 'vCenter', body: 'Source. Inventory, HotAdd and the guest precheck through VMware Tools.' },
+    { k: 'esxi', title: 'ESXi host', body: 'Source. VMs on a standalone host, or reading disks straight from a host instead of through vCenter.' },
+    { k: 'vme', title: 'VME Manager', body: 'Target, where instances are created. It can also be read as a source (VME to VME).' },
+    { k: 'hvm', title: 'HVM host (SSH)', body: 'A node of a VME cluster. Needed for data disks, SLES 11, Windows legacy mode and reading VME instances.', off: hasVme ? undefined : 'Add the VME Manager of that cluster first.' },
+  ];
+  return (
+    <Dialog title="Add connection" onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); onPick(kind); }}>
+        <fieldset className="choices">
+          <legend className="sr-only">What to add</legend>
+          {options.map((o) => (
+            <label key={o.k} className={`choice${kind === o.k ? ' on' : ''}${o.off ? ' off' : ''}`}>
+              <input type="radio" name="add-kind" value={o.k} checked={kind === o.k} disabled={!!o.off} onChange={() => setKind(o.k)} />
+              <span className="choice-text">
+                <span className="choice-title">{o.title}</span>
+                <span className="choice-body">{o.body}</span>
+                {o.off && <span className="choice-off">{o.off}</span>}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <div className="actions">
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn primary">Continue</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+type Editing = { kind: Exclude<SourceKind, 'vme'>; source?: PublicSource } | null;
+
+function Sources({ status, onSaved, onAdd }: { status: StatusInfo; onSaved: () => void; onAdd: () => void }) {
+  const [editing, setEditing] = useState<Editing>(null);
+  const [removing, setRemoving] = useState<PublicSource | null>(null);
+  const sources = status.connections.sources;
+  const vmes = status.connections.vmes ?? [];
+  return (
+    <section className="panel" aria-labelledby="src-title">
+      <div className="panel-head">
+        <h2 className="panel-title" id="src-title">Sources</h2>
+      </div>
+      <p className="muted small">
+        VMware endpoints VMs are read from. {vmes.length ? `The VME Manager${vmes.length > 1 ? 's' : ''} under Targets can be read as a source too, and ` : ''}OVA, OVF and VMDK files come from the <a href="#/import">import library</a>.
+      </p>
+      {sources.length === 0 ? (
+        <Empty title="No VMware source yet" action={<button type="button" className="btn small" onClick={onAdd}>Add connection</button>}>
+          Add a vCenter, or an ESXi host if the VMs are not managed by vCenter.
+        </Empty>
+      ) : (
+        <div className="table-wrap">
+          <table className="grid">
+            <thead><tr><th>Host</th><th>Kind</th><th>User</th><th>Worker</th><th>Last test</th><th aria-label="Actions" /></tr></thead>
+            <tbody>
+              {sources.map((s) => {
+                const w = status.workers.find((x) => x.sourceId === s.id);
+                return (
+                  <tr key={s.id}>
+                    <td className="mono">{s.host}{s.kind === 'esxi' && s.hostAlias ? <span className="block small muted">in vCenter: {s.hostAlias}</span> : null}</td>
+                    <td><Tag tone="plain">{s.kind === 'esxi' ? 'ESXi' : 'vCenter'}</Tag></td>
+                    <td className="mono small">{s.username}</td>
+                    <td className="small">{w ? <>VM <span className="mono">{w.name}</span></> : <span className="muted">not detected</span>}</td>
+                    <td><LastTest t={s.lastTest} /></td>
+                    <td className="row-actions">
+                      <TestButton url={`/api/sources/${s.id}/test`} label={s.host} onDone={onSaved} />
+                      <button type="button" className="btn small quiet" onClick={() => setEditing({ kind: s.kind === 'esxi' ? 'esxi' : 'vcenter', source: s })}>Edit</button>
+                      <button type="button" className="btn small quiet" onClick={() => setRemoving(s)}>Remove</button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
       {editing && <SourceDialog editing={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onSaved(); }} />}
       {removing && <RemoveDialog source={removing} onClose={() => setRemoving(null)} onDone={() => { setRemoving(null); onSaved(); }} />}
-    </>
+    </section>
+  );
+}
+
+/** Each VME Manager with the HVM nodes of its cluster: a node always belongs to one Manager. */
+function Targets({ status, onSaved, onAddVme, onAddHost }: { status: StatusInfo; onSaved: () => void; onAddVme: () => void; onAddHost: (vmeId: string) => void }) {
+  const vmes = status.connections.vmes ?? [];
+  const hosts = status.hvmHosts ?? [];
+  const [editing, setEditing] = useState<PublicVme | null>(null);
+  const [removing, setRemoving] = useState<PublicVme | null>(null);
+  const [removeErr, setRemoveErr] = useState('');
+  return (
+    <section className="panel" aria-labelledby="tgt-title">
+      <div className="panel-head">
+        <h2 className="panel-title with-help" id="tgt-title">Targets: VME Managers <HelpButton topic="multidisk" label="HVM hosts and multi-disk VMs" /></h2>
+        <button type="button" className="btn small" onClick={onAddVme}>Add VME Manager</button>
+      </div>
+      <p className="muted small">
+        Instances are created in the VME Manager picked in New migration. Its HVM hosts are the cluster nodes the worker reaches over SSH: needed for data disks,
+        SLES 11, Windows legacy mode and for reading VME instances as a source. Add every node, because VME may start an instance on any of them.
+      </p>
+      {vmes.length === 0 && (
+        <Empty title="No VME Manager yet" action={<button type="button" className="btn small" onClick={onAddVme}>Add VME Manager</button>}>
+          New migration needs one VME Manager to create the instances in.
+        </Empty>
+      )}
+      {vmes.map((v, i) => {
+        const mine = hosts.filter((h) => h.vmeId === v.id);
+        return (
+          <article key={v.id} className="target" aria-labelledby={`vme-${v.id}`}>
+            <div className="target-head">
+              <div>
+                <h3 className="target-name" id={`vme-${v.id}`}>{v.name}{i === 0 && vmes.length > 1 ? <span className="small muted"> (default for older jobs)</span> : null}</h3>
+                <p className="mono small">{v.url}</p>
+                <p className="small muted">{v.authMode === 'token' ? 'API token' : `User ${v.username ?? ''}`}{v.hasSecret ? '' : ', no token or password saved'}</p>
+              </div>
+              <div className="target-side">
+                <LastTest t={v.lastTest} />
+                <div className="row-actions">
+                  <TestButton url={`/api/vmes/${v.id}/test`} label={v.name} onDone={onSaved} />
+                  <button type="button" className="btn small quiet" onClick={() => setEditing(v)}>Edit</button>
+                  <button type="button" className="btn small quiet" onClick={() => { setRemoveErr(''); setRemoving(v); }}>Remove</button>
+                </div>
+              </div>
+            </div>
+            <HvmHosts vme={v} vmes={vmes} hosts={mine} onSaved={onSaved} onAdd={() => onAddHost(v.id)} />
+          </article>
+        );
+      })}
+      {editing && <VmeDialog vme={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onSaved(); }} />}
+      {removing && (
+        <Dialog title={`Remove ${removing.name}?`} onClose={() => setRemoving(null)}>
+          <p>The token or password for <span className="mono">{removing.url}</span> is deleted from the worker. Old jobs stay listed; Retry stops working for jobs that ran against it.</p>
+          {removeErr && <Notice tone="bad">{removeErr}</Notice>}
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setRemoving(null)}>Cancel</button>
+            <button type="button" className="btn danger" onClick={async () => {
+              try { await api.del(`/api/vmes/${removing.id}`); setRemoving(null); onSaved(); } catch (x) { setRemoveErr((x as Error).message); }
+            }}>Remove VME Manager</button>
+          </div>
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+function VmeDialog({ vme, onClose, onSaved }: { vme: PublicVme | null; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState(vme?.name ?? '');
+  const [url, setUrl] = useState(vme?.url ?? '');
+  const [authMode, setAuthMode] = useState<'token' | 'password'>(vme?.authMode ?? 'token');
+  const [token, setToken] = useState('');
+  const [username, setUsername] = useState(vme?.username ?? '');
+  const [password, setPassword] = useState('');
+  const [selfSigned, setSelfSigned] = useState(vme?.allowSelfSigned ?? true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const hasSecret = !!vme?.hasSecret && vme.authMode === authMode && vme.url === url;
+  return (
+    <Dialog title={vme ? `Edit ${vme.name}` : 'Add VME Manager'} onClose={onClose}>
+      <form onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true); setErr('');
+        try {
+          await api.put(`/api/vmes/${vme?.id ?? 'new'}`, { name, url, authMode, token, username, password, allowSelfSigned: selfSigned });
+          onSaved();
+        } catch (x) { setErr((x as Error).message); }
+        finally { setBusy(false); }
+      }}>
+        <Field label="Name" hint="How this Manager is called in New migration and the job list, for example VME DC or VME DRC. Empty: the host name.">
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} autoComplete="off" placeholder="VME DC" />
+        </Field>
+        <Field label="VME Manager URL">
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://vme-manager.client.local" required autoComplete="off" />
+        </Field>
+        <Segmented label="Sign-in method" value={authMode} onChange={setAuthMode} options={[['token', 'API token'], ['password', 'Username and password']]} />
+        {authMode === 'token' ? (
+          <Field label="Access token" hint="Create one in VME Manager under User Settings, API Access.">
+            <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off"
+              placeholder={hasSecret ? 'Saved. Type to replace.' : ''} required={!hasSecret} />
+          </Field>
+        ) : (
+          <div className="form-grid two">
+            <Field label="Username"><input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" required /></Field>
+            <Field label="Password">
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password"
+                placeholder={hasSecret ? 'Saved. Type to replace.' : ''} required={!hasSecret} />
+            </Field>
+          </div>
+        )}
+        <label className="check"><input type="checkbox" checked={selfSigned} onChange={(e) => setSelfSigned(e.target.checked)} /> Allow self-signed certificates</label>
+        {selfSigned && <p className="field-hint">The certificate seen on the first connection is remembered. If it changes later, Nodelift stops and asks you to trust the new one.</p>}
+        {err && <Notice tone="bad" title="Not saved">{err}</Notice>}
+        <div className="actions">
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn primary" disabled={busy}>{busy ? 'Testing connection...' : 'Test and save'}</button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -180,67 +382,6 @@ function RemoveDialog({ source, onClose, onDone }: { source: PublicSource; onClo
         }}>{busy ? 'Removing...' : 'Remove connection'}</button>
       </div>
     </Dialog>
-  );
-}
-
-function VmeForm({ status, onSaved }: { status: StatusInfo; onSaved: () => void }) {
-  const saved = status.connections.vme;
-  const [url, setUrl] = useState('');
-  const [authMode, setAuthMode] = useState<'token' | 'password'>('token');
-  const [token, setToken] = useState('');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [selfSigned, setSelfSigned] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-
-  useEffect(() => {
-    if (saved) { setUrl(saved.url); setAuthMode(saved.authMode); setUsername(saved.username ?? ''); setSelfSigned(saved.allowSelfSigned); }
-  }, [saved?.url, saved?.authMode, saved?.username, saved?.allowSelfSigned]);
-
-  const hasSecret = !!saved?.hasSecret && saved.authMode === authMode;
-
-  return (
-    <section className="panel" aria-labelledby="vme-title">
-      <div className="panel-head">
-        <h2 className="panel-title" id="vme-title">Destination: HPE VME Manager</h2>
-        {saved ? <Tag tone="ok">Saved</Tag> : <Tag tone="warn">Not set</Tag>}
-      </div>
-      <form className="narrow" onSubmit={async (e) => {
-        e.preventDefault();
-        setBusy(true); setMsg(null);
-        try {
-          const r = await api.put<{ message: string }>('/api/connections/vme', { url, authMode, token, username, password, allowSelfSigned: selfSigned });
-          setMsg({ ok: true, text: r.message }); setToken(''); setPassword(''); onSaved();
-        } catch (x) { setMsg({ ok: false, text: (x as Error).message }); }
-        finally { setBusy(false); }
-      }}>
-        <Field label="VME Manager URL">
-          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://vme-manager.client.local" required />
-        </Field>
-        <Segmented label="Sign-in method" value={authMode} onChange={setAuthMode} options={[['token', 'API token'], ['password', 'Username and password']]} />
-        {authMode === 'token' ? (
-          <Field label="Access token" hint="Create one in VME Manager under User Settings, API Access.">
-            <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off"
-              placeholder={hasSecret ? 'Saved. Type to replace.' : ''} required={!hasSecret} />
-          </Field>
-        ) : (
-          <div className="form-grid two">
-            <Field label="Username"><input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" required /></Field>
-            <Field label="Password">
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password"
-                placeholder={hasSecret ? 'Saved. Type to replace.' : ''} required={!hasSecret} />
-            </Field>
-          </div>
-        )}
-        <label className="check"><input type="checkbox" checked={selfSigned} onChange={(e) => setSelfSigned(e.target.checked)} /> Allow self-signed certificates</label>
-        {selfSigned && <p className="field-hint">The certificate seen on the first connection is remembered. If it changes later, Nodelift stops and asks you to trust the new one.</p>}
-        {msg && <Notice tone={msg.ok ? 'ok' : 'bad'} role="status">{msg.text}</Notice>}
-        <div className="actions start">
-          <button className="btn primary" disabled={busy}>{busy ? 'Testing connection...' : 'Test and save'}</button>
-        </div>
-      </form>
-    </section>
   );
 }
 
@@ -354,38 +495,30 @@ function TestSummary({ t }: { t: HvmTest }) {
   );
 }
 
-function HvmHosts({ hosts, onSaved }: { hosts: PublicHvmHost[]; onSaved: () => void }) {
-  const [editing, setEditing] = useState<PublicHvmHost | 'new' | null>(null);
+function HvmHosts({ vme, vmes, hosts, onSaved, onAdd }: { vme: PublicVme; vmes: PublicVme[]; hosts: PublicHvmHost[]; onSaved: () => void; onAdd: () => void }) {
+  const [editing, setEditing] = useState<PublicHvmHost | null>(null);
   const [removing, setRemoving] = useState<PublicHvmHost | null>(null);
-  const [tests, setTests] = useState<Record<string, { busy?: boolean; t?: HvmTest; err?: string }>>({});
-  const test = async (h: PublicHvmHost) => {
-    setTests((x) => ({ ...x, [h.id]: { busy: true } }));
-    try { const t = await api.post<HvmTest>(`/api/hvm-hosts/${h.id}/test`); setTests((x) => ({ ...x, [h.id]: { t } })); }
-    catch (e) { setTests((x) => ({ ...x, [h.id]: { err: (e as Error).message } })); }
-  };
-  const shown = hosts.filter((h) => tests[h.id] && !tests[h.id].busy);
+  const [results, setResults] = useState<Record<string, { t?: HvmTest; err?: string }>>({});
   return (
-    <section className="panel" aria-labelledby="hvm-title">
-      <div className="panel-head">
-        <h2 className="panel-title with-help" id="hvm-title">HVM hosts (SSH) <HelpButton topic="multidisk" label="Multi-disk VMs" /></h2>
-        <button type="button" className="btn small" onClick={() => setEditing('new')}>Add host</button>
+    <div className="target-hosts">
+      <div className="target-hosts-head">
+        <h4 className="small strong">HVM hosts of {vme.name}</h4>
+        <button type="button" className="btn small" onClick={onAdd}>Add HVM host</button>
       </div>
-      <p className="muted small">
-        VME cluster nodes the worker reaches over SSH. Needed for VMs with more than one disk (the data disks are written into the instance's
-        volumes there) and for SLES 11 (SATA disks and an e1000 NIC). Use root, or a user with sudo. SSH port forwarding must be allowed, which is the sshd default.
-      </p>
-      {hosts.length === 0 ? <p className="muted">No HVM host yet. Single-disk migrations do not need one.</p> : (
+      {hosts.length === 0 ? <p className="muted small">No node saved. Single-disk VMware migrations do not need one; everything listed above does.</p> : (
         <div className="table-wrap">
           <table className="grid">
-            <thead><tr><th>Host</th><th>User</th><th>Host key</th><th aria-label="Actions" /></tr></thead>
+            <thead><tr><th>Host</th><th>User</th><th>Host key</th><th>Last test</th><th aria-label="Actions" /></tr></thead>
             <tbody>
               {hosts.map((h) => (
                 <tr key={h.id}>
                   <td className="mono">{h.host}{h.port !== 22 ? `:${h.port}` : ''}</td>
                   <td className="mono small">{h.username}</td>
                   <td className="mono small hostkey" title={h.fingerprint}>{h.fingerprint ? h.fingerprint.slice(0, 22) + '...' : <span className="muted">not pinned yet</span>}</td>
+                  <td><LastTest t={h.lastTest} /></td>
                   <td className="row-actions">
-                    <button type="button" className="btn small" disabled={tests[h.id]?.busy} onClick={() => test(h)}>{tests[h.id]?.busy ? 'Testing...' : 'Test'}</button>
+                    <TestButton url={`/api/hvm-hosts/${h.id}/test`} label={h.host} onDone={onSaved}
+                      onResult={(r, err) => setResults((x) => ({ ...x, [h.id]: err ? { err } : { t: r as HvmTest } }))} />
                     <button type="button" className="btn small quiet" onClick={() => setEditing(h)}>Edit</button>
                     <button type="button" className="btn small quiet" onClick={() => setRemoving(h)}>Remove</button>
                   </td>
@@ -395,30 +528,33 @@ function HvmHosts({ hosts, onSaved }: { hosts: PublicHvmHost[]; onSaved: () => v
           </table>
         </div>
       )}
-      {shown.map((h) => {
-        const r = tests[h.id];
+      {hosts.filter((h) => results[h.id]).map((h) => {
+        const r = results[h.id];
         const ok = r.t && !r.t.problems.length;
+        const keyChanged = !!r.err && /host key/i.test(r.err);
         return (
           <Notice key={h.id} tone={ok ? 'ok' : 'bad'} title={`${h.host}: ${ok ? 'ready' : 'not ready'}`}>
-            {r.t ? <TestSummary t={r.t} /> : r.err}
+            {r.t ? <TestSummary t={r.t} /> : <p>{r.err}</p>}
+            {keyChanged && <p className="small">If the node was reinstalled, open Edit and choose "Forget the pinned key and connect again". Otherwise treat it as a possible interception.</p>}
           </Notice>
         );
       })}
-      {editing && <HvmHostDialog host={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onChanged={onSaved} />}
+      {editing && <HvmHostDialog host={editing} vmes={vmes} onClose={() => setEditing(null)} onChanged={onSaved} />}
       {removing && (
         <Dialog title={`Remove ${removing.host}?`} onClose={() => setRemoving(null)}>
-          <p>The SSH password for this host is deleted from the worker. Jobs with data disks or SLES 11 need another saved host on the same cluster.</p>
+          <p>The SSH password for this host is deleted from the worker. Jobs that need an HVM host use the other saved nodes of {vme.name}.</p>
           <div className="actions">
             <button type="button" className="btn" onClick={() => setRemoving(null)}>Cancel</button>
             <button type="button" className="btn danger" onClick={async () => { await api.del(`/api/hvm-hosts/${removing.id}`).catch(() => {}); setRemoving(null); onSaved(); }}>Remove host</button>
           </div>
         </Dialog>
       )}
-    </section>
+    </div>
   );
 }
 
-function HvmHostDialog({ host, onClose, onChanged }: { host: PublicHvmHost | null; onClose: () => void; onChanged: () => void }) {
+function HvmHostDialog({ host, vmes, presetVme, onClose, onChanged }: { host: PublicHvmHost | null; vmes: PublicVme[]; presetVme?: string; onClose: () => void; onChanged: () => void }) {
+  const [vmeId, setVmeId] = useState(host?.vmeId ?? presetVme ?? vmes[0]?.id ?? '');
   const [addr, setAddr] = useState(host?.host ?? '');
   const [port, setPort] = useState(String(host?.port ?? 22));
   const [username, setUsername] = useState(host?.username ?? 'root');
@@ -430,7 +566,7 @@ function HvmHostDialog({ host, onClose, onChanged }: { host: PublicHvmHost | nul
   const save = async () => {
     setBusy(true); setErr(''); setResult(null);
     try {
-      const r = await api.put<{ test: HvmTest }>(`/api/hvm-hosts/${host?.id ?? 'new'}`, { host: addr, port: Number(port) || 22, username, password });
+      const r = await api.put<{ test: HvmTest }>(`/api/hvm-hosts/${host?.id ?? 'new'}`, { host: addr, port: Number(port) || 22, username, password, vmeId });
       setResult(r.test);
       onChanged();
     } catch (x) { setErr((x as Error).message); }
@@ -440,6 +576,13 @@ function HvmHostDialog({ host, onClose, onChanged }: { host: PublicHvmHost | nul
     <Dialog title={host ? `Edit ${host.host}` : 'Add HVM host'} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <p className="muted small">A node of the VME cluster (the machine that runs virsh), not a VM. The host key is pinned at the first login; a changed key is refused.</p>
+        {vmes.length > 1 ? (
+          <Field label="VME Manager of this node's cluster">
+            <select value={vmeId} onChange={(e) => setVmeId(e.target.value)} required>
+              {vmes.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+          </Field>
+        ) : vmes[0] ? <p className="small">Cluster of <span className="strong">{vmes[0].name}</span>.</p> : null}
         <div className="form-grid two">
           <Field label="Host (IP or name)"><input value={addr} onChange={(e) => setAddr(e.target.value)} placeholder="10.12.135.31" required autoComplete="off" /></Field>
           <Field label="SSH port"><input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" required /></Field>
@@ -483,8 +626,8 @@ function ForgetCredentials({ onDone }: { onDone: () => void }) {
   const go = async () => {
     setBusy(true); setErr('');
     try {
-      const n = await api.post<{ sources: number; guest: number; hvm: number; vme: boolean }>('/api/credentials/forget', { password: typed });
-      setDone(`Removed: ${n.sources} source password(s), ${n.vme ? 'the VME token or password, ' : ''}${n.guest} guest account(s), ${n.hvm} HVM host(s).`);
+      const n = await api.post<{ sources: number; guest: number; hvm: number; vmes: number }>('/api/credentials/forget', { password: typed });
+      setDone(`Removed: ${n.sources} source password(s), ${n.vmes} VME token(s) or password(s), ${n.guest} guest account(s), ${n.hvm} HVM host(s).`);
       setOpen(false); setTyped(''); onDone();
     } catch (x) { setErr((x as Error).message); }
     finally { setBusy(false); }
@@ -492,7 +635,7 @@ function ForgetCredentials({ onDone }: { onDone: () => void }) {
   return (
     <section className="panel danger-zone" aria-labelledby="forget-title">
       <h2 className="panel-title" id="forget-title">End of the project</h2>
-      <p className="small">Removes every saved password and token: vCenter and ESXi passwords, the VME token or password, guest accounts and HVM hosts. Host names and the job history stay. Do this before the worker is handed over or archived.</p>
+      <p className="small">Removes every saved password and token: vCenter and ESXi passwords, VME tokens and passwords, guest accounts and HVM hosts. Host names and the job history stay. Do this before the worker is handed over or archived.</p>
       {done && <Notice tone="ok" role="status">{done}</Notice>}
       <button type="button" className="btn small danger" onClick={() => { setOpen(true); setErr(''); }}>Remove all saved credentials</button>
       {open && (

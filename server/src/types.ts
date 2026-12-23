@@ -1,6 +1,7 @@
 // Shared domain types. The web app keeps a copy of the API-facing ones in web/src/types.ts.
 
-export type SourceKind = 'vcenter' | 'esxi';
+// 'vme': a saved VME Manager read as a source (VME to VME, cold). Its id is "vme:<VME connection id>" and it is never stored as a source.
+export type SourceKind = 'vcenter' | 'esxi' | 'vme';
 
 /** A VMware endpoint VMs are migrated from: a vCenter, or a standalone/managed ESXi host. */
 export interface SourceConnection {
@@ -18,6 +19,8 @@ export interface SourceConnection {
 export type VCenterConnection = Omit<SourceConnection, 'id' | 'kind'>;
 
 export interface VmeConnection {
+  id?: string;            // set by the store; the first VME saved before 0.9.15 becomes "vme"
+  name?: string;          // label in the UI, e.g. "VME DC"
   url: string;            // https://vme-manager.example.local
   authMode: 'token' | 'password';
   token?: string;         // API access token from VME Manager (User Settings > API Access)
@@ -132,6 +135,7 @@ export interface TargetSpec {
   planId: number;            // 0 = pick automatically (source/custom sizing)
   sizing: SizingSpec;
   datastoreId: number | 'auto';
+  vmeId?: string;            // VME Manager the instance is created in; missing on jobs before 0.9.15 = the first saved VME
   // vCenter networkId -> VME network id
   networkMap: Record<string, number | string>;
   // Name of the config key that carries the virtual image id in POST /api/instances.
@@ -148,7 +152,8 @@ export interface TargetSpec {
  */
 export type TransferMode = 'auto' | 'hotadd' | 'stream' | 'export';
 // 'file': an imported OVA, OVF or VMDK, read in place from the import library.
-export type ResolvedTransfer = 'hotadd' | 'stream' | 'export' | 'mount' | 'file';
+// 'ssh': a VME instance's disks copied from its HVM node over SSH (VME as a source).
+export type ResolvedTransfer = 'hotadd' | 'stream' | 'export' | 'mount' | 'file' | 'ssh';
 
 /** Where the qcow2 (and the raw copy for export) is written. */
 export type WorkTarget = 'auto' | 'folder' | 'tempdisk';
@@ -222,7 +227,11 @@ export interface HvmHost {
   port: number;
   username: string;           // root, or a user with sudo
   password: string;           // stored encrypted at rest
+  vmeId?: string;             // VME Manager whose cluster this node belongs to; missing = the first saved VME
 }
+
+/** Result of the last Test (or Test and save) of a connection, kept so the Connections page can show it later. */
+export interface ConnTest { at: string; ok: boolean; message: string }
 
 /** SSH host keys pinned on first use, keyed by "host:port". */
 export type KnownHosts = Record<string, { fingerprint: string; firstSeen: string }>;
@@ -292,6 +301,7 @@ export interface MigrationJob {
     kit?: { kit: string; virtio: string }; // kit and virtio-win versions active when the job ran
     legacyPrep?: GuestPrecheckResult; // vme-linux-legacy before phase, Linux VMs
     hvmHost?: string;                 // HVM node the instance was found on
+    sourceHost?: string;              // VME source: HVM node the source instance's disks were read from
     domain?: string;                  // libvirt domain name on that node
     dataDisks?: Array<{ index: number; sizeBytes: number; target?: string; file?: string; written?: boolean }>;
     slesConverted?: boolean;
@@ -375,7 +385,7 @@ export interface TransferPlan {
   workTarget: 'folder' | 'tempdisk' | null;
   readFrom: string;           // host name the data comes from
   needBytes: number;          // space needed in the work location (upper bound)
-  available: Record<'hotadd' | 'stream' | 'export' | 'mount', { ok: boolean; reason: string }> & { file?: { ok: boolean; reason: string } };
+  available: Record<'hotadd' | 'stream' | 'export' | 'mount', { ok: boolean; reason: string }> & { file?: { ok: boolean; reason: string }; ssh?: { ok: boolean; reason: string } };
   tempdisk: { ok: boolean; reason: string };
   folder: { ok: boolean; reason: string; freeBytes?: number };
   space?: SpaceCheck[];       // free space where the job writes, checked before it starts

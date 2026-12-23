@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/out"
-          sudo chown "$(id -u):$(id -g)" ./*
+          sudo chown "$(id -u):$(id -g)" . ./*
           mv SHA256SUMS "nodelift-$VERSION-appliance.sha256"
           # GitHub refuses release assets of 2 GiB or more.
           for f in "nodelift-$VERSION.ova" "nodelift-$VERSION.qcow2"; do

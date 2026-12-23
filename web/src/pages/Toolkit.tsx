@@ -4,24 +4,24 @@ import { HelpButton } from '../help';
 import { Dialog, Empty, Field, Loading, Notice, Segmented, Tag, type Tone } from '../ui';
 import { PageHead } from './Wizard';
 
-type Tab = 'disks' | 'legacy' | 'sles' | 'agent';
+type Tab = 'precheck' | 'disks' | 'legacy' | 'sles' | 'agent';
 type GuestScript = 'disks' | 'legacy';
 
 const KIND_LABEL: Record<ToolkitRun['kind'], string> = {
-  'disks-before': 'Multi-disk, before', 'disks-after': 'Multi-disk, after',
+  'precheck-before': 'Precheck by address', 'disks-before': 'Multi-disk, before', 'disks-after': 'Multi-disk, after',
   'legacy-before': 'Older Linux, before', 'legacy-after': 'Older Linux, after', sles: 'SLES 11 convert', agent: 'VME agent',
 };
 const MODE_LABEL: Record<ToolkitRun['mode'], string> = { check: 'check', fix: 'fix', preview: 'preview', apply: 'apply', rollback: 'roll back', install: 'install' };
 
 export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; runs: ToolkitRun[]; jobs: MigrationJob[] }) {
-  const [tab, setTab] = useState<Tab>(() => (window.location.hash.includes('/sles') ? 'sles' : window.location.hash.includes('/legacy') ? 'legacy' : window.location.hash.includes('/agent') ? 'agent' : 'disks'));
+  const [tab, setTab] = useState<Tab>(() => (['precheck', 'legacy', 'sles', 'agent'] as Tab[]).find((t) => window.location.hash.includes(`/${t}`)) ?? 'disks');
   const [viewId, setViewId] = useState('');
   // The run returned by the API, shown until the socket delivers its updates.
   const [started, setStarted] = useState<ToolkitRun | null>(null);
   const show = (r: ToolkitRun) => { setStarted(r); setViewId(r.id); };
-  const tabs: Array<[Tab, string]> = [['disks', 'Multi-disk check'], ['legacy', 'Older Linux'], ['sles', 'SLES 11 convert'], ['agent', 'VME agents']];
+  const tabs: Array<[Tab, string]> = [['disks', 'Multi-disk check'], ['legacy', 'Older Linux'], ['precheck', 'Precheck by address'], ['sles', 'SLES 11 convert'], ['agent', 'VME agents']];
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const kinds = tab === 'sles' || tab === 'agent' ? [tab] : [`${tab}-before`, `${tab}-after`];
+  const kinds = tab === 'sles' || tab === 'agent' ? [tab] : tab === 'precheck' ? ['precheck-before'] : [`${tab}-before`, `${tab}-after`];
   const mine = runs.filter((r) => kinds.includes(r.kind));
   const view = mine.find((r) => r.id === viewId) ?? (started?.id === viewId ? started : null);
   const finished = mine.filter((r) => r.status !== 'running');
@@ -54,7 +54,7 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
 
   return (
     <>
-      <PageHead title="Toolkit" lead="The migration kit's scripts on demand: multi-disk check, older Linux, SLES 11 convert, and the VME agent. For VMs moved by Veeam, Zerto or VME's migration plan, or to check an instance after a job." />
+      <PageHead title="Toolkit" lead="The migration kit's scripts on demand: multi-disk check, older Linux, the precheck by address, SLES 11 convert, and the VME agent. For VMs moved by Veeam, Zerto or VME's migration plan, or to check an instance after a job." />
       <div className="tabs" role="tablist" aria-label="Toolkit">
         {tabs.map(([id, label], i) => (
           <button key={id} type="button" role="tab" id={`tk-tab-${id}`} aria-controls={`tk-panel-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
@@ -68,12 +68,14 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
           ? <SlesForm status={status} view={view} onRun={show} />
           : tab === 'agent'
             ? <AgentForm status={status} runs={mine} onRun={show} />
-            : <GuestForm key={tab} script={tab} status={status} jobs={jobs} onRun={show} />}
+            : tab === 'precheck'
+              ? <PrecheckForm status={status} onRun={show} />
+              : <GuestForm key={tab} script={tab} status={status} jobs={jobs} onRun={show} />}
         <div className="toolkit-side">
           {view ? <RunView run={view} onRun={show} /> : (
             <section className="panel">
               <h2 className="panel-title">Result</h2>
-              <p className="muted">{tab === 'sles' ? 'Load the VMs of an HVM host and run a preview.' : tab === 'agent' ? 'Tick VMs and run a check or an install. Each VM gets its own run here.' : 'Run a check to see the findings and the fixes the script offers.'}</p>
+              <p className="muted">{tab === 'sles' ? 'Load the VMs of an HVM host and run a preview.' : tab === 'agent' ? 'Tick VMs and run a check or an install. Each VM gets its own run here.' : tab === 'precheck' ? 'Run the precheck to see what the VM needs before migration.' : 'Run a check to see the findings and the fixes the script offers.'}</p>
             </section>
           )}
           {mine.length > 0 && (
@@ -120,7 +122,7 @@ export function Toolkit({ status, runs, jobs }: { status: StatusInfo | null; run
   );
 }
 
-const KIND_TAB: Record<Tab, string> = { disks: 'Multi-disk check', legacy: 'Older Linux', sles: 'SLES 11 convert', agent: 'VME agent' };
+const KIND_TAB: Record<Tab, string> = { precheck: 'Precheck by address', disks: 'Multi-disk check', legacy: 'Older Linux', sles: 'SLES 11 convert', agent: 'VME agent' };
 
 function RunTag({ run }: { run: ToolkitRun }) {
   if (run.status === 'running') return <Tag tone="live">Running</Tag>;
@@ -140,10 +142,64 @@ const GUEST: Record<GuestScript, { title: string; help: 'multidisk' | 'legacy'; 
   },
 };
 
-/** A guest script in two phases: before (source VM, VMware Tools) or after (instance on VME, SSH or WinRM). */
+/** The VirtIO precheck by address, check only, for a source VM whose VMware Tools do not run. */
+function PrecheckForm({ status, onRun }: { status: StatusInfo | null; onRun: (r: ToolkitRun) => void }) {
+  const accounts = status?.guestAccounts ?? [];
+  const [os, setOs] = useState<'linux' | 'windows'>('linux');
+  const [host, setHost] = useState('');
+  const [accountId, setAccountId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const fitting = accounts.filter((a) => a.os === os);
+  const account = fitting.find((a) => a.id === accountId) ?? (fitting.length === 1 ? fitting[0] : undefined);
+  const missing = !host.trim() ? 'Enter the IP of the source VM.' : !account ? `Add or pick a ${os === 'windows' ? 'Windows' : 'Linux'} guest account.` : '';
+
+  const run = async () => {
+    setBusy(true); setErr('');
+    try { onRun(await api.post<ToolkitRun>('/api/toolkit/precheck', { os, host: host.trim(), accountId: account!.id })); }
+    catch (x) { setErr((x as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <section className="panel" aria-labelledby="tk-precheck">
+      <h2 className="panel-title" id="tk-precheck">Precheck by address</h2>
+      <p className="muted small">
+        The kit's VirtIO precheck for a source VM whose VMware Tools do not run, reached over SSH (Linux) or WinRM (Windows). It only checks: the
+        fixes are applied by a migration job through VMware Tools, or by running the kit in the VM yourself.
+      </p>
+      <Segmented label="Guest OS" value={os} onChange={(v) => { setOs(v); setAccountId(''); setErr(''); }} options={[['linux', 'Linux (SSH, port 22)'], ['windows', 'Windows (WinRM, port 5985)']]} />
+      <Field label="IP of the source VM">
+        <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="10.20.30.15" autoComplete="off" />
+      </Field>
+      {os === 'windows' && (
+        <p className="hint">WinRM must be enabled on the VM: as Administrator, <code>Enable-PSRemoting -Force -SkipNetworkProfileCheck</code>, then <code>Set-NetFirewallRule -Name 'WINRM-HTTP-In-TCP*' -RemoteAddress Any</code>.</p>
+      )}
+      <Field label="Guest account" hint={os === 'windows' ? 'The built-in Administrator (.\\Administrator).' : 'root, or a user with sudo.'}>
+        <select value={account?.id ?? ''} onChange={(e) => setAccountId(e.target.value)}>
+          <option value="">{fitting.length ? 'Select account' : 'No matching account'}</option>
+          {fitting.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.username})</option>)}
+        </select>
+      </Field>
+      {err && <Notice tone="bad">{err}</Notice>}
+      <div className="actions start">
+        <button type="button" className="btn primary" disabled={busy || !!missing} onClick={run}>{busy ? 'Starting...' : 'Run precheck'}</button>
+        {missing && <span className="muted small" role="status">{missing}</span>}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * A guest script in two phases: before (source VM, through VMware Tools or by address) or after (instance on VME,
+ * SSH or WinRM).
+ */
 function GuestForm({ script, status, jobs, onRun }: { script: GuestScript; status: StatusInfo | null; jobs: MigrationJob[]; onRun: (r: ToolkitRun) => void }) {
   const g = GUEST[script];
   const [phase, setPhase] = useState<'before' | 'after'>('before');
+  // Before migration the VM is reached through VMware Tools, or by its address when the Tools do not run.
+  const [reach, setReach] = useState<'tools' | 'address'>('tools');
+  const viaTools = phase === 'before' && reach === 'tools';
   const sources = status?.connections.sources ?? [];
   const accounts = status?.guestAccounts ?? [];
   const [sourceId, setSourceId] = useState('');
@@ -160,34 +216,34 @@ function GuestForm({ script, status, jobs, onRun }: { script: GuestScript; statu
   const [err, setErr] = useState('');
 
   useEffect(() => {
-    if (phase !== 'before' || !sid) return;
+    if (!viaTools || !sid) return;
     setVms(null); setVmErr('');
     api.get<VmSummary[]>(`/api/sources/${sid}/vms`).then(setVms).catch((e) => setVmErr(e.message));
-  }, [phase, sid]);
+  }, [viaTools, sid]);
   useEffect(() => {
     setVm(null);
-    if (!vmId || phase !== 'before') return;
+    if (!vmId || !viaTools) return;
     api.get<VmDetail>(`/api/sources/${sid}/vms/${vmId}`).then(setVm).catch((e) => setVmErr(e.message));
-  }, [vmId, sid, phase]);
+  }, [vmId, sid, viaTools]);
 
   const vmOs: 'linux' | 'windows' | null = vm ? (/WIN/i.test(vm.guestOS) || /windows/i.test(vm.guestFullName ?? '') ? 'windows' : 'linux') : null;
-  const wantOs = script === 'legacy' ? 'linux' : phase === 'before' ? vmOs : os;
+  const wantOs = script === 'legacy' ? 'linux' : viaTools ? vmOs : os;
   const fitting = accounts.filter((a) => !wantOs || a.os === wantOs);
   const account = fitting.find((a) => a.id === accountId) ?? (fitting.length === 1 ? fitting[0] : undefined);
   // Instances from finished jobs, so the after check does not need the IP typed.
   const instances = useMemo(() => jobs.filter((j) => j.status === 'done' && !j.options.dryRun && j.result?.instanceIps?.length)
     .map((j) => ({ ip: j.result!.instanceIps![0], name: j.result!.instanceName ?? j.vmName, disks: j.snapshot?.disks.length ?? 1 })), [jobs]);
 
-  const missing = phase === 'before'
+  const missing = viaTools
     ? (!vm ? 'Pick a VM.' : script === 'legacy' && vmOs === 'windows' ? `${vm.name} runs Windows; this check is for Linux.` : vm.powerState !== 'POWERED_ON' ? `${vm.name} is off: the check runs inside the VM through VMware Tools.` : !account ? `Add or pick a ${wantOs === 'windows' ? 'Windows' : 'Linux'} guest account.` : '')
-    : (!host.trim() ? 'Enter the IP of the VM on VME.' : !account ? `Add or pick a ${wantOs === 'windows' ? 'Windows' : 'Linux'} guest account.` : '');
+    : (!host.trim() ? `Enter the IP of the VM${phase === 'after' ? ' on VME' : ''}.` : !account ? `Add or pick a ${wantOs === 'windows' ? 'Windows' : 'Linux'} guest account.` : '');
 
   const run = async () => {
     setBusy(true); setErr('');
     try {
-      const r = phase === 'before'
+      const r = viaTools
         ? await api.post<ToolkitRun>(`/api/toolkit/${script}/before`, { sourceId: sid, vmId, accountId: account!.id })
-        : await api.post<ToolkitRun>(`/api/toolkit/${script}/after`, { os: wantOs, host: host.trim(), port: Number(port) || undefined, accountId: account!.id });
+        : await api.post<ToolkitRun>(`/api/toolkit/${script}/${phase}`, { os: wantOs, host: host.trim(), port: Number(port) || undefined, accountId: account!.id });
       onRun(r);
     } catch (x) { setErr((x as Error).message); }
     finally { setBusy(false); }
@@ -199,7 +255,11 @@ function GuestForm({ script, status, jobs, onRun }: { script: GuestScript; statu
       <p className="muted small">{g.lead}</p>
       <Segmented label="Phase" value={phase} onChange={(v) => { setPhase(v); setErr(''); }}
         options={[['before', 'Before migration (VMware)'], ['after', 'After migration (VME)']]} />
-      {phase === 'before' ? (
+      {phase === 'before' && (
+        <Segmented label="Reach the VM" value={reach} onChange={(v) => { setReach(v); setErr(''); setAccountId(''); }}
+          options={[['tools', 'VMware Tools'], ['address', script === 'legacy' ? 'By address (SSH)' : 'By address (SSH or WinRM)']]} />
+      )}
+      {viaTools ? (
         <>
           {sources.length === 0 && <Notice tone="info">Add a vCenter or ESXi host under <a href="#/connections">Connections</a>.</Notice>}
           {sources.length > 1 && (
@@ -224,10 +284,16 @@ function GuestForm({ script, status, jobs, onRun }: { script: GuestScript; statu
         <>
           {script === 'disks' && <Segmented label="Guest OS" value={os} onChange={(v) => { setOs(v); setAccountId(''); }} options={[['linux', 'Linux (SSH)'], ['windows', 'Windows (WinRM)']]} />}
           <div className="form-grid two">
-            <Field label="IP of the VM on VME" hint={instances.length ? 'Suggestions come from finished migrations.' : undefined}>
-              <input value={host} onChange={(e) => setHost(e.target.value)} list="tk-ips" placeholder="10.20.40.12" autoComplete="off" />
-              <datalist id="tk-ips">{instances.map((i) => <option key={i.ip} value={i.ip}>{i.name}{i.disks > 1 ? `, ${i.disks} disks` : ''}</option>)}</datalist>
-            </Field>
+            {phase === 'after' ? (
+              <Field label="IP of the VM on VME" hint={instances.length ? 'Suggestions come from finished migrations.' : undefined}>
+                <input value={host} onChange={(e) => setHost(e.target.value)} list="tk-ips" placeholder="10.20.40.12" autoComplete="off" />
+                <datalist id="tk-ips">{instances.map((i) => <option key={i.ip} value={i.ip}>{i.name}{i.disks > 1 ? `, ${i.disks} disks` : ''}</option>)}</datalist>
+              </Field>
+            ) : (
+              <Field label="IP of the source VM" hint="For a VM whose VMware Tools do not run.">
+                <input value={host} onChange={(e) => setHost(e.target.value)} placeholder="10.20.30.15" autoComplete="off" />
+              </Field>
+            )}
             <Field label="Port"><input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" placeholder={wantOs === 'windows' ? '5985' : '22'} /></Field>
           </div>
           {wantOs === 'windows' && (

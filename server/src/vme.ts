@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { usableGuestIps } from './guestip.js';
-import { HttpError, json, request, uploadFile } from './http.js';
+import { HttpError, json, managerKeys, request, uploadFile, type ManagerKeys } from './http.js';
 import type { ProgressFn } from './source.js';
 import type { ResolvedSizing, TargetSpec, VmDetail, VmeCloudOptions, VmeConnection, VmeTargetOptions } from './types.js';
 
@@ -48,6 +48,8 @@ export interface VmeApi {
   requestAgentInstall(id: number, l: { username: string; password: string }): Promise<void>;
   /** The Appliance URL the agent connects back to. */
   applianceUrl(): Promise<string>;
+  /** Certificate keys of the Manager at the Appliance URL, for the agent scripts to check; null when not readable. */
+  managerKeys(url: string): Promise<ManagerKeys | null>;
 }
 
 export interface InstanceState { status: string; ips: string[]; networks?: Array<{ id: number; name?: string }> }
@@ -393,6 +395,8 @@ export class RealVme implements VmeApi {
     // VERIFY on 9.0.x: the "Install Agent" action of the server page.
     await this.api(`/api/servers/${id}/install-agent`, 'PUT', { server: { sshUsername: l.username, sshPassword: l.password } });
   }
+
+  managerKeys(url: string) { return managerKeys(url, this.conn.allowSelfSigned); }
 
   async applianceUrl() {
     const r = await this.api<{ applianceSettings?: { applianceUrl?: string } }>('/api/appliance-settings').catch(() => null);

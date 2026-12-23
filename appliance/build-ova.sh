@@ -204,10 +204,8 @@ if [[ -n "$CA_CERT" ]]; then
   printf 'Acquire::https::CaInfo "%s";\n' "$BUILD_CA" > "$ROOT/etc/apt/apt.conf.d/99nodelift-build-ca"
 fi
 run "apt update (image)" in_root apt-get update -q
-run "kernel and system" in_root apt-get install -y -q --no-install-recommends \
-  linux-image-virtual initramfs-tools grub-efi-amd64 grub-efi-amd64-bin grub-pc-bin efibootmgr qemu-guest-agent \
-  systemd-resolved systemd-timesyncd netplan.io iproute2 iputils-ping openssh-server sudo locales tzdata \
-  open-vm-tools python3 python3-urwid cloud-guest-utils kbd console-setup less nano
+mapfile -t PACKAGES < <(grep -v '^[[:space:]]*\(#\|$\)' "$HERE/packages.txt")
+run "kernel and system" in_root apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"
 [[ -n "$CA_CERT" ]] && { run "trust the build CA" in_root update-ca-certificates; rm -f "$ROOT/etc/apt/apt.conf.d/99nodelift-build-ca"; }
 ok "kernel, GRUB (EFI and BIOS), netplan, OpenSSH, open-vm-tools, qemu-guest-agent, Python with urwid"
 

@@ -124,8 +124,9 @@ def main():
     try:
         data = cfg['script_b64']
         # Base64 is safe inside single quotes. A 2000-character piece becomes a command line of about 5600 characters.
+        # AppendAllText, not Add-Content -NoNewline: that parameter needs PowerShell 5 (2012 R2 has 4, 2008 R2 has 2).
         for i in range(0, len(data), CHUNK):
-            ps(f"Add-Content -Path '{dest}.b64' -Value '{data[i:i + CHUNK]}' -NoNewline")
+            ps(f"[IO.File]::AppendAllText('{dest}.b64', '{data[i:i + CHUNK]}')")
         ps(f"[IO.File]::WriteAllBytes('{dest}', [Convert]::FromBase64String([IO.File]::ReadAllText('{dest}.b64'))); Remove-Item '{dest}.b64' -Force")
         args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', dest] + [str(a) for a in cfg.get('args', [])]
         r = s.run_cmd('powershell.exe', args)

@@ -1,6 +1,6 @@
 {
   "name": "vme-migrator",
-  "version": "0.9.11",
+  "version": "0.9.13",
   "private": true,
   "description": "VME Migration Tools: VMware vCenter/ESXi -> HPE VM Essentials (HVM) migration",
   "workspaces": [
@@ -14,5 +14,10 @@
     "dev:web": "npm run dev -w web",
     "mock": "VMM_MOCK=1 npm run start -w server",
     "test": "node scripts/audit.mjs && npm run build -w server && npm test -w server"
+  },
+  "overrides": {
+    "engine.io-client": {
+      "ws": "^8.23.1"
+    }
   }
 }

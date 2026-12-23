@@ -148,6 +148,7 @@ export function SystemPage({ onChanged }: { onChanged: () => void }) {
           </section>
 
           <CertPanel />
+          <SettingsFilePanel jobsRunning={info.jobsRunning} onChanged={onChanged} />
 
           <section className="panel span-all" aria-labelledby="sys-history">
             <h2 className="panel-title" id="sys-history">Updates on this machine</h2>
@@ -233,28 +234,30 @@ function CertPanel() {
   const [inputKey, setInputKey] = useState(0);
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ask, setAsk] = useState<'install' | 'renew' | null>(null);
 
   const load = useCallback(() => { api.get<TlsInfo>('/api/system/tls').then((t) => { setTls(t); setErr(''); }).catch((e: Error) => setErr(e.message)); }, []);
   useEffect(load, [load]);
 
-  const install = async () => {
+  // Errors stay in the password dialog (wrong password, bad PEM); only success closes it.
+  const install = async (password: string) => {
     if (!cert || !key) return;
     setBusy('install'); setMsg(null);
     try {
-      await api.post('/api/system/tls', { cert: await cert.text(), key: await key.text() });
+      await api.post('/api/system/tls', { cert: await cert.text(), key: await key.text(), password });
+      setAsk(null);
       setMsg({ ok: true, text: 'Certificate installed. New connections use it now: reload the page to see it in the browser.' });
       setCert(null); setKey(null); setInputKey((k) => k + 1); load();
-    } catch (x) { setMsg({ ok: false, text: (x as Error).message }); }
-    finally { setBusy(''); }
+    } finally { setBusy(''); }
   };
-  const renew = async () => {
+  const renew = async (password: string) => {
     setBusy('renew'); setMsg(null);
     try {
-      await api.post('/api/system/tls/self-signed');
+      await api.post('/api/system/tls/self-signed', { password });
+      setAsk(null);
       setMsg({ ok: true, text: 'A new self-signed certificate is in use. The browser asks to accept it again after a reload.' });
       load();
-    } catch (x) { setMsg({ ok: false, text: (x as Error).message }); }
-    finally { setBusy(''); }
+    } finally { setBusy(''); }
   };
 
   const port = tls?.listening.httpsPort ?? 443;
@@ -295,13 +298,124 @@ function CertPanel() {
               <input key={`k${inputKey}`} type="file" accept=".pem,.key" onChange={(e) => { setKey(e.target.files?.[0] ?? null); setMsg(null); }} />
             </Field>
             <div className="actions">
-              <button type="button" className="btn primary small" disabled={!cert || !key || !!busy} onClick={install}>{busy === 'install' ? 'Checking...' : 'Install certificate'}</button>
-              <button type="button" className="btn small" disabled={!!busy} onClick={renew}>{busy === 'renew' ? 'Making...' : 'New self-signed certificate'}</button>
+              <button type="button" className="btn primary small" disabled={!cert || !key || !!busy} onClick={() => setAsk('install')}>Install certificate</button>
+              <button type="button" className="btn small" disabled={!!busy} onClick={() => setAsk('renew')}>New self-signed certificate</button>
             </div>
           </div>
         </>
       )}
       {msg && <Notice tone={msg.ok ? 'ok' : 'bad'} role="status">{msg.text}</Notice>}
+      {ask && (
+        <PasswordConfirm
+          title={ask === 'install' ? 'Install this certificate?' : 'Make a new self-signed certificate?'}
+          action={ask === 'install' ? 'Install certificate' : 'Make certificate'}
+          onClose={() => setAsk(null)}
+          onConfirm={ask === 'install' ? install : renew}
+        >
+          <p>
+            {ask === 'install'
+              ? <>The worker checks that the key belongs to <span className="mono">{cert?.name}</span> and that it has not expired, then serves it to every new connection.</>
+              : <>The current certificate is replaced. Browsers that accepted it warn once more after a reload.</>}
+          </p>
+        </PasswordConfirm>
+      )}
+    </section>
+  );
+}
+
+/**
+ * One file with the connections, guest accounts, HVM hosts and settings, for moving to a new worker or keeping a
+ * backup. The saved passwords are inside, so the file gets its own password and the admin password is asked again.
+ */
+function SettingsFilePanel({ jobsRunning, onChanged }: { jobsRunning: boolean; onChanged: () => void }) {
+  const [mode, setMode] = useState<'export' | 'import' | null>(null);
+  const [filePw, setFilePw] = useState('');
+  const [filePw2, setFilePw2] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const open = (m: 'export' | 'import') => { setMode(m); setConfirming(false); setFilePw(''); setFilePw2(''); setFile(null); setMsg(null); };
+  const mismatch = mode === 'export' && filePw2.length > 0 && filePw !== filePw2;
+  const ready = mode === 'export' ? filePw.length >= 10 && filePw === filePw2 : !!file && filePw.length > 0;
+
+  const doExport = async (password: string) => {
+    const { blob, name } = await api.download('/api/system/settings/export', { password, filePassword: filePw });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    setMode(null);
+    setMsg({ ok: true, text: `Saved as ${name}. Keep the file password apart from the file: together they open every saved password.` });
+  };
+  const doImport = async (password: string) => {
+    if (!file) return;
+    const r = await api.post<{ sources: number; vme: boolean; guestAccounts: number; hvmHosts: number; from: { version: string; host: string }; exported: string }>(
+      '/api/system/settings/import', { password, filePassword: filePw, file: await file.text() });
+    setMode(null);
+    setMsg({ ok: true, text: `Imported from ${r.from.host} (version ${r.from.version}, ${timeShort(r.exported)}): ${r.sources} vCenter or ESXi connection${r.sources === 1 ? '' : 's'}, ${r.vme ? 'the VME connection' : 'no VME connection'}, ${r.guestAccounts} guest account${r.guestAccounts === 1 ? '' : 's'}, ${r.hvmHosts} HVM host${r.hvmHosts === 1 ? '' : 's'}. Run Test in Connections, then Detect on the Worker page.` });
+    onChanged();
+  };
+
+  return (
+    <section className="panel span-all" aria-labelledby="sys-settings">
+      <h2 className="panel-title" id="sys-settings">Settings file</h2>
+      <p className="small">
+        Connections, guest accounts, HVM hosts, pinned certificates and host keys, datastore read settings and job limits, in one file encrypted with a
+        password you choose. Use it to move to a new worker or to keep a backup. Jobs, the work folder, kit versions, the web certificate and the admin
+        password stay on each worker.
+      </p>
+      <div className="actions">
+        <button type="button" className="btn small" onClick={() => open('export')}>Export settings</button>
+        <button type="button" className="btn small" disabled={jobsRunning} onClick={() => open('import')}>Import settings</button>
+      </div>
+      {jobsRunning && <p className="small muted">Import is possible once no job runs or waits.</p>}
+      {msg && <Notice tone={msg.ok ? 'ok' : 'bad'} role="status">{msg.text}</Notice>}
+
+      {mode && !confirming && (
+        <Dialog title={mode === 'export' ? 'Export settings' : 'Import settings'} onClose={() => setMode(null)}>
+          {mode === 'export' ? (
+            <>
+              <Field label="File password" hint="At least 10 characters. Needed to import the file; it cannot be recovered.">
+                <input type="password" value={filePw} onChange={(e) => setFilePw(e.target.value)} autoComplete="new-password" autoFocus />
+              </Field>
+              <Field label="File password again">
+                <input type="password" value={filePw2} onChange={(e) => setFilePw2(e.target.value)} autoComplete="new-password" aria-invalid={mismatch} />
+              </Field>
+              {mismatch && <p className="small" role="alert">The two passwords differ.</p>}
+            </>
+          ) : (
+            <>
+              <Notice tone="warn" title="This replaces what is saved here">
+                The connections, guest accounts, HVM hosts, pins and settings on this worker are replaced by those in the file.
+              </Notice>
+              <Field label="Settings file (.nlsettings)">
+                <input type="file" accept=".nlsettings" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+              </Field>
+              <Field label="File password">
+                <input type="password" value={filePw} onChange={(e) => setFilePw(e.target.value)} autoComplete="off" />
+              </Field>
+            </>
+          )}
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setMode(null)}>Cancel</button>
+            <button type="button" className="btn primary" disabled={!ready} onClick={() => setConfirming(true)}>Continue</button>
+          </div>
+        </Dialog>
+      )}
+      {mode && confirming && (
+        <PasswordConfirm
+          title={mode === 'export' ? 'Export settings?' : `Import ${file?.name}?`}
+          action={mode === 'export' ? 'Export' : 'Import'}
+          danger={mode === 'import'}
+          onClose={() => setConfirming(false)}
+          onConfirm={mode === 'export' ? doExport : doImport}
+        >
+          <p>{mode === 'export'
+            ? 'The file holds every saved password and token, encrypted with the file password.'
+            : 'The connections, guest accounts, HVM hosts, pins and settings on this worker are replaced by those in the file.'}</p>
+        </PasswordConfirm>
+      )}
     </section>
   );
 }

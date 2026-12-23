@@ -17,3 +17,13 @@ for (const size of [300, 3700, 60_000]) {
     assert.equal(r.same, true, 'the file put together in the VM differs from the script');
   });
 }
+
+// 0.9.12: Add-Content -NoNewline failed on Server 2012 R2 (PowerShell 4) in the lab, so every WinRM run failed there.
+test('WinRM upload commands use nothing newer than PowerShell 2', { skip: !hasWinrm && 'python3-winrm not installed' }, () => {
+  const r = JSON.parse(execFileSync('python3', [check, helper, '5000'], { encoding: 'utf8' }));
+  assert.equal(r.ok, true, r.error);
+  assert.ok(r.cmds.length >= 3, 'no upload commands were recorded');
+  for (const c of r.cmds) {
+    assert.doesNotMatch(c, /-NoNewline|-AsByteStream|Get-CimInstance|ConvertFrom-Json|\[ordered\]/, c.slice(0, 200));
+  }
+});

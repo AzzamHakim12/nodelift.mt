@@ -768,6 +768,8 @@ export class MockVme implements VmeApi {
   async setServerLogin() { await sleep(200); }
   async requestAgentInstall(id: number) { await sleep(300); throw new Error(`VME API 500: WinRMAuthorizationError on server ${id} (demo)`); }
   async applianceUrl() { return 'https://vme-manager.demo.local'; }
+  /** Demo values only: there is no Manager to read a certificate from. */
+  async managerKeys() { return { sha1: '0F'.repeat(20), spkiSha256: Buffer.alloc(32, 7).toString('base64') }; }
   /** Called by the demo install: the agent registers with VME. */
   markAgent(id: number) { const s = this.serverFor(id); if (s) { s.agentInstalled = true; s.agentVersion = '5.4.2'; } }
 

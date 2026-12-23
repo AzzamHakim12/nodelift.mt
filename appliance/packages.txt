@@ -1,0 +1,26 @@
+# Ubuntu packages of the appliance image, one per line. build-ova.sh installs them; an update (.nlu) installs the
+# ones an older appliance lacks, when a package mirror is reachable. The app's own packages come from install.sh.
+linux-image-virtual
+initramfs-tools
+grub-efi-amd64
+grub-efi-amd64-bin
+grub-pc-bin
+efibootmgr
+qemu-guest-agent
+systemd-resolved
+systemd-timesyncd
+netplan.io
+iproute2
+iputils-ping
+openssh-server
+sudo
+locales
+tzdata
+open-vm-tools
+python3
+python3-urwid
+cloud-guest-utils
+kbd
+console-setup
+less
+nano

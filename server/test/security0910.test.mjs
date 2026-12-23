@@ -113,10 +113,12 @@ test('HTTPS: app on the HTTPS port, 127.0.0.1 served on HTTP, others redirected,
       '-days', '30', '-subj', '/CN=nodelift.lab.local', '-addext', 'subjectAltName=DNS:nodelift.lab.local'], { stdio: 'ignore' });
     execFileSync('openssl', ['genpkey', '-algorithm', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-out', `${tmp}/other.pem`], { stdio: 'ignore' });
     const cert = fs.readFileSync(`${tmp}/c.pem`, 'utf8');
-    const wrong = await req(`https://127.0.0.1:${sport}/api/system/tls`, { method: 'POST', headers: auth, body: { cert, key: fs.readFileSync(`${tmp}/other.pem`, 'utf8') } });
+    const noPw = await req(`https://127.0.0.1:${sport}/api/system/tls`, { method: 'POST', headers: auth, body: { cert, key: fs.readFileSync(`${tmp}/k.pem`, 'utf8') } });
+    assert.equal(JSON.parse(noPw.body).error, 'Wrong password.', 'the admin password is asked again (0.9.12)');
+    const wrong = await req(`https://127.0.0.1:${sport}/api/system/tls`, { method: 'POST', headers: auth, body: { cert, key: fs.readFileSync(`${tmp}/other.pem`, 'utf8'), password: 'pw' } });
     assert.equal(wrong.status, 400);
     assert.equal(JSON.parse(wrong.body).error, 'The key does not belong to this certificate.');
-    const ok = await req(`https://127.0.0.1:${sport}/api/system/tls`, { method: 'POST', headers: auth, body: { cert, key: fs.readFileSync(`${tmp}/k.pem`, 'utf8') } });
+    const ok = await req(`https://127.0.0.1:${sport}/api/system/tls`, { method: 'POST', headers: auth, body: { cert, key: fs.readFileSync(`${tmp}/k.pem`, 'utf8'), password: 'pw' } });
     assert.equal(ok.status, 200, ok.body);
     assert.equal(JSON.parse(ok.body).selfSigned, false);
     const after = await req(`https://127.0.0.1:${sport}/api/session`);

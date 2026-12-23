@@ -5,19 +5,21 @@ import { HelpDialog, openHelp, useHelpRequests, type HelpTopic } from './help';
 import { Connections } from './pages/Connections';
 import { Jobs } from './pages/Jobs';
 import { Storage } from './pages/Storage';
+import { Imports } from './pages/Imports';
 import { Toolkit } from './pages/Toolkit';
 import { Wizard } from './pages/Wizard';
 import { SystemPage } from './pages/System';
 import { WorkerPage } from './pages/Worker';
 import { Field, Notice } from './ui';
 
-export type Route = 'migrate' | 'jobs' | 'toolkit' | 'connections' | 'storage' | 'worker' | 'system';
+export type Route = 'migrate' | 'jobs' | 'import' | 'toolkit' | 'connections' | 'storage' | 'worker' | 'system';
 
 const PRODUCT = 'Nodelift Migration Tools';
 
 const NAV: Array<{ route: Route; label: string }> = [
   { route: 'migrate', label: 'New migration' },
   { route: 'jobs', label: 'Jobs' },
+  { route: 'import', label: 'Import files' },
   { route: 'toolkit', label: 'Toolkit' },
   { route: 'connections', label: 'Connections' },
   { route: 'storage', label: 'Storage' },
@@ -186,7 +188,7 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
 
   const active = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length;
   const failed = jobs.filter((j) => j.status === 'failed').length;
-  const ready = !!status?.connections.sources.length && !!status?.connections.vme;
+  const ready = (!!status?.connections.sources.length || !!status?.importLibrary?.items) && !!status?.connections.vme;
 
   const changeTheme = (t: Theme) => { setTheme(t); savePref('vmm-theme', t); applyTheme(t); };
 
@@ -257,12 +259,13 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
         )}
         {status && !ready && route === 'migrate' && (
           <Notice tone="info" title="Connections are incomplete">
-            Add at least one source (vCenter or ESXi) and the VME Manager on the <a href="#/connections">Connections</a> page.
+            Add a source (vCenter or ESXi on the <a href="#/connections">Connections</a> page, or a file on the <a href="#/import">Import files</a> page) and the VME Manager on the Connections page.
           </Notice>
         )}
         {/* Kept mounted so a dry run's selection is still there when the user comes back to run it for real. */}
         <div hidden={route !== 'migrate'} className="route-keep"><Wizard status={status} ready={ready} /></div>
         {route === 'jobs' && <Jobs jobs={jobs} loaded={jobsLoaded} status={status} />}
+        {route === 'import' && <Imports onChanged={loadStatus} />}
         {route === 'toolkit' && <Toolkit status={status} runs={runs} jobs={jobs} />}
         {route === 'connections' && <Connections status={status} onSaved={loadStatus} />}
         {route === 'storage' && <Storage status={status} onChanged={loadStatus} />}

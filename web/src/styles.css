@@ -357,7 +357,7 @@ input::placeholder { color: var(--muted); opacity: .85; }
 
 /* Tables */
 
-.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
+.table-wrap { position: relative; overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; }
 .panel > .table-wrap { margin: 0; }
 .grid { width: 100%; border-collapse: collapse; background: var(--surface); }
 .grid th { text-align: left; font-weight: 500; font-size: 12.5px; color: var(--muted); padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2); white-space: nowrap; }
@@ -739,3 +739,13 @@ input[aria-invalid="true"] { border-color: var(--bad); box-shadow: inset 0 0 0 1
   .grid.kit-files td { padding: 2px 0; border: 0; }
   .grid.kit-files td:first-child { font-weight: 600; }
 }
+
+/* Import files: an upload row is the usage bar with its buttons under it; the hash reads as a quiet second line. */
+.upload-row { display: grid; gap: 6px; margin-top: 12px; }
+.upload-row .usage { min-width: 0; }
+.upload-unfinished { margin-top: 16px; }
+.upload-unfinished .plain-list { padding-left: 0; list-style: none; }
+.share-list { padding-left: 0; list-style: none; gap: 8px; }
+.share-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.share-list li > span:first-child { flex: 1 1 220px; overflow-wrap: anywhere; }
+.sha { display: block; }

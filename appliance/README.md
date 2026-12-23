@@ -36,6 +36,13 @@ on the Worker page after deployment, like on any worker.
 Node.js is downloaded on the build machine (checksum checked against `SHASUMS256.txt`), not from inside the
 image. When the app install fails, the last lines of the installer log are printed.
 
+The Ubuntu packages of the image are listed in `packages.txt`.
+
+**GitHub Actions:** `.github/workflows/appliance.yml` runs this build when a release is published (or by hand for a
+tag) and attaches `nodelift-<version>.ova`, `.qcow2` and `nodelift-<version>-appliance.sha256` to the release. Attach
+`vme-migrator-<version>.tar.gz` before publishing: the build uses it, because `virtio-win-guest-tools.exe` is not in
+git. GitHub refuses assets of 2 GiB or more; the workflow stops with a message if an image is that large.
+
 ## What is in the OVA
 
 - VM hardware version 17 (ESXi 7.0 and later), EFI firmware, PVSCSI, VMXNET3, nested virtualization on
@@ -45,7 +52,11 @@ image. When the app install fails, the last lines of the installer log are print
 - Disk 1: the system (40 GB). Disk 2: the work disk, thin and empty.
 - Built files only: no TypeScript sources and no build tools. Updates come from a signed update bundle (`.nlu`, no
   internet needed) or a release package (`install.sh --update vme-migrator-<version>.tar.gz`, needs npm access);
-  **Repair** without a package is refused.
+  **Repair** without a package is refused. From 0.9.13 a `.nlu` also updates the appliance's own files (this
+  folder's `rootfs/`: console, first-boot script, systemd units, sysctl) and installs packages from `packages.txt`
+  that the appliance lacks, when a package mirror is reachable. Rollback puts the old files back. The update to
+  0.9.13 itself is run by the older installed script and skips this; run
+  `sudo /opt/vme-migrator/scripts/apply-update.sh --appliance-files` once afterwards on an appliance built before 0.9.10.
 - Release keys: the public keys in `release-keys/` of the package it was built from. Another key can be added on a
   running appliance in `/etc/vme-migrator/release-keys/`.
 - Network adapter on the network you map to "Management" during deployment.

@@ -259,20 +259,26 @@ export class ToolsNotReady extends Error {}
  * installer in the VM, which only the VMware Tools path uploads.
  */
 export async function runNetworkPrecheck(r: { vm: VmDetail; account: GuestAccount; host: string; signal: AbortSignal; log: (msg: string) => void }): Promise<GuestPrecheckResult> {
-  const { vm, account, host, signal } = r;
-  const os = guestOsOf(vm);
-  if (os !== account.os) throw new Error(`Account "${account.name}" is for ${account.os}, but this VM runs ${os}.`);
+  const os = guestOsOf(r.vm);
+  if (os !== r.account.os) throw new Error(`Account "${r.account.name}" is for ${r.account.os}, but this VM runs ${os}.`);
+  const res = await runPrecheckAt({ os, host: r.host, account: r.account, signal: r.signal, log: r.log });
+  return parsePrecheckOutput(res.output, res.script);
+}
+
+/** The precheck in check mode by address (also the Toolkit's Precheck tab). Returns the raw output and the script used. */
+export async function runPrecheckAt(r: { os: 'windows' | 'linux'; host: string; account: GuestAccount; signal: AbortSignal; log: (msg: string) => void }): Promise<{ output: string; script: string }> {
+  const { os, account, host, signal } = r;
   if (config.mock) {
     await new Promise((res) => setTimeout(res, 1500));
     if (account.password === 'salah') throw new Error(`Login to ${host} failed: wrong username or password.`);
-    return parsePrecheckOutput(mockNetworkOutput(os, host), os === 'windows' ? KIT_SCRIPTS.windows : KIT_SCRIPTS.linux);
+    return { output: mockNetworkOutput(os, host), script: os === 'windows' ? KIT_SCRIPTS.windows : KIT_SCRIPTS.linux };
   }
   if (os === 'windows') {
     const out = await winrmRun({
       host, port: 5985, username: account.username, password: account.password, script_name: KIT_SCRIPTS.windows,
       script_b64: readKit(KIT_SCRIPTS.windows).toString('base64'), args: ['-CheckOnly', '-GuestToolsBundled', '-Lang', 'en'],
     }, 10 * 60_000);
-    return parsePrecheckOutput(out, KIT_SCRIPTS.windows);
+    return { output: out, script: KIT_SCRIPTS.windows };
   }
   const s = await SshSession.open({ host, port: 22, username: account.username, password: account.password });
   try {
@@ -284,7 +290,7 @@ export async function runNetworkPrecheck(r: { vm: VmDetail; account: GuestAccoun
       script = KIT_SCRIPTS.sles11;
       out = await runLinux(script);
     }
-    return parsePrecheckOutput(out, script);
+    return { output: out, script };
   } finally { s.close(); }
 }
 

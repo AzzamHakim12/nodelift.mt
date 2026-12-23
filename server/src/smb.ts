@@ -86,7 +86,7 @@ export async function mountSmb(s: SmbShare): Promise<{ ok: boolean; message: str
   const cred = writeCredFile(s);
   try {
     await run('mount', ['-t', 'cifs', s.source, s.mountPath, '-o', options(s, cred)], { timeout: 60_000 });
-    return { ok: true, message: `${s.source} mounted at ${s.mountPath} (read-write).` };
+    return { ok: true, message: `${s.source} mounted at ${s.mountPath} (${/(^|,)ro(,|$)/.test(s.mountOptions ?? '') ? 'read-only' : 'read-write'}).` };
   } catch (e) {
     const err = ((e as { stderr?: string }).stderr || (e as Error).message).trim();
     return { ok: false, message: `Mount failed: ${err}.${explain(err)}` };

@@ -9,8 +9,16 @@ import { knownHosts } from './store.js';
 export interface SshTarget { host: string; port: number; username: string; password: string }
 
 /** Error with a short instruction for the UI. */
+/** Ubuntu and many other distributions refuse password login for root, which the lab hit on Ubuntu 22.04 (2026-12-01). */
+export function authHint(username: string) {
+  return username === 'root'
+    ? 'Wrong password, or this host refuses password login for root (Ubuntu and many others do by default: PermitRootLogin prohibit-password). Use an account with sudo instead, for example the user you log in with over SSH.'
+    : 'Wrong username or password, or password login is disabled on this host (PasswordAuthentication).';
+}
+
 export class SshError extends Error {
-  constructor(message: string, public hint?: string) { super(message); }
+  /** kind: what failed, where known ('auth', 'connect', 'run', 'worker'). */
+  constructor(message: string, public hint?: string, public kind?: string) { super(message); }
 }
 
 export const fingerprintOf = (key: Buffer) => `SHA256:${crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`;
@@ -62,7 +70,9 @@ export class SshSession {
             'If the node was reinstalled, remove the pinned key under Connections, HVM hosts, then connect again. Otherwise treat this as a possible interception.',
           ));
         }
-        if (e.level === 'client-authentication') return reject(new SshError(`Login to ${host} failed.`, 'Wrong username or password, or password login is disabled on this host (PasswordAuthentication).'));
+        if (e.level === 'client-authentication') {
+          return reject(new SshError(`Login to ${host} failed.`, authHint(username), 'auth'));
+        }
         if (e.code === 'ECONNREFUSED') return reject(new SshError(`${host}:${port} refused the connection.`, 'Check that SSH runs on that port.'));
         if (e.code === 'ETIMEDOUT' || /Timed out/i.test(e.message)) return reject(new SshError(`${host}:${port} did not answer.`, 'Check the IP, the port and any firewall between the worker and the host.'));
         if (e.code === 'ENOTFOUND' || e.code === 'EAI_AGAIN') return reject(new SshError(`Cannot resolve ${host}.`, 'Use the IP address, or fix DNS on the worker.'));

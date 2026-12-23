@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, type HvmTest, type PublicGuestAccount, type PublicHvmHost, type PublicSource, type SourceKind, type StatusInfo } from '../api';
 import { HelpButton } from '../help';
 import { Dialog, Empty, Field, Loading, Notice, Segmented, Tag } from '../ui';
+import { PasswordConfirm } from './System';
 import { PageHead } from './Wizard';
 
 type Editing = { kind: SourceKind; source?: PublicSource } | null;
@@ -10,16 +11,9 @@ interface ChangedCert { host: string; port: number; was: string; now: string; at
 /** Self-signed certificates that differ from the one pinned on first contact: connections to these hosts are refused. */
 function ChangedCerts() {
   const [list, setList] = useState<ChangedCert[]>([]);
-  const [busy, setBusy] = useState('');
-  const [err, setErr] = useState('');
+  const [ask, setAsk] = useState<ChangedCert | null>(null);
   const load = () => { api.get<ChangedCert[]>('/api/tls/changed').then(setList).catch(() => setList([])); };
   useEffect(load, []);
-  const trust = async (host: string) => {
-    setBusy(host); setErr('');
-    try { await api.post('/api/tls/trust', { host }); load(); }
-    catch (x) { setErr((x as Error).message); }
-    finally { setBusy(''); }
-  };
   if (!list.length) return null;
   return (
     <Notice tone="warn" title="A certificate changed">
@@ -30,11 +24,20 @@ function ChangedCerts() {
             <span className="mono">{c.host}:{c.port}</span>
             <span className="small">first seen <span className="mono">{c.was}</span></span>
             <span className="small">now <span className="mono">{c.now}</span></span>
-            <button type="button" className="btn small" disabled={!!busy} onClick={() => trust(c.host)}>{busy === c.host ? 'Trusting...' : 'Trust the new certificate'}</button>
+            <button type="button" className="btn small" onClick={() => setAsk(c)}>Trust the new certificate</button>
           </li>
         ))}
       </ul>
-      {err && <p role="alert">{err}</p>}
+      {ask && (
+        <PasswordConfirm
+          title={`Trust the new certificate of ${ask.host}?`}
+          action="Trust certificate"
+          onClose={() => setAsk(null)}
+          onConfirm={async (password) => { await api.post('/api/tls/trust', { host: ask.host, password }); setAsk(null); load(); }}
+        >
+          <p>The next connection to <span className="mono">{ask.host}</span> pins the certificate it presents then. Its SHA-256 should be <span className="mono">{ask.now}</span>.</p>
+        </PasswordConfirm>
+      )}
     </Notice>
   );
 }

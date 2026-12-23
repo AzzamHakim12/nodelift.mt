@@ -25,7 +25,7 @@ export function winrmRun(input: Record<string, unknown>, limitMs = 20 * 60_000):
           : j.kind === 'worker'
             ? 'This is a problem on the Nodelift worker, not in the VM. Report it with the Nodelift version.'
             : undefined;
-      reject(new SshError(`WinRM: ${j.error}`, hint));
+      reject(new SshError(`WinRM: ${j.error}`, hint, j.kind));
     });
     p.stdin.end(JSON.stringify(input));
   });

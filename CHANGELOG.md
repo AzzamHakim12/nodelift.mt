@@ -2,6 +2,80 @@
 
 Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
+## 0.9.13
+
+Release candidate first, like 0.9.12: the update script now changes files of the appliance itself.
+
+### Added
+- Import files (new page): OVA, OVF and VMDK files as a migration source, without vCenter. Upload from the browser in
+  32 MiB pieces that resume after a dropped connection or a closed page, with a free-space check and a SHA-256 of each
+  file; or add an NFS export or SMB share, mounted read-only under `/mnt/nodelift-import`. In New migration the source
+  is **Import library**.
+- A disk inside an OVA is read in place by qemu-img (a byte range of the archive), so nothing is unpacked first. VM
+  name, OS, vCPU, memory, firmware, disks and networks come from the OVF. A lone VMDK gets them from **VM settings**.
+  Sparse, streamOptimized, and descriptor plus `-flat` VMDKs are read.
+- An update bundle installed on the appliance also replaces the appliance's own files (console, first-boot script,
+  systemd units, sysctl), saves the ones it replaces with the app backup, and installs packages from
+  `appliance/packages.txt` that an older appliance lacks (only when a package mirror is reachable; the update is
+  complete without them). The console restarts with its new version a few seconds after the update.
+  The update that installs 0.9.13 is still run by the installed version's script, so it does not do this yet; from
+  0.9.13 on every update does. Once after that update, `sudo /opt/vme-migrator/scripts/apply-update.sh
+  --appliance-files` does the same for the installed version (needed only on an appliance built before 0.9.10, whose
+  console and packages are older).
+- GitHub Actions workflow `appliance.yml`: when a release is published, builds the OVA and qcow2 from the release's
+  `vme-migrator-<version>.tar.gz` and attaches them with their checksums.
+
+### Changed
+- Jobs from the import library skip the precheck, the shutdown and the download steps, and carry no static IP (files
+  have none); the wizard says so in each step.
+- Rollback and the automatic restore after a failed start put the appliance files back too.
+
+### Fixed
+- In a dialog with more than one field, each key typed in a later field moved the focus back to the first one
+  (0.9.12).
+- Tables inside a panel could widen the page on a phone (a hidden column label escaped the scroll area).
+
+## 0.9.12
+
+Release candidate first: it changes WinRM, SSH, the nbdkit read path and the agent scripts, so it is tested on the lab
+worker before it is pushed.
+
+### Added
+- Settings file on the System page: the vCenter, ESXi and VME connections, guest accounts, HVM hosts, pinned
+  certificates and SSH host keys, datastore read settings and job limits in one file, encrypted with a password you
+  choose (scrypt, AES-256-GCM). Export and import ask for the admin password; import replaces what is saved and is
+  refused while jobs run or disks are attached. Jobs, the work folder, kit versions and the web certificate stay.
+- Toolkit, Precheck by address: the VirtIO precheck over SSH or WinRM for a source VM whose VMware Tools do not run,
+  check only. The multi-disk and older-Linux checks before migration can reach the VM by address too.
+- The precheck and the VME agent check show the .NET Framework version on Windows and warn below 4.6: the agent MSI
+  failed with error 1603 on Server 2012 R2 with .NET 4.5.1 in the lab. A 1603 failure names the fix.
+
+### Changed
+- Installing a web certificate, making a new self-signed one and trusting a changed vCenter, ESXi or VME certificate
+  ask for the admin password again.
+- nbdkit reads a host with a pinned certificate through a loopback proxy in the worker, so the connection that carries
+  the password is the one whose certificate is checked.
+- The agent install scripts download from the Manager only when it shows the certificate the worker sees (SHA-1 on
+  Windows, `curl --pinnedpubkey` on Linux). A curl too old for that, or a Manager the worker cannot reach, downloads as
+  before and says so.
+- Requests that change something, and the live updates, are refused when the browser says they come from another
+  origin. A reverse proxy must pass the `Host` header unchanged.
+- Login limit: IPv6 addresses count by their /64, the list of addresses is capped, and the plain admin password is
+  compared without revealing its length through timing.
+- A refused root login over SSH says that many distributions refuse password login for root and suggests a sudo account.
+- ws 8.23.1 and engine.io 6.6.13 (advisories GHSA-37g9-w4hg-h9qr and GHSA-v775-f652-7rv6).
+
+### Fixed
+- Every WinRM run failed on Windows Server 2012 R2 and 2008 R2 ("Add-Content: A parameter cannot be found"): the upload
+  used a PowerShell 5 parameter. The agent check also called that a login failure; it now says the run failed.
+- The "Toolkit, VME agents" link on a job page opens the VME agents tab.
+
+### Tests
+- PowerShell 2 upload commands, .NET names, root hint, IPv6 limit key, Origin check, settings file (sealing, wrong
+  password, changed file, cost limits, invalid content), export and import between two servers, the nbdkit proxy with
+  ranges, redirects and a changed certificate, a Stream read end to end with nbdkit 1.36 into qcow2, Manager keys
+  against openssl, agent scripts, precheck by address (49 tests).
+
 ## 0.9.11
 
 Fixes for 0.9.10 found in the lab and in the independent security review. Install it on every 0.9.10 worker.

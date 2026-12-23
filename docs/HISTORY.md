@@ -225,3 +225,22 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - 2026-11-29: v0.9.11 released on GitHub with the OVA, qcow2, `.nlu`, tar.gz and SHA256SUMS. A pasted PowerShell
   block arrived in reverse order; the steps were sent as `finish-0.9.11.ps1` instead and ran clean. Azzam: do it this
   way from now on. Rule added to CLAUDE.md.
+- 2026-12-01 lab (VME 10.12.135.x): Toolkit agent install on Windows-Server-2012-R2-dummy failed with "Add-Content: A
+  parameter cannot be found" (`-NoNewline` needs PowerShell 5; 2012 R2 has 4). VME's own installAgent.ps1 then failed
+  with msiexec 1603 on .NET 4.5.1 (release 378675). Ubuntu22-dummy: root login refused (Ubuntu default), SSH works with
+  the `ubuntu` user. PO-WinS16-Test: the VM could not reach the worker at all (network, not Nodelift).
+- 2026-12-02: Azzam looked at ev2ahv 0.3.10 (everRun to Nutanix AHV, Rocky 9, Prism Central v4). Nutanix as a source
+  stays at 0.12.0, through Prism v4 (image or OVA export); no code from ev2ahv is copied.
+- 2026-12-02: 0.9.12 approved as A to D (lab bugs, settings file, precheck by address, review findings) and built as a
+  release candidate. ws and engine.io updated for new advisories found by the audit step. PowerShell syntax could not be
+  checked in the session (running pwsh was refused); the lab run covers it.
+
+- 2026-12-05: Azzam asked to merge 0.9.13 and 0.9.14 into one 0.9.13 ("make no mistake", laptop off meanwhile): import
+  of OVA, OVF and VMDK (browser upload and shares), the appliance layer in `.nlu`, GitHub Actions for the images. Built
+  as a release candidate on top of the 0.9.12 candidate, not pushed. Tested in the session: OVA tar index and OVF
+  parse, a real qemu-img read inside an OVA compared byte for byte, uploads with 409 and resume, a files job in demo
+  mode, the update script against a scratch root (update, failed start, rollback, forward again), and a click-through
+  of the new page and the wizard (desktop, phone, dark). The click-through found two bugs, both fixed before the build:
+  picking a file did not start the upload (the file list was read after the input was cleared) and a table widened the
+  page on a phone. Not tested here: a real OVA from vCenter, real NFS/SMB mounts, a real VME import, the appliance
+  console restart, and the GitHub workflow.

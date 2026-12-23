@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **0.9.11** (fixes for 0.9.10: pinned connections, login after an HTTPS switch, review findings), on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+Current release: **0.9.11** (fixes for 0.9.10: pinned connections, login after an HTTPS switch, review findings); 0.9.12 is a release candidate on the lab worker, and 0.9.13 (0.9.12 plus the import source and the appliance-layer update) is built as the next candidate. 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
 qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
 for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
@@ -124,20 +124,43 @@ Fixes for 0.9.10 (lab worker 10.12.130.251, 2026-11-29) and the clear findings o
 Lab checks for 0.9.11: after the update, Test in Connections for vCenter and VME, one job; `VMM_TLS=1`, login over
 HTTPS, then back to HTTP and login again; the HTTPS cause on the System page if 443 does not come up.
 
-## Batch 0.9.12 (approved, the second half of the 2026-11-29 plan; was 0.9.11)
+## 0.9.12 (built, release candidate on the lab worker)
 
-- Export and import of the worker settings (Connections, guest accounts, settings) as one file encrypted with a
-  password, for moving to a new worker and as a backup.
-- Precheck with a typed address in the Toolkit for VMs where VMware Tools does not run, and the multi-disk and
-  older-Linux checks over WinRM/SSH.
-- The remaining findings of the 0.9.10 independent review (password again for certificate and trust actions, the
-  nbdkit pin gap, login limit edge cases, Origin checks, agent scripts without TLS checks), as Azzam picks.
+- Settings file: export and import on the System page.
+- Toolkit: precheck by address; multi-disk and older-Linux checks before migration by address.
+- Lab findings of 2026-12-01: WinRM on PowerShell 4 and 2 (2012 R2, 2008 R2), .NET check and 1603 hint for the agent
+  MSI, root login hint.
+- Review findings left from 0.9.10: password for certificate actions, nbdkit through a pinned loopback proxy, login
+  limit edges, Origin check (also socket.io), agent scripts check the Manager certificate.
 
-## Batch 0.9.13 (proposed)
+Lab checks for 0.9.12 (before push):
+- Server 2012 R2 VM: Toolkit, VME agents, Check, then Install (WinRM upload works; .NET warning shown on 4.5.1).
+- After .NET 4.8 on that VM: the agent installs (confirms that .NET was the cause of 1603).
+- Ubuntu VM: agent install with the `ubuntu` account (sudo); with `root` the hint appears.
+- A job with Stream read from a vCenter or ESXi with "Allow self-signed": nbdkit through the proxy, speed as before.
+- Export settings on the lab worker, import on a new appliance, Test in Connections.
+- Trust a changed certificate (asks the password); login from another browser tab works; live updates work.
 
-- Import VMDK/OVA as a source (migrate from files, without vCenter).
-- `.nlu` that also updates the appliance layer: Ubuntu packages and settings, with a safe rollback (last: highest risk).
-- Optional: GitHub Actions builds the OVA and qcow2 for each release and attaches them.
+## 0.9.13 (built, release candidate; 0.9.13 and the planned 0.9.14 merged, Azzam 2026-12-05)
+
+- Import files: OVA, OVF and VMDK as a source, by browser upload (resumable) or read-only NFS/SMB share.
+- `.nlu` updates the appliance layer (rootfs files, missing packages) with backup and rollback.
+- GitHub Actions builds the OVA and qcow2 when a release is published.
+- Fixes: dialog focus, table overflow on phones.
+
+Lab checks for 0.9.13 (with the 0.9.12 checks above, before push):
+- Install the `.nlu` on the appliance from the System page (run by the 0.9.12 script, so no appliance files yet).
+  Then over SSH: `sudo /opt/vme-migrator/scripts/apply-update.sh --appliance-files`: it ends with "Appliance files of
+  0.9.13 written" (no console restart expected: the console files did not change since 0.9.10). On a worker that is
+  not an appliance it stops with "not a Nodelift appliance", which is correct. The real test of the
+  appliance layer (console restart, rollback of the files) comes with the first update after 0.9.13.
+- Restore the 0.9.12 backup on the System page once, then install the 0.9.13 `.nlu` again.
+- Upload a real OVA exported from vCenter (some GB) from a laptop, pause, close the tab, pick it again: it continues.
+- Dry run, then a real migration of that OVA to VME: Windows and Linux, boots, drivers.
+- Add an SMB share holding an OVA: it mounts read-only, the OVA appears, a job reads it from the share.
+- A lone VMDK (thin, streamOptimized from an OVA, or descriptor plus -flat from a datastore) with VM settings set.
+- GitHub Actions: publish the release with the tar.gz attached first; the workflow attaches the OVA and qcow2 (or
+  build them by hand as before if it fails: disk space or the 2 GiB asset limit).
 
 ## Proposed later versions (not approved yet)
 

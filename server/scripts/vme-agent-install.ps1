@@ -4,6 +4,8 @@
 $Manager = '__MANAGER__'
 $ApiKey = '__APIKEY__'
 $Msi = '__MSI__'
+# SHA-1 thumbprint of the Manager certificate as the worker saw it; empty when the worker could not read it.
+$Sha1 = '__SHA1__'
 $Svc = 'Morpheus Windows Agent'
 function Finish($ok, $msg) {
   Remove-Item (Join-Path $env:ProgramData 'nodelift-agent\MorpheusAgentSetup.msi') -Force -ErrorAction SilentlyContinue
@@ -11,7 +13,14 @@ function Finish($ok, $msg) {
   exit 0
 }
 
-[Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+# The Manager's certificate is usually self-signed: accept exactly the one the worker saw, or any when it saw none.
+if ($Sha1) {
+  [Net.ServicePointManager]::ServerCertificateValidationCallback = { param($s, $c, $ch, $e) $c.GetCertHashString() -eq $Sha1 }
+  'The download checks the Manager certificate (SHA-1 ' + $Sha1 + ')'
+} else {
+  [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+  'The worker could not read the Manager certificate: the download does not check it'
+}
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072 }
 catch { Finish $false 'TLS 1.2 is not available in .NET on this VM. Install .NET 4.5 or later (on 2008 R2 with .NET 3.5.1: KB3154518).' }
 
@@ -23,7 +32,7 @@ for ($i = 1; $i -le 3 -and -not $got; $i++) {
   try { (New-Object Net.WebClient).DownloadFile("$Manager/msi/morpheus-agent/$Msi", $file); $got = $true; "Downloaded $Msi from the Manager" }
   catch { "Download attempt $i failed: $($_.Exception.Message)"; Start-Sleep -Seconds 10 }
 }
-if (-not $got) { Finish $false "Could not download $Msi from $Manager. Check that this VM reaches the Manager on port 443." }
+if (-not $got) { Finish $false "Could not download $Msi from $Manager. Check that this VM reaches the Manager on port 443, and that it is not shown another certificate than the worker sees." }
 
 if (Get-Service $Svc -ErrorAction SilentlyContinue) {
   'An agent is already installed: removing it first'

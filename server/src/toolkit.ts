@@ -3,7 +3,7 @@ import { config } from './config.js';
 import type { HvmHostApi } from './hvm.js';
 import { checkDomainName } from './hvm.js';
 import { mockDisksOutput, mockLegacyOutput } from './mock.js';
-import { KIT_SCRIPTS, parsePrecheckOutput, readKit, runGuestDisks, runGuestLegacy } from './precheck.js';
+import { KIT_SCRIPTS, parsePrecheckOutput, readKit, runGuestDisks, runGuestLegacy, runPrecheckAt } from './precheck.js';
 import type { SourceApi } from './source.js';
 import { shq, SshError, SshSession } from './ssh.js';
 import type { GuestAccount, GuestPrecheckResult } from './types.js';
@@ -14,7 +14,7 @@ import type { VmeApi } from './vme.js';
 // Toolkit: the kit's multi-disk script and the SLES 11 host convert, run on demand outside a migration job
 // (VMs restored by Veeam or Zerto, or a check after a job). Runs live in memory and stream to the browser.
 
-export type ToolkitKind = 'disks-before' | 'disks-after' | 'legacy-before' | 'legacy-after' | 'sles' | 'agent';
+export type ToolkitKind = 'disks-before' | 'disks-after' | 'legacy-before' | 'legacy-after' | 'precheck-before' | 'sles' | 'agent';
 export type GuestScript = 'disks' | 'legacy';
 
 export interface ToolkitRun {
@@ -69,7 +69,7 @@ function emitSoon(r: ToolkitRun) {
 }
 
 /** Start a run in the background; the caller gets the run right away and follows it over the socket. */
-function start(base: Omit<ToolkitRun, 'id' | 'status' | 'startedAt' | 'output'>, script: string, work: (r: ToolkitRun, append: (t: string) => void) => Promise<string | void>) {
+function start(base: Omit<ToolkitRun, 'id' | 'status' | 'startedAt' | 'output'>, script: string | (() => string), work: (r: ToolkitRun, append: (t: string) => void) => Promise<string | void>) {
   const r: ToolkitRun = { ...base, id: crypto.randomUUID().slice(0, 8), status: 'running', startedAt: new Date().toISOString(), output: '' };
   push(r);
   const append = (t: string) => { r.output += t; emitSoon(r); };
@@ -77,7 +77,9 @@ function start(base: Omit<ToolkitRun, 'id' | 'status' | 'startedAt' | 'output'>,
     try {
       const final = await work(r, append);
       if (typeof final === 'string') r.output = final;
-      r.result = parsePrecheckOutput(r.output, script);
+      r.result = parsePrecheckOutput(r.output, typeof script === 'function' ? script() : script);
+      // The precheck by address is check only; its [FIX] offers are applied through VMware Tools by a job.
+      if (r.kind === 'precheck-before') r.result.fixable = [];
       r.status = /OK:\s*\d+\s+FIXED:/.test(r.output) ? 'done' : 'failed';
       if (r.status === 'failed') r.error ??= r.result.lines[0]?.replace(/^\[FAIL\]\s*/, '') || 'The script produced no summary.';
     } catch (e) {
@@ -115,27 +117,32 @@ export function guestBefore(o: { script: GuestScript; source: SourceApi; vmId: s
     });
 }
 
-/** After migration, in the VM running on VME: SSH for Linux, WinRM for Windows. */
-export function guestAfter(o: { script: GuestScript; os: 'linux' | 'windows'; host: string; port?: number; account: GuestAccount; fixKeys?: string[] }) {
+/**
+ * By address: SSH for Linux, WinRM for Windows. After migration in the VM on VME, or before migration in a source VM
+ * whose VMware Tools do not run.
+ */
+export function guestAfter(o: { script: GuestScript; os: 'linux' | 'windows'; host: string; port?: number; account: GuestAccount; fixKeys?: string[]; phase?: 'before' | 'after' }) {
   const fixKeys = safeKeys(o.fixKeys);
+  const phase = o.phase === 'before' ? 'before' : 'after';
   if (o.script === 'legacy' && o.os !== 'linux') throw new Error('The older-Linux check runs on Linux VMs.');
+  if (o.account.os !== o.os) throw new Error(`Account "${o.account.name}" is for ${o.account.os}; pick a ${o.os} account.`);
   const port = o.port || (o.os === 'windows' ? 5985 : 22);
   if (!/^[A-Za-z0-9.:-]+$/.test(o.host)) throw new Error('Enter an IP address or host name.');
   const script = o.script === 'legacy' ? KIT_SCRIPTS.legacyLinux : o.os === 'windows' ? KIT_SCRIPTS.disksWindows : KIT_SCRIPTS.disksLinux;
-  const request = { os: o.os, host: o.host, port, accountId: o.account.id };
-  return start({ kind: `${o.script}-after`, mode: fixKeys.length ? 'fix' : 'check', target: o.host, where: `${o.host}:${port}`, fixKeys, request }, script, async (r, append) => {
+  const request = { os: o.os, host: o.host, port, accountId: o.account.id, phase };
+  return start({ kind: `${o.script}-${phase}`, mode: fixKeys.length ? 'fix' : 'check', target: o.host, where: `${o.host}:${port}`, fixKeys, request }, script, async (r, append) => {
     if (config.mock) {
       await new Promise((res) => setTimeout(res, 1500));
       if (o.account.password === 'salah') throw new SshError(`Login to ${o.host} failed.`, 'Wrong username or password.');
       return o.script === 'legacy'
-        ? mockLegacyOutput(`ip:${o.host}`, 'after', fixKeys, o.host, true)
-        : mockDisksOutput(`ip:${o.host}`, o.os, 'after', fixKeys, o.host);
+        ? mockLegacyOutput(`ip:${o.host}`, phase, fixKeys, o.host, true)
+        : mockDisksOutput(`ip:${o.host}`, o.os, phase, fixKeys, o.host);
     }
     if (o.os === 'linux') {
       const s = await SshSession.open({ host: o.host, port, username: o.account.username, password: o.account.password });
       try {
         append(`Connected to ${o.host} as ${o.account.username}${s.root ? '' : ' (sudo)'}. Host key ${s.fingerprint}.\n\n`);
-        const args = `--phase=after ${fixKeys.length ? `--fix=${fixKeys.join(',')}` : '--check'} --lang=en`;
+        const args = `--phase=${phase} ${fixKeys.length ? `--fix=${fixKeys.join(',')}` : '--check'} --lang=en`;
         await s.runScript(script, readKit(script), args, { sudo: !s.root, onOutput: append });
         return r.output;
       } finally { s.close(); }
@@ -144,10 +151,29 @@ export function guestAfter(o: { script: GuestScript; os: 'linux' | 'windows'; ho
     const out = await winrmRun({
       host: o.host, port, username: o.account.username, password: o.account.password, script_name: script,
       script_b64: readKit(script).toString('base64'),
-      args: ['-Phase', 'after', ...(fixKeys.length ? ['-Fix', fixKeys.join(',')] : ['-CheckOnly']), '-Lang', 'en'],
+      args: ['-Phase', phase, ...(fixKeys.length ? ['-Fix', fixKeys.join(',')] : ['-CheckOnly']), '-Lang', 'en'],
     });
     return r.output + out;
   });
+}
+
+/**
+ * The VirtIO precheck by address, check only: for a source VM whose VMware Tools do not run. Same scripts and rules as
+ * the job's fallback (runNetworkPrecheck): fixes are not applied this way.
+ */
+export function precheckAt(o: { os: 'linux' | 'windows'; host: string; account: GuestAccount }) {
+  if (o.account.os !== o.os) throw new Error(`Account "${o.account.name}" is for ${o.account.os}; pick a ${o.os} account.`);
+  if (!/^[A-Za-z0-9.:-]+$/.test(o.host)) throw new Error('Enter an IP address or host name.');
+  const port = o.os === 'windows' ? 5985 : 22;
+  const request = { os: o.os, host: o.host, accountId: o.account.id };
+  let script: string = o.os === 'windows' ? KIT_SCRIPTS.windows : KIT_SCRIPTS.linux;
+  const r = start({ kind: 'precheck-before', mode: 'check', target: o.host, where: `${o.host}:${port}`, request }, () => script, async (run, append) => {
+    append(`Connecting to ${o.host}:${port} over ${o.os === 'windows' ? 'WinRM' : 'SSH'} as ${o.account.username}. Check only: fixes are applied by a migration job through VMware Tools, or by running the kit in the VM.\n\n`);
+    const res = await runPrecheckAt({ os: o.os, host: o.host, account: o.account, signal: new AbortController().signal, log: (m) => append(`${m}\n`) });
+    script = res.script;
+    return run.output + res.output;
+  });
+  return r;
 }
 
 /**

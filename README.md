@@ -1,10 +1,20 @@
 # Nodelift Migration Tools
 
-Version 0.9.11. Tool idea by hfzhakim.
+Version 0.9.13. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
 The app has a built-in **Guide** (the "?" in the sidebar, and next to the settings it explains) that covers the pipeline, the read methods, the work location, compression, which method to use when, multi-disk VMs, Windows drivers, SLES 11, the Toolkit and worker sizing.
+
+New in 0.9.13: **Import files**, a source without vCenter: upload an OVA, OVF or VMDK from the browser (in pieces that
+resume after a dropped connection) or read it from an NFS or SMB share mounted read-only, then pick **Import library** as
+the source in New migration. A disk inside an OVA is read in place, without unpacking. An update (`.nlu`) on the
+appliance now also updates the appliance's own files (console, systemd units, sysctl) and restores them on rollback.
+
+New in 0.9.12: a **settings file** (System page) carries the connections, guest accounts, HVM hosts, pins and settings to a
+new worker, encrypted with a password you choose; the Toolkit runs the **precheck by address** and the multi-disk and
+older-Linux checks over SSH or WinRM for source VMs whose VMware Tools do not run; WinRM runs work on Windows Server 2012
+R2 and 2008 R2 again. Details in [CHANGELOG.md](CHANGELOG.md).
 
 New in 0.9.1: **updates from the web** (System page) and the appliance console from a signed bundle, with a backup of the
 replaced version, automatic rollback and a restore list (see [Updates from a signed bundle](#updates-from-a-signed-bundle)).
@@ -176,7 +186,9 @@ Configuration lives in `/etc/vme-migrator.env` (created by `install.sh`; example
 
 The service runs as root because it mounts NFS/SMB shares and attaches HotAdd disks. Do not run the server by hand in an SSH session for real migrations; if the session drops, the process dies mid-job.
 
-The UI serves plain HTTP. On a client network, put a TLS reverse proxy (nginx, Caddy) in front of it, or limit access to the management subnet.
+With `VMM_TLS=1` (the appliance and new installs) the UI serves HTTPS itself; see the System page for its certificate. A
+reverse proxy in front of it must pass the `Host` header unchanged: requests that change something are refused when the
+browser's `Origin` is not that host.
 
 ## Updates from a signed bundle
 
@@ -386,9 +398,10 @@ A menu for the kit scripts outside a migration job: VMs moved by Veeam, Zerto or
 
 | Tab | Runs | Reaches the VM through |
 |---|---|---|
-| Multi-disk check, Before | `vme-disks-*` phase before, in the source VM | VMware Tools Guest Operations, with a guest account |
+| Multi-disk check, Before | `vme-disks-*` phase before, in the source VM | VMware Tools Guest Operations, with a guest account, or by address (SSH or WinRM) when the Tools do not run |
 | Multi-disk check, After | `vme-disks-*` phase after, in the VM on VME | SSH port 22 (Linux, root or sudo) or WinRM port 5985 (Windows, built-in Administrator, needs `python3-winrm` on the worker) |
-| Older Linux, Before / After | `vme-linux-legacy.sh`, Linux only | VMware Tools (before), SSH (after) |
+| Older Linux, Before / After | `vme-linux-legacy.sh`, Linux only | VMware Tools or SSH (before), SSH (after) |
+| Precheck by address | the VirtIO precheck, check only, in a source VM whose VMware Tools do not run | SSH 22 or WinRM 5985; fixes are applied by a job through VMware Tools |
 | SLES 11 convert | `hvm-sles11-rhellold-convert.sh` preview, apply, roll back | SSH to the HVM node |
 | VME agents | agent check and install, any VM on VME | WinRM 5985 or SSH 22 from the worker; the VM reaches the Manager on 443 |
 
@@ -512,17 +525,21 @@ server/src/
   winfix.ts     Windows boot registry alignment (scripts/vme-winfix.py)
   netfix.ts     static IP carry-over and Windows legacy drivers (scripts/vme-guestnet.py)
   update.ts     signed update bundles: verify, status, history, backups (update-cli.ts for scripts)
+  imports.ts    import library: OVA/OVF/VMDK files (tar index, OVF parse), resumable uploads, read-only shares
   ssh.ts        SSH sessions: pinned host keys, sudo, script runs with nohup, reverse port forwarding
   hvm.ts        HVM node: domains, volumes, data disk writes (qemu-nbd + tunnel), SATA/e1000 switch
-  toolkit.ts    Toolkit runs: vme-disks before/after, SLES 11 convert, VME agents
+  toolkit.ts    Toolkit runs: vme-disks before/after, precheck by address, SLES 11 convert, VME agents
   agent.ts      VME agent check and install from the worker (scripts/vme-agent-*.ps1/.sh)
   winrm.ts      WinRM runs through scripts/winrm-run.py
   store.ts      JSON state and credential encryption (sources, VME, guest accounts)
+  settingsfile.ts  the settings file: export and import, encrypted with a password (scrypt, AES-256-GCM)
+  guard.ts      login limit key (IPv6 by /64) and the Origin check on requests that change something
   mock.ts       simulated data and transfers
   report.ts     CSV export
 precheck-kit/   precheck scripts and the VirtIO installer uploaded to guests
-web/src/        React UI: pages/ (New migration, Jobs, Toolkit, Connections, Storage, Worker), help.tsx (Guide)
+web/src/        React UI: pages/ (New migration, Jobs, Import files, Toolkit, Connections, Storage, Worker), help.tsx (Guide)
 scripts/        package.sh (release package), build-update.sh, sign-update.mjs, release-key.mjs, apply-update.sh
 release-keys/   public keys trusted to sign update bundles
+.github/workflows/appliance.yml  builds the OVA and qcow2 when a release is published
 licenses/       font licenses
 ```

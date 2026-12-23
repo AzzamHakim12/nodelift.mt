@@ -17,6 +17,7 @@ import { datastoreAccess, engineSettings, getWorkDir, guestAccounts, jobs, lease
 import type { ScsiSlot, WorkerVmInfo } from './vim.js';
 import { fmtRate } from './units.js';
 import { agentInstall } from './agent.js';
+import { diskInput, FILES_SOURCE_ID, findItem } from './imports.js';
 import { guestIpProblem, usableGuestIps } from './guestip.js';
 import net from 'node:net';
 import { buildProvisionPayload, buildVirtualImagePayload, type InstanceState, type VmeApi } from './vme.js';
@@ -41,8 +42,11 @@ const fmtGiB = (b: number) => `${(b / GiB).toFixed(1)} GiB`;
 const now = () => new Date().toISOString();
 
 export const TRANSFER_LABEL: Record<ResolvedTransfer, string> = {
-  hotadd: 'HotAdd', stream: 'Stream', export: 'Export', mount: 'Read from NFS mount',
+  hotadd: 'HotAdd', stream: 'Stream', export: 'Export', mount: 'Read from NFS mount', file: 'Read from the import library',
 };
+
+/** A job whose source is the import library (OVA, OVF, VMDK): no source VM to check, stop or start. */
+const fromFiles = (job: Pick<MigrationJob, 'sourceId'>) => job.sourceId === FILES_SOURCE_ID;
 
 class StepFailure extends Error {}
 class Cancelled extends Error {}
@@ -97,7 +101,7 @@ const dataVolumesOf = (vm: VmDetail) => vm.disks.slice(1).map((d, i) => ({ name:
 
 /** Where the convert step reads the disk from. */
 type DiskSource =
-  | { kind: 'file'; path: string }
+  | { kind: 'file'; path: string; format?: 'vmdk' | 'json' }
   | { kind: 'device'; dev: string }
   | { kind: 'http'; fa: FileAccess };
 
@@ -242,6 +246,7 @@ export class Engine {
     const job = jobs.get(id);
     if (!job) throw new Error('Job not found');
     if (job.status === 'running' || job.status === 'queued') throw new Error('Wait for the job to finish, or cancel it first');
+    if (fromFiles(job)) throw new Error('This job migrated imported files: there is no source VM to start.');
     if (job.result?.instanceId && job.result.roles?.dc && !confirm.dcCopyGone) {
       throw new Error(`This is a domain controller and instance #${job.result.instanceId} exists in VME. Delete that instance, or make sure it never started, before the source runs again.`);
     }
@@ -300,6 +305,7 @@ export class Engine {
       tempdisk: no(''), folder: no(''),
     };
     if (!disk) { plan.error = 'The VM has no disks.'; return plan; }
+    if (sourceId === FILES_SOURCE_ID) return this.planFiles(vm, options, plan);
 
     const tools = await detectTools();
     const acc = datastoreAccess.get(disk.datastore);
@@ -341,8 +347,8 @@ export class Engine {
 
     const want = options.transfer ?? 'auto';
     if (want === 'auto' || want === 'export') {
-      const order: ResolvedTransfer[] = want === 'auto' ? ['mount', 'hotadd', 'stream', 'export'] : ['mount', 'export'];
-      plan.transfer = order.find((m) => plan.available[m].ok) ?? null;
+      const order: Array<keyof TransferPlan['available'] & ResolvedTransfer> = want === 'auto' ? ['mount', 'hotadd', 'stream', 'export'] : ['mount', 'export'];
+      plan.transfer = order.find((m) => plan.available[m]?.ok) ?? null;
     } else if (plan.available[want].ok) {
       plan.transfer = want;
     } else {
@@ -418,6 +424,30 @@ export class Engine {
       plan.workTarget = 'tempdisk';
       notes.push('The work folder is too small, using the temporary vdisk.');
     }
+    return plan;
+  }
+
+  /** Import library: the disks are read where they are, so only the work folder (or temp vdisk) needs room for the qcow2. */
+  private planFiles(vm: VmDetail, options: JobOptions, plan: TransferPlan): TransferPlan {
+    const total = vm.disks.reduce((t, d) => t + d.capacityBytes, 0);
+    const no = { ok: false, reason: 'Not for imported files.' };
+    plan.available = { hotadd: no, stream: no, export: no, mount: no, file: { ok: true, reason: 'Read in place from the import library, with no copy.' } };
+    plan.transfer = 'file';
+    plan.readFrom = vm.disks[0]?.datastore ?? 'Import library';
+    plan.tempdisk = { ok: false, reason: 'The temporary vdisk needs a worker VM in vCenter; imported files use the work folder.' };
+    if ((options.transfer ?? 'auto') !== 'auto') plan.notes.push('Imported files are always read in place; the transfer choice does not apply.');
+    if (options.workTarget === 'tempdisk') { plan.error = 'The temporary vdisk is not available for imported files. Pick the work folder.'; return plan; }
+    plan.needBytes = total;
+    let free = 0;
+    try { const st = fs.statfsSync(workRootDir()); free = config.mock ? 300 * GiB : st.bavail * st.bsize; } catch { /* reported below */ }
+    plan.folder = free >= total
+      ? { ok: true, reason: `${fmtGiB(free)} free in ${getWorkDir()}.`, freeBytes: free }
+      : { ok: false, reason: `Needs up to ~${fmtGiB(total)}, ${fmtGiB(free)} free in ${getWorkDir()}.`, freeBytes: free };
+    plan.workTarget = 'folder';
+    if (!plan.folder.ok) plan.notes.push(`The qcow2 files can grow to ${fmtGiB(total)} if the disks are full; ${plan.folder.reason} The job fails midway if the used data exceeds the free space.`);
+    if (vm.disks.length > 1) plan.notes.push(`${vm.disks.length} disks: the first becomes the VME image, the other ${vm.disks.length - 1} are written into the instance's data volumes through the HVM host.`);
+    if (total >= TiB && (options.compress ?? 'off') !== 'off') plan.notes.push(`The disks add up to ${fmtGiB(total)}: qcow2 compression costs CPU on every byte and saves little on data disks. Consider compression off.`);
+    plan.space = [];
     return plan;
   }
 
@@ -569,6 +599,7 @@ export class Engine {
       this.log(job, 'info', `The instance will be named "${n}"${!job.options.instanceName?.trim() && cleanName(vm.name) !== vm.name ? ' (spaces and symbols in the VM name replaced by -)' : ''}.`);
     }
     if (vm.disks.length === 0) errors.push('The VM has no disks.');
+    if (fromFiles(job)) this.log(job, 'info', `Source: ${vm.disks.map((d) => d.vmdkFile).join(', ')} in the import library.`);
     if (vm.disks.some((d) => d.isSnapshotDelta)) errors.push('The VM still has snapshots. Delete or consolidate them in vCenter first.');
     if (vm.disks.some((d) => !d.vmdkFile)) errors.push('A disk has no VMDK file (RDM or raw?). Not supported.');
     // Shared disks (SAP on SUSE HA, SBD, cluster data): the partner keeps writing, and VME gets two private copies.
@@ -637,6 +668,8 @@ export class Engine {
       if (fixed.length) {
         job.result!.network = fixed;
         this.log(job, 'info', `Static IP to carry over: ${fixed.map((n, i) => `NIC ${i + 1} ${describeNic(n)}`).join('; ')}.`);
+      } else if (fromFiles(job)) {
+        this.log(job, 'info', 'Imported files carry no IP settings: the new NIC starts as the guest has it configured. Set a static address by hand after the first boot if needed.');
       } else if (vm.powerState !== 'POWERED_ON') {
         warns.push('The VM is powered off, so its IP settings could not be read. Set the address on the new NIC by hand after the first boot.');
       } else if (!vm.guestNet?.length) {
@@ -696,6 +729,15 @@ export class Engine {
   }
 
   private async runPrecheck(job: MigrationJob, vm: VmDetail, signal: AbortSignal) {
+    if (fromFiles(job)) {
+      // No running VM: nothing to check in a guest. Windows still gets the VirtIO drivers injected at convert.
+      const win = guestOsOf(vm) === 'windows';
+      this.setStep(job, 'precheck', { status: 'skipped', detail: 'Imported files: no running VM to check' });
+      this.log(job, 'warn', `No guest precheck for imported files. ${win
+        ? 'The VirtIO drivers are injected into the converted disk (unless that option is off).'
+        : 'The VirtIO modules must already be in the initramfs: run the kit in the VM before exporting it, or run Toolkit, Precheck by address on the source VM.'}`);
+      return;
+    }
     await this.runKitPrecheck(job, vm, signal);
     await this.checkRoles(job, vm, signal);
     const os = guestOsOf(vm);
@@ -1031,6 +1073,10 @@ export class Engine {
   }
 
   private async shutdown(job: MigrationJob, vm: VmDetail, signal: AbortSignal) {
+    if (fromFiles(job)) {
+      this.setStep(job, 'shutdown', { status: 'skipped', detail: 'Imported files: no source VM to shut down' });
+      return;
+    }
     const src = this.deps.source(job.sourceId ?? 'vc');
     if (job.result?.roles?.adsync && job.options.pauseEntraSync !== false) {
       const account = guestAccounts.get(job.options.guestAccountWindows ?? '');
@@ -1270,6 +1316,14 @@ export class Engine {
 
     if (plan.transfer === 'mount') return { kind: 'file', path: await this.readFromMount(job, disk.path, datastoreAccess.get(disk.datastore)!.mountPath, tag) };
 
+    if (plan.transfer === 'file') {
+      const r = findItem(vm.id);
+      const { input, format } = diskInput(r, idx);
+      this.setStep(job, 'download', { status: 'skipped', detail: `${tag}read in place from the import library` });
+      this.log(job, 'info', `${tag}${disk.vmdkFile} read in place${format === 'json' ? ' from inside the OVA (no unpacking)' : ''}.`);
+      return { kind: 'file', path: input, format };
+    }
+
     if (plan.transfer === 'hotadd') {
       const { w, ops } = this.workerRef(job);
       const { dev } = await this.attachToWorker(job, 'hotadd', disk.capacityBytes, ctx, signal, async (slot, info) => {
@@ -1360,7 +1414,7 @@ export class Engine {
     if (compress !== 'off' && idx === 0) this.log(job, 'info', `qcow2 compressed (${compress}).`);
     if (source.kind === 'http') await this.deps.converter.fromHttp(source.fa, out, progress, signal, compress);
     else if (source.kind === 'device') await this.deps.converter.toQcow2(`/dev/${source.dev}`, out, progress, signal, 'raw', compress);
-    else await this.deps.converter.toQcow2(source.path, out, progress, signal, 'vmdk', compress);
+    else await this.deps.converter.toQcow2(source.path, out, progress, signal, source.format ?? 'vmdk', compress);
     const info = await this.deps.converter.info(out);
     this.setStep(job, 'convert', { progress: 100, detail: `${tag}qcow2 ${fmtGiB(info.actualSize)} used of ${fmtGiB(info.virtualSize)}` });
     this.log(job, 'info', `Convert finished: ${path.basename(out)} (${fmtGiB(info.actualSize)} / ${fmtGiB(info.virtualSize)}).`);

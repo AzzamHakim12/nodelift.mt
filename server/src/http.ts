@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -64,6 +65,92 @@ export function verifyPin(url: string): Promise<void> {
     const t = setTimeout(() => { sock.destroy(); reject(new Error(`Could not connect to ${u.host}: timeout`)); }, 15_000);
     sock.once('secureConnect', () => { clearTimeout(t); const bad = checkPin(u.hostname, port, sock); sock.end(); bad ? reject(new Error(`Could not connect to ${u.host}: ${bad.message}`)) : resolve(); });
     sock.once('error', (e) => { clearTimeout(t); reject(new Error(`Could not connect to ${u.host}: ${e.message}`)); });
+  });
+}
+
+// Hop-by-hop headers stay between the two ends of one connection.
+const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'host']);
+
+/**
+ * A plain-HTTP proxy on 127.0.0.1 for one https origin, for tools that cannot pin a certificate (nbdkit-curl). Every
+ * connection to the host goes through pinnedConnect, so the pin is checked on the connection that carries the
+ * password, not on a separate test connection first. Loopback only; it closes with the job.
+ */
+export async function pinnedProxy(target: string): Promise<{ url: (u: string) => string; close: () => Promise<void> }> {
+  const t = new URL(target);
+  if (t.protocol !== 'https:') throw new Error('pinnedProxy needs an https URL.');
+  const origin = t.origin;
+  const server = http.createServer((req, res) => {
+    const headers: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(req.headers)) if (v !== undefined && !HOP.has(k)) headers[k] = v;
+    // nbdkit only reads (GET and HEAD). Redirects are followed here, each hop through the pinned connector, so curl
+    // never connects to a host itself; like curl, the password is not sent on to another host.
+    const method = req.method === 'HEAD' ? 'HEAD' : 'GET';
+    const fetchHop = async () => {
+      let at = new URL(req.url ?? '/', origin);
+      for (let hop = 0; ; hop++) {
+        if (at.protocol !== 'https:') throw new Error(`redirect to ${at.protocol} refused`);
+        if (at.origin !== origin) delete headers.authorization;
+        const up = await laxLong.request({ origin: at.origin, path: `${at.pathname}${at.search}`, method, headers });
+        const loc = up.headers.location;
+        if (up.statusCode >= 300 && up.statusCode < 400 && typeof loc === 'string') {
+          await up.body.dump();
+          if (hop >= 5) throw new Error('too many redirects');
+          at = new URL(loc, at);
+          continue;
+        }
+        return up;
+      }
+    };
+    fetchHop()
+      .then((up) => {
+        const out: Record<string, string | string[]> = {};
+        for (const [k, v] of Object.entries(up.headers)) if (v !== undefined && !HOP.has(k)) out[k] = v;
+        res.writeHead(up.statusCode, out);
+        return pipeline(up.body, res);
+      })
+      .catch((e: Error) => {
+        if (!res.headersSent) { res.writeHead(502, { 'content-type': 'text/plain' }); res.end(`Nodelift proxy to ${t.host}: ${e.message}`); }
+        else res.destroy();
+        console.warn(`[tls] proxy to ${t.host}: ${e.message}`);
+      });
+  });
+  server.keepAliveTimeout = 60_000;
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve()); });
+  const port = (server.address() as net.AddressInfo).port;
+  return {
+    url: (u: string) => { const x = new URL(u); if (x.origin !== origin) throw new Error(`${u} is not on ${origin}`); return `http://127.0.0.1:${port}${x.pathname}${x.search}`; },
+    close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+  };
+}
+
+export interface ManagerKeys { sha1: string; spkiSha256: string }
+
+/**
+ * Keys of the certificate an https URL presents, read over a checked connection (pinned when self-signed is allowed,
+ * CA-verified otherwise). The agent scripts use them so a VM downloads from the Manager only when it sees the same
+ * certificate. Null when the worker cannot reach the URL: the scripts then download as before, without the check.
+ */
+export function managerKeys(url: string, allowSelfSigned: boolean): Promise<ManagerKeys | null> {
+  const u = new URL(url);
+  if (u.protocol !== 'https:') return Promise.resolve(null);
+  const port = Number(u.port) || 443;
+  return new Promise((resolve) => {
+    const sock = tls.connect({ host: u.hostname, port, servername: net.isIP(u.hostname) ? undefined : u.hostname, rejectUnauthorized: !allowSelfSigned });
+    const t = setTimeout(() => { sock.destroy(); resolve(null); }, 15_000);
+    sock.once('error', () => { clearTimeout(t); resolve(null); });
+    sock.once('secureConnect', () => {
+      clearTimeout(t);
+      const bad = allowSelfSigned ? checkPin(u.hostname, port, sock) : null;
+      const raw = sock.getPeerCertificate()?.raw;
+      sock.end();
+      if (bad || !raw) return resolve(null);
+      const x = new crypto.X509Certificate(raw);
+      resolve({
+        sha1: crypto.createHash('sha1').update(raw).digest('hex').toUpperCase(),
+        spkiSha256: crypto.createHash('sha256').update(x.publicKey.export({ type: 'spki', format: 'der' })).digest('base64'),
+      });
+    });
   });
 }
 

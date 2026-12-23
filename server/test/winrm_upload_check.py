@@ -8,7 +8,7 @@ spec = importlib.util.spec_from_file_location('w', script_path)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
-seen = {'max': 0, 'chunks': []}
+seen = {'max': 0, 'chunks': [], 'cmds': []}
 
 class Resp:
     status_code, std_out, std_err = 0, b'ok', b''
@@ -22,9 +22,10 @@ class Recorder(winrm.Session):
         mm = re.match(r'powershell -encodedcommand (\S+)$', line)
         if mm:
             ps = base64.b64decode(mm.group(1)).decode('utf_16_le')
-            v = re.search(r"Add-Content .* -Value '([^']*)'", ps)
+            v = re.search(r"AppendAllText\('[^']*', '([^']*)'\)", ps)
             if v:
                 seen['chunks'].append(v.group(1))
+            seen['cmds'].append(ps)
         return Resp()
 
 winrm.Session = Recorder
@@ -32,4 +33,4 @@ payload = bytes((i * 7) % 256 for i in range(size))
 b64 = base64.b64encode(payload).decode()
 m.json.load = lambda _f: {'host': 'h', 'username': 'u', 'password': 'p', 'script_name': 'x.ps1', 'script_b64': b64, 'args': []}
 r = m.main()
-print(json.dumps({'ok': r.get('ok'), 'error': r.get('error'), 'max': seen['max'], 'same': ''.join(seen['chunks']) == b64}))
+print(json.dumps({'ok': r.get('ok'), 'error': r.get('error'), 'max': seen['max'], 'same': ''.join(seen['chunks']) == b64, 'cmds': seen['cmds']}))

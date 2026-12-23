@@ -3,12 +3,16 @@ import type { MigrationJob, StepId } from './api';
 
 export function Dialog({ title, onClose, children, wide, className }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Callers pass a new onClose on every render; the focus setup below must run once, or typing in a later field
+  // sends the focus back to the first one.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const first = [...(ref.current?.querySelectorAll<HTMLElement>('input, select, textarea, button:not(.dialog-close)') ?? [])].find((el) => el.offsetParent !== null);
     (first ?? ref.current)?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') close.current();
       if (e.key !== 'Tab' || !ref.current) return;
       // Keep Tab inside the dialog.
       const items = [...ref.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea, summary, [tabindex="0"]')].filter((el) => el.offsetParent !== null);
@@ -19,7 +23,7 @@ export function Dialog({ title, onClose, children, wide, className }: { title: s
     };
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('keydown', onKey); prev?.focus?.(); };
-  }, [onClose]);
+  }, []);
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className={`dialog${wide ? ' wide' : ''}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title} ref={ref} tabIndex={-1}>

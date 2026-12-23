@@ -147,7 +147,8 @@ export interface TargetSpec {
  *  auto:   best available, in that order (a datastore set to "mount" is always read in place)
  */
 export type TransferMode = 'auto' | 'hotadd' | 'stream' | 'export';
-export type ResolvedTransfer = 'hotadd' | 'stream' | 'export' | 'mount';
+// 'file': an imported OVA, OVF or VMDK, read in place from the import library.
+export type ResolvedTransfer = 'hotadd' | 'stream' | 'export' | 'mount' | 'file';
 
 /** Where the qcow2 (and the raw copy for export) is written. */
 export type WorkTarget = 'auto' | 'folder' | 'tempdisk';
@@ -374,11 +375,52 @@ export interface TransferPlan {
   workTarget: 'folder' | 'tempdisk' | null;
   readFrom: string;           // host name the data comes from
   needBytes: number;          // space needed in the work location (upper bound)
-  available: Record<'hotadd' | 'stream' | 'export' | 'mount', { ok: boolean; reason: string }>;
+  available: Record<'hotadd' | 'stream' | 'export' | 'mount', { ok: boolean; reason: string }> & { file?: { ok: boolean; reason: string } };
   tempdisk: { ok: boolean; reason: string };
   folder: { ok: boolean; reason: string; freeBytes?: number };
   space?: SpaceCheck[];       // free space where the job writes, checked before it starts
   estimate?: { seconds: number; basis: string };
   error?: string;
   notes: string[];
+}
+
+/** VM settings for a VMDK imported on its own (an OVA or OVF carries its own). */
+export interface ImportSpec {
+  name: string;
+  os: 'windows' | 'linux';
+  guestFullName: string;      // what the OS is, e.g. "Microsoft Windows Server 2019"; drives the OS-specific steps
+  cpu: number;
+  memoryMiB: number;
+  firmware: 'BIOS' | 'EFI';
+  network: string;            // label of the one NIC, mapped to a VME network in the wizard
+}
+
+/** An OVA, OVF or VMDK in the import library (uploaded, or on an import share). */
+export interface ImportItem {
+  id: string;
+  kind: 'ova' | 'ovf' | 'vmdk';
+  name: string;               // VM name from the OVF, or the file name
+  file: string;               // path relative to its folder
+  where: string;              // "Uploads" or the share name
+  shareId?: string;
+  sizeBytes: number;
+  modified: string;
+  sha256?: string;            // uploads only; 'pending' while it is computed
+  problem?: string;           // why it cannot be migrated as it is
+  summary?: { os: string; cpu: number; memoryMiB: number; disks: number; capacityBytes: number; nics: number; firmware: 'BIOS' | 'EFI' };
+  spec?: ImportSpec;          // VMDK only: the settings given on the Import page (defaults until changed)
+  specSet?: boolean;
+}
+
+/** An NFS or SMB share mounted read-only so its OVA, OVF and VMDK files can be imported. */
+export interface ImportShare {
+  id: string;
+  name: string;
+  kind: 'nfs' | 'smb';
+  source: string;             // server:/export or //server/share
+  mountPath: string;          // /mnt/nodelift-import/<id>
+  mountOptions?: string;
+  username?: string;          // SMB
+  domain?: string;            // SMB
+  password?: string;          // SMB; only in memory, stored encrypted
 }

@@ -4,7 +4,7 @@ import { go } from '../App';
 import { ALL_FIX_KEYS, FIX_GROUPS } from '../../../server/src/fixkeys';
 import {
   api, fmtGiB, loadPref, savePref, sourceLabel, TRANSFER_LABEL, type JobOptions, type MigrationJob, type StatusInfo, type TargetSpec,
-  type TransferPlan, type VmDetail, type VmSummary, type VmeCloudOptions, type VmeTargetOptions,
+  type PublicSource, type TransferPlan, type VmDetail, type VmSummary, type VmeCloudOptions, type VmeTargetOptions,
 } from '../api';
 import { cleanName, instanceNameFor, instanceNameProblem, namePartProblem } from '../../../server/src/naming';
 import { isBlocked, isOldWindows, isSles11, isWindowsVm, usesLegacyBus, vmFlags } from '../vmFlags';
@@ -51,8 +51,11 @@ const POWER_LABEL: Record<VmSummary['powerState'], string> = { POWERED_ON: 'On',
 
 type PlanRow = TransferPlan | { vmId: string; error: string; transfer?: undefined };
 
+// The import library shows up as one more source once it holds a file that can be migrated.
+const FILES_SOURCE: PublicSource = { id: 'files', kind: 'esxi', host: 'Import library', username: '', allowSelfSigned: false, hasPassword: false };
+
 export function Wizard({ status, ready }: { status: StatusInfo | null; ready: boolean }) {
-  const sources = status?.connections.sources ?? [];
+  const sources = useMemo(() => [...(status?.connections.sources ?? []), ...(status?.importLibrary?.items ? [FILES_SOURCE] : [])], [status]);
   const [step, setStep] = useState(0);
   const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null);
   const [problemSlot, setProblemSlot] = useState<HTMLElement | null>(null);
@@ -191,9 +194,9 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
   if (!ready) {
     return (
       <>
-        <PageHead title="New migration" lead="Pick VMs from VMware, set the target in VME, then run a dry run before the real migration." />
+        <PageHead title="New migration" lead="Pick VMs from VMware or the import library, set the target in VME, then run a dry run before the real migration." />
         <Empty title="Not ready to start" action={<a className="btn primary" href="#/connections">Set up connections</a>}>
-          Needs at least one source (vCenter or ESXi) and a connection to VME Manager.
+          Needs a source (vCenter, ESXi, or a file on the <a href="#/import">Import</a> page) and a connection to VME Manager.
         </Empty>
       </>
     );
@@ -201,7 +204,7 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
 
   return (
     <div className="wizard">
-      <PageHead title="New migration" lead="Pick VMs from VMware, set the target in VME, then run a dry run before the real migration." />
+      <PageHead title="New migration" lead="Pick VMs from VMware or the import library, set the target in VME, then run a dry run before the real migration." />
 
       <ol className="stepper" aria-label="Migration steps">
         {STEPS.map((label, i) => {
@@ -236,12 +239,12 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
         {step === 2 && (
           <StepTransfer
             options={options} setOptions={setOptions} plans={plans} busy={planBusy} err={planErr} onRecheck={runPlan}
-            runnable={runnable} sourceKind={source?.kind ?? 'vcenter'} status={status}
+            runnable={runnable} sourceKind={sourceId === FILES_SOURCE.id ? 'files' : source?.kind ?? 'vcenter'} status={status}
           />
         )}
         {step === 3 && (
           <StepReview
-            sourceLabelText={source ? sourceLabel(source) : ''} sourceId={sourceId}
+            sourceLabelText={source ? sourceLabel(source) : ''} sourceId={sourceId} fromFiles={sourceId === FILES_SOURCE.id}
             toRun={toRun} excluded={[...blocked, ...runnable.filter((d) => !okIds.has(d.id))]}
             plans={planOk as TransferPlan[]} target={target} setTarget={setTarget} opts={opts} cloudOpts={cloudOpts} portGroups={portGroups}
             options={options} setOptions={setOptions} status={status} onRefresh={refreshDetails} refreshing={refreshing} footerSlot={footerSlot} problemSlot={problemSlot}
@@ -478,7 +481,7 @@ function StepTarget({ opts, optsErr, cloudOpts, cloudErr, target, setTarget, run
           options={[['source', 'Match source VM'], ['custom', 'Custom'], ['plan', 'VME plan']]}
           onChange={(m) => setSizing({ mode: m })} />
         {sizing.mode === 'source' && (
-          <p className="hint">Each VM gets the same vCPU and RAM it has in VMware{runnable.length ? `: ${runnable.map((d) => `${d.name} ${d.cpu} vCPU / ${(d.memoryMiB / 1024).toFixed(0)} GB`).join(', ')}` : ''}.</p>
+          <p className="hint">Each VM gets the same vCPU and RAM it has in its source{runnable.length ? `: ${runnable.map((d) => `${d.name} ${d.cpu} vCPU / ${(d.memoryMiB / 1024).toFixed(0)} GB`).join(', ')}` : ''}.</p>
         )}
         {sizing.mode === 'custom' && (
           <div className="form-grid two">
@@ -503,7 +506,7 @@ function StepTarget({ opts, optsErr, cloudOpts, cloudErr, target, setTarget, run
 
       <div className="panel">
         <h2 className="panel-title">Network mapping</h2>
-        <p className="muted small">Each VMware port group is mapped to a VME network. MAC addresses change after migration.</p>
+        <p className="muted small">Each source network (a VMware port group, or the network named in an OVF or in the VM settings of a VMDK) is mapped to a VME network. MAC addresses change after migration.</p>
         {portGroups.length === 0 && <p className="muted">The selected VMs have no network adapters.</p>}
         <table className="grid netmap">
           <thead><tr><th>Port group VMware</th><th>Network VME</th></tr></thead>
@@ -543,7 +546,7 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
   err: string;
   onRecheck: () => void;
   runnable: VmDetail[];
-  sourceKind: 'vcenter' | 'esxi';
+  sourceKind: 'vcenter' | 'esxi' | 'files';
   status: StatusInfo | null;
 }) {
   const setOpt = <K extends keyof JobOptions>(k: K, v: JobOptions[K]) => setOptions((o) => ({ ...o, [k]: v }));
@@ -555,6 +558,12 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
 
   return (
     <div className="cols transfer">
+      {sourceKind === 'files' ? (
+        <div className="panel">
+          <p className="option-title">How the disk is read</p>
+          <p>Imported files are read where they are: a disk inside an OVA is read from the archive directly, so nothing is unpacked or downloaded first. The work folder only needs room for the converted qcow2.</p>
+        </div>
+      ) : (
       <div className="panel">
         <ChoiceList label="How the disk is read" help={<HelpButton topic="read" label="Reading the disk" />} value={options.transfer ?? 'auto'} onChange={(v) => setOpt('transfer', v)} options={[
           { value: 'auto', title: 'Automatic', body: 'Chosen per VM: NFS mount, then HotAdd, then Stream, then Export.' },
@@ -566,6 +575,7 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
         ]} />
         <p className="hint"><button type="button" className="link-btn" onClick={() => openHelp('choose')}>Which method fits which situation</button></p>
       </div>
+      )}
       <div className="panel">
         <ChoiceList label="Work location (temporary files)" help={<HelpButton topic="work" label="Work location" />} value={options.workTarget ?? 'auto'} onChange={(v) => setOpt('workTarget', v)} options={[
           { value: 'auto', title: 'Automatic', body: 'Work folder when it has room, otherwise a temporary vdisk.' },
@@ -617,7 +627,7 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
                         <td>{(p as TransferPlan).workTarget === 'tempdisk' ? 'Temporary vdisk' : 'Work folder'}</td>
                         <td className="num">{fmtGiB((p as TransferPlan).needBytes)}</td>
                         <td className="small">
-                          {(p as TransferPlan).notes.join(' ') || (p as TransferPlan).available[p.transfer].reason}
+                          {(p as TransferPlan).notes.join(' ') || (p as TransferPlan).available[p.transfer]?.reason}
                           {((p as TransferPlan).space ?? []).map((c) => (
                             <span key={c.where} className="space-line">
                               <Tag tone={c.verdict === 'ok' ? 'ok' : c.verdict === 'tight' ? 'warn' : c.verdict === 'blocked' ? 'bad' : 'neutral'}>{SPACE_WORD[c.verdict]}</Tag> {c.where}: {c.note}
@@ -646,9 +656,10 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
 const SPACE_WORD = { ok: 'Room', tight: 'Tight', blocked: 'Too full', 'not-checked': 'Not checked' } as const;
 const fmtDur = (s: number) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${(s / 3600).toFixed(1)} h`);
 
-function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target, setTarget, opts, cloudOpts, portGroups, options, setOptions, onSubmitted, status, onRefresh, refreshing, footerSlot, problemSlot }: {
+function StepReview({ sourceLabelText, sourceId, fromFiles, toRun, excluded, plans, target, setTarget, opts, cloudOpts, portGroups, options, setOptions, onSubmitted, status, onRefresh, refreshing, footerSlot, problemSlot }: {
   sourceLabelText: string;
   sourceId: string;
+  fromFiles: boolean;
   toRun: VmDetail[];
   excluded: VmDetail[];
   plans: TransferPlan[];
@@ -693,7 +704,7 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
   const fixLabel = fixKeys.length === ALL_FIX_KEYS.length ? 'all items' : fixKeys.join(', ') || 'no items';
   const toggleFix = (k: string, on: boolean) => setOpt('precheckFixKeys', on ? [...new Set([...fixKeys, k])] : fixKeys.filter((x) => x !== k));
   const precheckBlock: string[] = [];
-  if (pcMode === 'required') {
+  if (pcMode === 'required' && !fromFiles) {
     if (winVms.length && !options.guestAccountWindows) precheckBlock.push(`Select a Windows account for the precheck (${winVms.length} Windows VM${winVms.length === 1 ? '' : 's'}).`);
     if (linVms.length && !options.guestAccountLinux) precheckBlock.push(`Select a Linux account for the precheck (${linVms.length} Linux VM${linVms.length === 1 ? '' : 's'}).`);
     if (offVms.length) precheckBlock.push(`${offVms.map((d) => d.name).join(', ')} is off: the precheck needs the VM running. Power it on, or choose Warn only / Skip.`);
@@ -732,6 +743,18 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
   return (
     <div className="review">
       <div className="review-main">
+        {fromFiles ? (
+          <>
+            <section className="panel stage" aria-labelledby="st-precheck">
+              <div className="stage-head"><h2 className="panel-title" id="st-precheck"><span className="stage-num">1</span> Precheck in the source VM</h2><Tag tone="neutral">Not for imported files</Tag></div>
+              <p className="muted small">An imported file has no running VM to check. Windows gets the VirtIO drivers injected into the converted disk (step 3). Linux needs the VirtIO modules in its initramfs already: run the kit in the VM before it is exported, or <a href="#/toolkit/precheck">Toolkit, Precheck by address</a> on the original VM.</p>
+            </section>
+            <section className="panel stage" aria-labelledby="st-shutdown">
+              <div className="stage-head"><h2 className="panel-title" id="st-shutdown"><span className="stage-num">2</span> Source VM shutdown</h2><Tag tone="neutral">Not for imported files</Tag></div>
+              <p className="muted small">Nothing to shut down: the disks are read from the files, which are not changed.</p>
+            </section>
+          </>
+        ) : (<>
         <section className="panel stage" aria-labelledby="st-precheck">
           <div className="stage-head"><h2 className="panel-title" id="st-precheck"><span className="stage-num">1</span> Precheck in the source VM</h2></div>
           <p className="muted small">The precheck kit runs inside the VM through VMware Tools, before the VM is shut down. Without Guest Operations it checks over WinRM or SSH instead, and applies no fixes.</p>
@@ -822,6 +845,7 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
             )}
           </fieldset>
         </section>
+        </>)}
 
         <section className="panel stage" aria-labelledby="st-disk">
           <div className="stage-head"><h2 className="panel-title with-help" id="st-disk"><span className="stage-num">3</span> Disk and drivers <HelpButton topic="windows" label="Windows drivers" /></h2>{dryNote}</div>
@@ -852,11 +876,15 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
                 </label>
               </>
             )}
-            <label className="check">
-              <input type="checkbox" checked={options.keepStaticIp !== false} onChange={(e) => setOpt('keepStaticIp', e.target.checked)} />
-              <span>Keep the static IP <HelpButton topic="staticip" label="Static IP" />
-                <span className="muted"> Read from VMware Tools before the shutdown and set on the new NIC: Windows by a first-boot service, Linux by adjusting its network files on the converted disk. The VM must be on when the job starts.</span></span>
-            </label>
+            {fromFiles ? (
+              <p className="hint">Static IP: imported files carry no IP settings, so the guest starts with the network configuration saved on its disk. Check the address after the first boot.</p>
+            ) : (
+              <label className="check">
+                <input type="checkbox" checked={options.keepStaticIp !== false} onChange={(e) => setOpt('keepStaticIp', e.target.checked)} />
+                <span>Keep the static IP <HelpButton topic="staticip" label="Static IP" />
+                  <span className="muted"> Read from VMware Tools before the shutdown and set on the new NIC: Windows by a first-boot service, Linux by adjusting its network files on the converted disk. The VM must be on when the job starts.</span></span>
+              </label>
+            )}
             {multiVms.length > 0 && (
               <div className="option-block">
                 <p className="option-title with-help">Data disks ({vmCount(multiVms.length)}) <HelpButton topic="multidisk" label="Multi-disk VMs" /></p>
@@ -984,9 +1012,9 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
             <dt>Sizing</dt><dd>{target.sizing.mode === 'source' ? 'Match source VM' : target.sizing.mode === 'custom' ? `${target.sizing.cores} vCPU / ${target.sizing.memoryGiB} GB` : name(cloudOpts?.plans, target.planId)}</dd>
             <dt>Network</dt><dd>{portGroups.map(([id, n]) => `${n} to ${name(cloudOpts?.networks, target.networkMap[id])}`).join('; ') || 'No NICs'}</dd>
             <dt>Transfer</dt><dd>{modes}{options.compress && options.compress !== 'off' ? `, qcow2 ${options.compress}` : ''}</dd>
-            <dt>Precheck</dt><dd>{PC_LABEL[pcMode]}{pcMode !== 'skip' && options.precheckFix ? `, fix: ${fixLabel}${options.dryRun ? ' (listed only)' : ''}` : ''}{pcMode !== 'skip' && linVms.length > 0 && options.legacyPrep !== false ? ', older Linux prepared' : ''}</dd>
+            <dt>Precheck</dt><dd>{fromFiles ? 'Not for imported files' : <>{PC_LABEL[pcMode]}{pcMode !== 'skip' && options.precheckFix ? `, fix: ${fixLabel}${options.dryRun ? ' (listed only)' : ''}` : ''}{pcMode !== 'skip' && linVms.length > 0 && options.legacyPrep !== false ? ', older Linux prepared' : ''}</>}</dd>
             {winVms.length > 0 && <><dt>Windows drivers</dt><dd>{options.offlineFix !== false ? 'Installed into the converted disk (virt-v2v)' : 'Not installed'}{legacyVms.length ? `; legacy mode (SATA + e1000) for ${legacyVms.map((d) => d.name).join(', ')}` : ''}</dd></>}
-            <dt>Static IP</dt><dd>{options.keepStaticIp !== false ? 'Kept on the new NIC' : 'Not carried over (DHCP or set by hand)'}</dd>
+            <dt>Static IP</dt><dd>{fromFiles ? 'As saved inside the guest' : options.keepStaticIp !== false ? 'Kept on the new NIC' : 'Not carried over (DHCP or set by hand)'}</dd>
             {multiVms.length > 0 && <><dt>Data disks</dt><dd>Written through the HVM host ({vmCount(multiVms.length)}, {multiVms.reduce((t, d) => t + d.disks.length - 1, 0)} disks)</dd></>}
             {slesVms.length > 0 && <><dt>SLES 11</dt><dd>{options.slesConvert !== false ? 'SATA disks and e1000 NIC on the HVM host' : 'Left on VirtIO (will most likely not boot)'}</dd></>}
             {withMedia.length > 0 && <><dt>CD-ROM</dt><dd>{options.ejectCdrom && !options.dryRun ? `Ejected after shutdown (${vmCount(withMedia.length)})` : `Media in ${vmCount(withMedia.length)}, left as is`}</dd></>}
@@ -1023,7 +1051,7 @@ function StepReview({ sourceLabelText, sourceId, toRun, excluded, plans, target,
             {options.ejectCdrom && withMedia.length > 0 && <li>CD-ROM media is ejected in VMware for: {withMedia.map((d) => d.name).join(', ')}.</li>}
             {winVms.length > 0 && options.offlineFix !== false && <li>VirtIO drivers are installed into the converted disk of {winVms.length} Windows VM{winVms.length === 1 ? '' : 's'} before upload (virt-v2v). The first boot in VME can restart a few times.</li>}
             {hostVms.length > 0 && <li><strong>{vmCount(hostVms.length)} finish on the HVM host:</strong> VME starts each new instance once; the job stops it, {[multiVms.length ? 'writes the data disks' : '', (slesVms.length && options.slesConvert !== false) || legacyVms.length ? 'switches disks to SATA and the NIC to e1000' : ''].filter(Boolean).join(' and ')}, then {options.powerAfter === 'off' ? 'leaves it stopped' : 'starts it again'}.</li>}
-            {options.keepStaticIp !== false && <li>Static IP settings are read before the shutdown and set on the new NIC. Do not power the source VM on while the VME copy runs: both would use the same address.</li>}
+            {options.keepStaticIp !== false && !fromFiles && <li>Static IP settings are read before the shutdown and set on the new NIC. Do not power the source VM on while the VME copy runs: both would use the same address.</li>}
             {options.powerAfter === 'off' && <li>Instances are stopped after provisioning.</li>}
             <li>Source VMs are not deleted and are not powered on again automatically. Roll back with the button on the Jobs page.</li>
           </ul>

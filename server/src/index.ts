@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import os from 'node:os';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { instanceNameFor, instanceNameProblem } from './naming.js';
@@ -11,7 +12,7 @@ import { QemuImgConverter, type Converter } from './convert.js';
 import { Engine } from './engine.js';
 import { MockConverter, MockHvmHost, MockSource, MockVme } from './mock.js';
 import { RealHvmHost, type HvmHostApi } from './hvm.js';
-import { agentRuns, guestAfter, guestBefore, listRuns, removeRuns, setToolkitEmitter, slesConvert, slesSwitchAll } from './toolkit.js';
+import { agentRuns, guestAfter, guestBefore, listRuns, precheckAt, removeRuns, setToolkitEmitter, slesConvert, slesSwitchAll } from './toolkit.js';
 import { agentScript } from './agent.js';
 import * as update from './update.js';
 import { activate, activeLabels, activeVersion, addUpload, kitUploadLimit, listVersions, removeVersion, uploadDir, type KitKind } from './kit.js';
@@ -27,6 +28,12 @@ import { certInfo, loadCert, makeSelfSigned, setOwnCert, writeListenState } from
 import { changedCerts, setPinStore, trustNewCert } from './http.js';
 import { DEFAULT_NFS_OPTIONS, DEFAULT_WORK_NFS_OPTIONS, SYSTEM_DIR, fsStats, fstabLine, mountInfo, mountNfs, testAccess, testWorkDir, unmountNfs, validateAccess } from './datastores.js';
 import { DEFAULT_ENGINE_SETTINGS } from './types.js';
+import { crossOrigin, limitKey } from './guard.js';
+import { openSettings, sealSettings, type SettingsFile } from './settingsfile.js';
+import {
+  appendChunk, cancelUpload, checkSpec, CHUNK_MAX, deleteUploaded, FileSource, FILES_SOURCE_ID, findItem, finishUpload, freeBytes, importShareProblem,
+  importsDir, listUploads, mountShare, normalizeImportShare, remountShares, scan, startUpload, unmountShare,
+} from './imports.js';
 import type { DatastoreAccess, EngineSettings, GuestAccount, HvmHost, JobOptions, SourceConnection, TargetSpec, VmDetail, VmeConnection, WorkerRef } from './types.js';
 
 const APP_VERSION = (() => {
@@ -55,7 +62,10 @@ function makeSource(c: SourceConnection): SourceApi {
   return c.kind === 'esxi' ? new EsxiSource(c) : new RealVCenter(c);
 }
 
+const fileSource = new FileSource();
+
 function source(id: string): SourceApi {
+  if (id === FILES_SOURCE_ID) return fileSource;
   let s = sourceClients.get(id);
   if (!s) {
     const c = store.getSource(id);
@@ -92,7 +102,9 @@ function passwordMatches(pw: string) {
     const got = crypto.scryptSync(pw, Buffer.from(m[4], 'hex'), want.length, { N: +m[1], r: +m[2], p: +m[3], maxmem: 256 * 1024 * 1024 });
     return crypto.timingSafeEqual(got, want);
   }
-  return pw.length === config.adminPassword.length && crypto.timingSafeEqual(Buffer.from(pw), Buffer.from(config.adminPassword));
+  // Digests of equal length, so the comparison time does not tell the password length.
+  const digest = (x: string) => crypto.createHash('sha256').update(x).digest();
+  return crypto.timingSafeEqual(digest(pw), digest(config.adminPassword));
 }
 const sessions = new Map<string, number>();
 const SESSION_MS = 12 * 3600_000;
@@ -141,7 +153,18 @@ app.use((req, res, next) => {
   next();
 });
 
+// Requests that change something must come from this server's own pages (review 2026-11-29, finding 11).
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const why = crossOrigin(req.headers as Record<string, string>);
+  if (!why) return next();
+  console.warn(`[origin] refused ${req.method} ${req.path}: ${why}`);
+  res.status(403).json({ error: 'Refused: the request did not come from this server\'s own pages.' });
+});
+
 io.use((socket, next) => {
+  const why = crossOrigin(socket.handshake.headers as Record<string, string>);
+  if (why) { console.warn(`[origin] refused live updates: ${why}`); return next(new Error('unauthorized')); }
   if (validSession(socket.handshake.headers.cookie)) return next();
   next(new Error('unauthorized'));
 });
@@ -150,6 +173,7 @@ const hvmApi = (h: HvmHost): HvmHostApi => (config.mock ? new MockHvmHost(h) : n
 const engine = new Engine({ source, sources: store.listSources, vme, converter, precheck, hvm: () => store.hvmHosts.all().map(hvmApi), emit: (job) => io.emit('job', job) });
 setToolkitEmitter((r) => io.emit('toolkit-run', r));
 void engine.recoverLeases();
+void remountShares();
 
 app.use(express.json({ limit: '1mb' }));
 
@@ -166,12 +190,25 @@ const h = (fn: Handler) => (req: Request, res: Response) => {
 const LOGIN_LIMIT = 5;
 const LOGIN_WINDOW_MS = 15 * 60_000;
 const loginFails = new Map<string, { count: number; last: number }>();
+const LOGIN_TRACKED_MAX = 10_000;
 const clientAddr = (req: Request) => (req.socket.remoteAddress ?? '').replace(/^::ffff:/, '');
+function noteLoginFail(key: string) {
+  const now = Date.now();
+  if (loginFails.size >= LOGIN_TRACKED_MAX) {
+    for (const [k, v] of loginFails) if (now - v.last > LOGIN_WINDOW_MS) loginFails.delete(k);
+    // Still full: drop the oldest entries (a Map keeps insertion order).
+    for (const k of loginFails.keys()) { if (loginFails.size < LOGIN_TRACKED_MAX) break; loginFails.delete(k); }
+  }
+  const n = (loginFails.get(key)?.count ?? 0) + 1;
+  loginFails.delete(key);
+  loginFails.set(key, { count: n, last: now });
+  return n;
+}
 const cookieFor = (req: Request, value: string, maxAge: number) =>
   `${req.secure ? COOKIE_HTTPS : COOKIE_HTTP}=${value}; HttpOnly; SameSite=Strict; Path=/${req.secure ? '; Secure' : ''}; Max-Age=${maxAge}`;
 
 app.post('/api/login', h(async (req, res) => {
-  const addr = clientAddr(req);
+  const addr = limitKey(clientAddr(req));
   const f = loginFails.get(addr);
   if (f && Date.now() - f.last > LOGIN_WINDOW_MS) loginFails.delete(addr);
   const blocked = loginFails.get(addr);
@@ -184,8 +221,7 @@ app.post('/api/login', h(async (req, res) => {
   const pw = String(req.body?.password ?? '');
   const ok = !authEnabled || passwordMatches(pw);
   if (!ok) {
-    const n = (loginFails.get(addr)?.count ?? 0) + 1;
-    loginFails.set(addr, { count: n, last: Date.now() });
+    const n = noteLoginFail(addr);
     console.warn(`[login] wrong password from ${addr} (${n} of ${LOGIN_LIMIT})`);
     await new Promise((r) => setTimeout(r, 1000));
     res.status(401).json({ error: 'Wrong password' });
@@ -228,6 +264,7 @@ app.get('/api/status', h(async () => {
     guestAccounts: store.guestAccounts.public(),
     hvmHosts: store.hvmHosts.public(),
     precheckKit: { files: kitStatus() },
+    importLibrary: { items: libraryCount() },
     connections: config.mock
       ? { ...conns, vme: { url: 'https://vme-manager.demo.local', authMode: 'token', allowSelfSigned: true, hasSecret: true } }
       : conns,
@@ -301,6 +338,95 @@ app.put('/api/connections/vme', h(async (req) => {
 
 app.get('/api/sources/:id/vms', h(async (req) => source(req.params.id).listVms()));
 app.get('/api/sources/:id/vms/:vmId', h(async (req) => source(req.params.id).getVm(req.params.vmId)));
+
+// ---- Import library: OVA, OVF and VMDK files as a source without vCenter ----------------------------------------
+
+function libraryCount() {
+  try { return scan().filter((r) => !r.item.problem).length; } catch { return 0; }
+}
+
+app.get('/api/imports', h(async () => {
+  let free: number | null = null;
+  try { free = config.mock ? 300 * 1024 ** 3 : freeBytes(); } catch { free = null; }
+  return {
+    dir: importsDir(), freeBytes: free, chunkMax: CHUNK_MAX,
+    items: scan().map((r) => r.item),
+    uploads: listUploads(),
+    shares: store.imports.publicShares().map((x) => ({ ...x, mounted: config.mock || mountInfo(x.mountPath).mounted })),
+  };
+}));
+
+app.post('/api/imports/uploads', h(async (req) => startUpload(String(req.body?.name ?? ''), Number(req.body?.size))));
+
+// One piece of an upload, sent as the raw request body at the offset the server reported.
+app.put('/api/imports/uploads/:id', (req, res) => {
+  const length = Number(req.headers['content-length']);
+  appendChunk(req.params.id, Number(req.query.offset), req, length).then((m) => res.json(m), (e: Error & { status?: number; received?: number }) => {
+    if (!res.headersSent) res.status(e.status ?? 400).json({ error: e.message, received: e.received });
+    req.resume();
+  });
+});
+
+app.post('/api/imports/uploads/:id/finish', h(async (req) => {
+  const item = finishUpload(req.params.id);
+  console.log(`[import] upload finished: ${item?.file ?? req.params.id}`);
+  return { item };
+}));
+app.delete('/api/imports/uploads/:id', h(async (req) => { cancelUpload(req.params.id); return { ok: true }; }));
+
+app.delete('/api/imports/items/:id', h(async (req) => {
+  if (store.jobs.all().some((j) => j.sourceId === FILES_SOURCE_ID && j.vmId === req.params.id && (j.status === 'running' || j.status === 'queued'))) {
+    throw new Error('A job is migrating this file. Delete it after the job ends.');
+  }
+  deleteUploaded(req.params.id);
+  console.log(`[import] deleted ${req.params.id}`);
+  return { ok: true };
+}));
+
+app.put('/api/imports/items/:id/spec', h(async (req) => {
+  const r = findItem(req.params.id);
+  if (r.item.kind !== 'vmdk') throw new Error('Only a lone VMDK takes VM settings; an OVA or OVF carries its own.');
+  store.imports.setSpec(r.item.id, checkSpec(req.body ?? {}));
+  return findItem(req.params.id).item;
+}));
+
+app.put('/api/imports/shares/:id', h(async (req) => {
+  const id = req.params.id === 'new' ? `s${crypto.randomBytes(4).toString('hex')}` : req.params.id;
+  const old = req.params.id === 'new' ? undefined : store.imports.share(id);
+  if (req.params.id !== 'new' && !old) throw new Error('Import share not found.');
+  const x = normalizeImportShare(req.body ?? {}, id);
+  // An empty password field keeps the saved one, but only for the same share address.
+  if (x.kind === 'smb' && !x.password && old?.kind === 'smb' && old.source === x.source) x.password = old.password;
+  const why = importShareProblem(x);
+  if (why) throw new Error(why);
+  if (x.kind === 'smb' && !x.password) throw new Error('The password is required.');
+  if (old && mountInfo(old.mountPath).mounted && !config.mock) {
+    const u = await unmountShare(old);
+    if (!u.ok) throw new Error(u.message);
+  }
+  store.imports.setShare(x);
+  const m = await mountShare(x);
+  console.log(`[import] share ${x.name} (${x.kind} ${x.source}): ${m.message}`);
+  return { id, ...m };
+}));
+
+app.post('/api/imports/shares/:id/mount', h(async (req) => {
+  const x = store.imports.share(req.params.id);
+  if (!x) throw new Error('Import share not found.');
+  return mountShare(x);
+}));
+
+app.delete('/api/imports/shares/:id', h(async (req) => {
+  const x = store.imports.share(req.params.id);
+  if (!x) throw new Error('Import share not found.');
+  if (store.jobs.all().some((j) => j.sourceId === FILES_SOURCE_ID && (j.status === 'running' || j.status === 'queued') && j.snapshot?.disks.some((d) => d.datastore === x.name))) {
+    throw new Error('A job is reading from this share. Remove it after the job ends.');
+  }
+  const u = await unmountShare(x);
+  if (!u.ok) throw new Error(u.message);
+  store.imports.removeShare(x.id);
+  return { ok: true };
+}));
 
 // Transfer plan per VM for the wizard: what is possible and what "auto" would pick.
 app.post('/api/sources/:id/plan', h(async (req) => {
@@ -677,8 +803,20 @@ const guestScript = (v: string) => {
 };
 
 app.post('/api/toolkit/:script/before', h(async (req) => {
-  const b = req.body as { sourceId: string; vmId: string; accountId: string; fixKeys?: string[] };
-  return guestBefore({ script: guestScript(req.params.script), source: source(String(b.sourceId)), vmId: String(b.vmId), account: accountFor(b.accountId), fixKeys: b.fixKeys });
+  const b = req.body as { sourceId: string; vmId: string; accountId: string; fixKeys?: string[]; os?: 'linux' | 'windows'; host?: string; port?: number };
+  const script = guestScript(req.params.script);
+  // With an address: SSH or WinRM, for a source VM whose VMware Tools do not run.
+  if (b.host) {
+    const os = script === 'legacy' || b.os !== 'windows' ? 'linux' : 'windows';
+    return guestAfter({ script, os, phase: 'before', host: String(b.host).trim(), port: Number(b.port) || undefined, account: accountFor(b.accountId, os), fixKeys: b.fixKeys });
+  }
+  return guestBefore({ script, source: source(String(b.sourceId)), vmId: String(b.vmId), account: accountFor(b.accountId), fixKeys: b.fixKeys });
+}));
+
+app.post('/api/toolkit/precheck', h(async (req) => {
+  const b = req.body as { os?: 'linux' | 'windows'; host?: string; accountId: string };
+  const os = b.os === 'windows' ? 'windows' : 'linux';
+  return precheckAt({ os, host: String(b.host ?? '').trim(), account: accountFor(b.accountId, os) });
 }));
 
 app.post('/api/toolkit/:script/after', h(async (req) => {
@@ -729,7 +867,8 @@ app.get('/api/vme/servers/:id/agent-script', async (req, res) => {
     const s = await vme().getServer(Number(req.params.id));
     if (!s.apiKey) throw new Error('VME did not return the apiKey of this server.');
     const os = s.os === 'other' ? (req.query.os === 'linux' ? 'linux' : 'windows') : s.os;
-    const f = agentScript(os, await vme().applianceUrl(), s.apiKey);
+    const manager = await vme().applianceUrl();
+    const f = agentScript(os, manager, s.apiKey, await vme().managerKeys(manager).catch(() => null));
     const name = `${s.name.replace(/[^A-Za-z0-9-]/g, '_')}-${f.name.replace('nodelift-', '')}`;
     res.setHeader('content-type', 'application/octet-stream');
     res.setHeader('content-disposition', `attachment; filename="${name}"`);
@@ -907,6 +1046,7 @@ app.get('/api/tls/changed', h(async () => changedCerts()));
 app.post('/api/tls/trust', h(async (req) => {
   const host = String(req.body?.host ?? '');
   if (!host) throw new Error('No host given.');
+  confirmPassword(req.body?.password, 'certificate trust');
   trustNewCert(host);
   console.log(`[tls] ${host}: the pinned certificate was cleared; the next connection pins the current one`);
   return { ok: true };
@@ -918,13 +1058,15 @@ let listening: { https: boolean; httpsPort: number; httpPort: number; reason?: s
 app.get('/api/system/tls', h(async () => ({ enabled: config.tls, listening, cert: config.tls ? certInfo() : null })));
 app.post('/api/system/tls', h(async (req) => {
   if (!config.tls) throw new Error('HTTPS is off on this worker (VMM_TLS is not 1).');
+  confirmPassword(req.body?.password, 'web certificate');
   const info = setOwnCert(String(req.body?.cert ?? ''), String(req.body?.key ?? ''));
   httpsServer?.setSecureContext(loadCert());
   console.log(`[tls] own certificate installed: ${info.subject} (${info.fingerprint})`);
   return info;
 }));
-app.post('/api/system/tls/self-signed', h(async () => {
+app.post('/api/system/tls/self-signed', h(async (req) => {
   if (!config.tls) throw new Error('HTTPS is off on this worker (VMM_TLS is not 1).');
+  confirmPassword(req.body?.password, 'web certificate');
   makeSelfSigned();
   httpsServer?.setSecureContext(loadCert());
   console.log('[tls] new self-signed certificate made');
@@ -980,6 +1122,32 @@ app.post('/api/system/rollback', h(async (req) => {
   console.log(`[update] rollback ${APP_VERSION} -> ${b.version} started`);
   await update.startApply(['--rollback', path.join(update.BACKUP_DIR, b.id)], 'rollback', b.version);
   return { ok: true };
+}));
+
+// Settings file: connections, guest accounts, HVM hosts, pins and settings, encrypted with a password the user picks.
+app.post('/api/system/settings/export', (req, res) => {
+  try {
+    confirmPassword(req.body?.password, 'settings export');
+    const file: SettingsFile = { format: 'nodelift-settings', version: 1, exported: new Date().toISOString(), from: { version: APP_VERSION, host: os.hostname() }, data: store.exportSettings() };
+    const text = sealSettings(file, String(req.body?.filePassword ?? ''));
+    console.log('[settings] settings file exported');
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="nodelift-settings-${new Date().toISOString().slice(0, 10)}.nlsettings"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(text);
+  } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
+
+app.post('/api/system/settings/import', h(async (req) => {
+  confirmPassword(req.body?.password, 'settings import');
+  if (jobsBusy()) throw new Error('Jobs are running or queued. Import after they finish.');
+  if (store.leases.all().length) throw new Error('Disks are still attached to the worker. Detach them on the Worker page first.');
+  const f = openSettings(String(req.body?.file ?? ''), String(req.body?.filePassword ?? ''));
+  const n = store.importSettings(f.data);
+  sourceClients.clear();
+  vmeClient = null;
+  console.log(`[settings] imported a settings file from ${f.from.host} (${f.from.version}, ${f.exported})`);
+  return { ...n, from: f.from, exported: f.exported };
 }));
 
 // Limits the engine works with (Worker page, Job limits).

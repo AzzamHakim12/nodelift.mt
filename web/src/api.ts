@@ -1,8 +1,8 @@
 export type {
-  Compression, DatastoreAccess, DiskLease, EngineSettings, GuestNic, GuestPrecheckResult, SpaceCheck, JobOptions, PrecheckMode, MigrationJob, ResolvedTransfer, SourceKind, StepId, TargetSpec, TransferMode,
+  Compression, DatastoreAccess, DiskLease, EngineSettings, GuestNic, GuestPrecheckResult, ImportItem, ImportSpec, SpaceCheck, JobOptions, PrecheckMode, MigrationJob, ResolvedTransfer, SourceKind, StepId, TargetSpec, TransferMode,
   TransferPlan, VcDatastore, VmDetail, VmSummary, VmeCloudOptions, VmeOption, VmeTargetOptions, WorkTarget, WorkerRef,
 } from '../../server/src/types';
-import type { DiskLease, GuestPrecheckResult, ResolvedTransfer, SourceKind, WorkerRef } from '../../server/src/types';
+import type { DiskLease, GuestPrecheckResult, ImportItem, ImportShare, ResolvedTransfer, SourceKind, WorkerRef } from '../../server/src/types';
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -48,13 +48,43 @@ async function upload<T>(url: string, file: File): Promise<T> {
   return data as T;
 }
 
+/** POSTs JSON and returns the reply as a file to save (settings export). */
+async function download(url: string, body: unknown): Promise<{ blob: Blob; name: string }> {
+  let res: Response;
+  try {
+    res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin' });
+  } catch {
+    throw new ApiError(0, 'Cannot reach the server. Check the vme-migrator service on the worker.');
+  }
+  if (!res.ok) {
+    let data: { error?: string } | undefined;
+    try { data = await res.json(); } catch { data = undefined; }
+    if (res.status === 401) window.dispatchEvent(new Event('vmm-unauthorized'));
+    throw new ApiError(res.status, data?.error ?? `HTTP ${res.status}`);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'nodelift-settings.nlsettings';
+  return { blob: await res.blob(), name };
+}
+
 export const api = {
   get: <T>(url: string) => call<T>('GET', url),
   post: <T>(url: string, body?: unknown) => call<T>('POST', url, body ?? {}),
   put: <T>(url: string, body: unknown) => call<T>('PUT', url, body),
   del: <T>(url: string) => call<T>('DELETE', url),
   upload,
+  download,
 };
+
+export type PublicImportShare = Omit<ImportShare, 'password'> & { hasPassword: boolean; mounted: boolean };
+
+export interface ImportsInfo {
+  dir: string;
+  freeBytes: number | null;
+  chunkMax: number;
+  items: ImportItem[];
+  uploads: Array<{ id: string; name: string; size: number; received: number; started: string }>;
+  shares: PublicImportShare[];
+}
 
 export interface PublicSource {
   id: string;
@@ -112,6 +142,7 @@ export interface StatusInfo {
   guestAccounts: PublicGuestAccount[];
   hvmHosts: PublicHvmHost[];
   precheckKit: { files: KitFile[] };
+  importLibrary?: { items: number };
   connections: {
     sources: PublicSource[];
     vme: { url: string; authMode: 'token' | 'password'; username?: string; allowSelfSigned: boolean; hasSecret: boolean } | null;
@@ -127,7 +158,7 @@ export interface HvmTest {
 
 export interface ToolkitRun {
   id: string;
-  kind: 'disks-before' | 'disks-after' | 'legacy-before' | 'legacy-after' | 'sles' | 'agent';
+  kind: 'precheck-before' | 'disks-before' | 'disks-after' | 'legacy-before' | 'legacy-after' | 'sles' | 'agent';
   mode: 'check' | 'fix' | 'preview' | 'apply' | 'rollback' | 'install';
   target: string;
   where: string;
@@ -162,10 +193,10 @@ export function duration(a?: string, b?: string) {
   return m ? `${m} min ${s} s` : `${s} s`;
 }
 
-export const sourceLabel = (s: Pick<PublicSource, 'kind' | 'host'>) => `${s.host} (${s.kind === 'esxi' ? 'ESXi' : 'vCenter'})`;
+export const sourceLabel = (s: Pick<PublicSource, 'id' | 'kind' | 'host'>) => (s.id === 'files' ? 'Import library (OVA, OVF, VMDK)' : `${s.host} (${s.kind === 'esxi' ? 'ESXi' : 'vCenter'})`);
 
 export const TRANSFER_LABEL: Record<ResolvedTransfer, string> = {
-  hotadd: 'HotAdd', stream: 'Stream', export: 'Export', mount: 'Mount NFS',
+  hotadd: 'HotAdd', stream: 'Stream', export: 'Export', mount: 'Mount NFS', file: 'Import library',
 };
 
 /** Read a per-browser preference; storage can be unavailable (private mode, blocked site data). */

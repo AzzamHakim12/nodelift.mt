@@ -2,9 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
+import type { SettingsData } from './settingsfile.js';
 import type { SmbShare } from './smb.js';
 import { DEFAULT_ENGINE_SETTINGS } from './types.js';
-import type { DatastoreAccess, DiskLease, EngineSettings, GuestAccount, HvmHost, JobOptions, KnownHosts, MigrationJob, SourceConnection, TargetSpec, VmeConnection, WorkerRef } from './types.js';
+import type { DatastoreAccess, DiskLease, EngineSettings, GuestAccount, HvmHost, ImportShare, ImportSpec, JobOptions, KnownHosts, MigrationJob, SourceConnection, TargetSpec, VmeConnection, WorkerRef } from './types.js';
 
 // Credentials are encrypted at rest with AES-256-GCM.
 
@@ -61,6 +62,8 @@ interface PersistedState {
   workDir?: string;           // overrides VMM_WORK_DIR when set from the UI
   workNfs?: { nfsSource: string; mountPath: string; mountOptions?: string } | null;
   workSmb?: { source: string; mountPath: string; username: string; domain?: string; mountOptions?: string; password?: string /* encrypted */ } | null;
+  importShares?: ImportShare[];          // password encrypted
+  importSpecs?: Record<string, ImportSpec>; // by import item id (VMDK files)
   jobs: MigrationJob[];
 }
 
@@ -183,8 +186,47 @@ export function forgetSecrets() {
   state.guestAccounts = [];
   state.hvmHosts = [];
   if (state.workSmb) state.workSmb = { ...state.workSmb, password: undefined };
+  for (const x of state.importShares ?? []) x.password = undefined;
   saveNow();
   return n;
+}
+
+/** Everything the settings file carries, secrets decrypted. Jobs, the work folder and kit versions stay on the worker. */
+export function exportSettings(): SettingsData {
+  return {
+    sources: listSources(),
+    vme: getVme() ?? null,
+    guestAccounts: guestAccounts.all(),
+    hvmHosts: hvmHosts.all(),
+    tlsPins: { ...(state.tlsPins ?? {}) },
+    knownHosts: { ...(state.knownHosts ?? {}) },
+    engine: { ...(state.engine ?? {}) },
+    datastoreAccess: Object.values(state.datastoreAccess ?? {}),
+    tempDiskDatastore: state.tempDiskDatastore ?? null,
+    importShares: imports.shares(),
+    lastTarget: state.lastTarget ?? null,
+    lastOptions: state.lastOptions ?? null,
+  };
+}
+
+/** Replaces the connections and settings with those of a settings file (checked by openSettings). */
+export function importSettings(d: SettingsData) {
+  state.sources = d.sources.map((c) => ({ ...c, password: encrypt(c.password) }));
+  state.vme = d.vme ? { ...d.vme, token: d.vme.token ? encrypt(d.vme.token) : undefined, password: d.vme.password ? encrypt(d.vme.password) : undefined } : undefined;
+  state.guestAccounts = d.guestAccounts.map((a) => ({ ...a, password: encrypt(a.password) }));
+  state.hvmHosts = d.hvmHosts.map((h) => ({ ...h, password: encrypt(h.password) }));
+  state.tlsPins = { ...(d.tlsPins ?? {}) };
+  state.knownHosts = { ...(d.knownHosts ?? {}) };
+  state.engine = { ...(d.engine ?? {}) };
+  state.datastoreAccess = Object.fromEntries(d.datastoreAccess.map((a) => [a.datastore, a]));
+  state.tempDiskDatastore = d.tempDiskDatastore ?? null;
+  state.importShares = (d.importShares ?? []).map((x) => ({ ...x, password: x.password ? encrypt(x.password) : undefined }));
+  state.lastTarget = d.lastTarget ?? undefined;
+  state.lastOptions = d.lastOptions ?? undefined;
+  // The worker VM found per source belongs to the old connections.
+  state.workers = {};
+  saveNow();
+  return { sources: state.sources.length, vme: !!state.vme, guestAccounts: state.guestAccounts.length, hvmHosts: state.hvmHosts.length };
 }
 
 export const engineSettings = {
@@ -239,6 +281,29 @@ export const knownHosts = {
     saveNow();
   },
   forget: (host: string, port: number) => { if (state.knownHosts) delete state.knownHosts[`${host}:${port}`]; saveNow(); },
+};
+
+/** Import library: shares mounted read-only for OVA/OVF/VMDK files, and the VM settings given for lone VMDKs. */
+export const imports = {
+  shares: (): ImportShare[] => (state.importShares ?? []).map((x) => ({ ...x, password: x.password ? decrypt(x.password) : undefined })),
+  publicShares: () => (state.importShares ?? []).map(({ password, ...x }) => ({ ...x, hasPassword: !!password })),
+  share: (id: string) => imports.shares().find((x) => x.id === id),
+  setShare: (x: ImportShare) => {
+    const list = state.importShares ?? [];
+    const stored = { ...x, password: x.password ? encrypt(x.password) : undefined };
+    const i = list.findIndex((y) => y.id === x.id);
+    if (i === -1) list.push(stored); else list[i] = stored;
+    state.importShares = list;
+    saveNow();
+  },
+  removeShare: (id: string) => { state.importShares = (state.importShares ?? []).filter((x) => x.id !== id); saveNow(); },
+  spec: (id: string): ImportSpec | undefined => state.importSpecs?.[id],
+  setSpec: (id: string, spec: ImportSpec | null) => {
+    const all = { ...(state.importSpecs ?? {}) };
+    if (spec) all[id] = spec; else delete all[id];
+    state.importSpecs = all;
+    saveNow();
+  },
 };
 
 export const leases = {

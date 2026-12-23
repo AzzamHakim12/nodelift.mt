@@ -340,6 +340,22 @@ if ($haveNet -and $haveGa) {
     Warn (T 'Driver network/guest agent belum lengkap. Tanpa netkvm VM tidak punya network di VME.' 'Network driver/guest agent incomplete. Without netkvm the VM has no network on VME.')
 }
 
+# The VME (Morpheus) agent MSI failed with 1603 on Server 2012 R2 with .NET 4.5.1 in the lab (2026-12-01).
+function Get-NetFxName($r) {
+    foreach ($v in @(@(528040, '4.8'), @(461808, '4.7.2'), @(461308, '4.7.1'), @(460798, '4.7'), @(394802, '4.6.2'), @(394254, '4.6.1'),
+                     @(393295, '4.6'), @(379893, '4.5.2'), @(378675, '4.5.1'), @(378389, '4.5'))) { if ($r -ge $v[0]) { return $v[1] } }
+    '4.0'
+}
+$netFx = 0
+try { $netFx = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction Stop).Release } catch { }
+if ($netFx -ge 393295) {
+    Ok ".NET Framework $(Get-NetFxName $netFx) ($(T 'untuk agent VME' 'for the VME agent'))"
+} else {
+    $netTxt = T 'Tidak ada .NET Framework 4' 'No .NET Framework 4'
+    if ($netFx) { $netTxt = ".NET Framework $(Get-NetFxName $netFx)" }
+    Warn "$netTxt. $(T 'Instalasi agent VME gagal dengan error 1603 di .NET 4.5 saat dites. Pasang .NET Framework 4.8 sebelum memasang agent (di 2012 R2, KB2919355 dulu).' 'The VME agent install failed with error 1603 on .NET 4.5 in testing. Install .NET Framework 4.8 before installing the agent (on 2012 R2, KB2919355 first).')"
+}
+
 # ---------------------------------------------------------------------------
 Head '6. BitLocker'
 $bl = Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction SilentlyContinue |

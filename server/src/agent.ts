@@ -9,6 +9,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { config } from './config.js';
 import { guestIpProblem } from './guestip.js';
+import type { ManagerKeys } from './http.js';
 import { shq, SshError, SshSession } from './ssh.js';
 import type { GuestAccount } from './types.js';
 import type { VmeApi, VmeServer } from './vme.js';
@@ -67,15 +68,19 @@ export function fillTemplate(template: string, lines: Record<string, string>): s
 }
 
 /** The install script for one server, with its apiKey in it. Also served as "Download agent script". */
-export function agentScript(os: 'windows' | 'linux', manager: string, apiKey: string): { name: string; body: string } {
+export function agentScript(os: 'windows' | 'linux', manager: string, apiKey: string, keys: ManagerKeys | null): { name: string; body: string } {
+  if (keys && (!/^[0-9A-F]{40}$/.test(keys.sha1) || !/^[A-Za-z0-9+/]{43}=$/.test(keys.spkiSha256))) throw new Error('Bad Manager certificate keys.');
   if (os === 'windows') {
     const t = fs.readFileSync(path.join(SCRIPTS, 'vme-agent-install.ps1'), 'utf8');
     return { name: 'nodelift-agent-install.ps1', body: fillTemplate(t, {
       "$Manager = '__MANAGER__'": `$Manager = ${psq(manager)}`, "$ApiKey = '__APIKEY__'": `$ApiKey = ${psq(apiKey)}`, "$Msi = '__MSI__'": `$Msi = ${psq(AGENT_MSI)}`,
+      "$Sha1 = '__SHA1__'": `$Sha1 = ${psq(keys?.sha1 ?? '')}`,
     }) };
   }
   const t = fs.readFileSync(path.join(SCRIPTS, 'vme-agent-install.sh'), 'utf8');
-  return { name: 'nodelift-agent-install.sh', body: fillTemplate(t, { 'M=__MANAGER__': `M=${shq(manager)}`, 'K=__APIKEY__': `K=${shq(apiKey)}` }) };
+  return { name: 'nodelift-agent-install.sh', body: fillTemplate(t, {
+    'M=__MANAGER__': `M=${shq(manager)}`, 'K=__APIKEY__': `K=${shq(apiKey)}`, 'P=__PIN__': `P=${shq(keys ? `sha256//${keys.spkiSha256}` : '')}`,
+  }) };
 }
 
 export function probeScript(os: 'windows' | 'linux', host: string, port: number) {
@@ -85,6 +90,17 @@ export function probeScript(os: 'windows' | 'linux', host: string, port: number)
   }
   return fillTemplate(fs.readFileSync(path.join(SCRIPTS, 'vme-agent-probe.sh'), 'utf8'), { 'm=__HOST__': `m=${shq(host)}`, 'p=__PORT__': `p=${port}` });
 }
+
+const NETFX: [number, string][] = [[528040, '4.8'], [461808, '4.7.2'], [461308, '4.7.1'], [460798, '4.7'], [394802, '4.6.2'], [394254, '4.6.1'],
+  [393295, '4.6'], [379893, '4.5.2'], [378675, '4.5.1'], [378389, '4.5']];
+/** ".NET Framework 4.5.1" from the registry Release value; "no .NET Framework 4" when it is missing. */
+export function netFxName(release?: string) {
+  const r = Number(release) || 0;
+  if (!r) return 'no .NET Framework 4';
+  return `.NET Framework ${NETFX.find(([min]) => r >= min)?.[1] ?? '4.0'}`;
+}
+/** Older than 4.6. The agent MSI failed with 1603 on Server 2012 R2 with .NET 4.5.1 in the lab (2026-12-01). */
+export const oldNetFx = (release?: string) => (Number(release) || 0) < 393295;
 
 const kv = (out: string) => Object.fromEntries(out.split(/\r?\n/).map((l) => /^([A-Z0-9]+)=(.*)$/.exec(l.trim())).filter((x): x is RegExpExecArray => !!x).map((x) => [x[1], x[2].trim()]));
 
@@ -190,7 +206,8 @@ export async function agentInstall(r: AgentRequest): Promise<AgentOutcome> {
     probe = kv(out);
   } catch (e) {
     const hint = e instanceof SshError && e.hint ? ` ${e.hint}` : '';
-    return end('Nothing was changed.', { installed: false, server, host, reason: fail(`Login as ${r.account.username} failed: ${(e as Error).message}${hint}`) });
+    const what = e instanceof SshError && (e.kind === 'run' || e.kind === 'worker') ? `Running the check in the VM as ${r.account.username} failed` : `Login as ${r.account.username} failed`;
+    return end('Nothing was changed.', { installed: false, server, host, reason: fail(`${what}: ${(e as Error).message}${hint}`) });
   }
   ok(`Logged in as ${r.account.username}`);
 
@@ -200,6 +217,7 @@ export async function agentInstall(r: AgentRequest): Promise<AgentOutcome> {
     info(`PowerShell ${probe.PS ?? '?'}, .NET 4 release ${probe.NET4 && probe.NET4 !== '0' ? probe.NET4 : 'not installed'}`);
     if (probe.TLS12 === 'yes') ok('TLS 1.2 is available to .NET');
     else blocked ||= fail('TLS 1.2 is not available to .NET, so the agent cannot download from the Manager. Install .NET 4.5 or later (on 2008 R2 with .NET 3.5.1: KB3154518), then run again.');
+    if (oldNetFx(probe.NET4)) warn(`${netFxName(probe.NET4)}: the agent install failed with msiexec error 1603 on .NET 4.5.1 in testing. Install .NET Framework 4.8 first (on 2012 R2, KB2919355 before it), restart, then install the agent.`);
   } else {
     info(probe.OS ?? '');
     if (probe.CURL === 'yes' || probe.WGET === 'yes') ok(`${probe.CURL === 'yes' ? 'curl' : 'wget'} is installed`);
@@ -220,7 +238,7 @@ export async function agentInstall(r: AgentRequest): Promise<AgentOutcome> {
   say(''); say('== 5. Install');
   await r.vme.setServerLogin(r.serverId, { username: r.account.username, password: r.account.password, host, port })
     .then(() => info('Login and address saved on the server record in VME.'), (e: Error) => warn(`Could not save the login on the server record in VME: ${e.message}`));
-  const script = agentScript(os, manager, secret);
+  const script = agentScript(os, manager, secret, await r.vme.managerKeys(manager).catch(() => null));
   let out = '';
   try {
     out = config.mock
@@ -231,7 +249,11 @@ export async function agentInstall(r: AgentRequest): Promise<AgentOutcome> {
   }
   if (os === 'windows' || config.mock) out.split(/\r?\n/).filter((l) => l.trim() && !/^RESULT=/.test(l.trim())).forEach((l) => info(l.trim()));
   const res = /RESULT=(ok|fail:?(.*))/.exec(out);
-  if (!res || res[1] !== 'ok') return end('The agent was not installed.', { installed: false, server, host, reason: fail(res?.[2]?.trim() || 'The install script gave no result.') });
+  if (!res || res[1] !== 'ok') {
+    let why = res?.[2]?.trim() || 'The install script gave no result.';
+    if (os === 'windows' && /exit code 1603\b/.test(why) && oldNetFx(probe.NET4)) why += ` This VM has ${netFxName(probe.NET4)}: install .NET Framework 4.8, restart, and run the install again.`;
+    return end('The agent was not installed.', { installed: false, server, host, reason: fail(why) });
+  }
   fixed('Agent installed and its service runs in the VM');
   return verify(r, server, host, say, ok, warn, end);
 }

@@ -271,3 +271,59 @@ Why things are the way they are. Check here before "fixing" something that looks
 - **Secrets follow the host:** an empty password or token on an edited connection keeps the saved one only when the
   host (and port, for HVM hosts) or the Manager URL is unchanged.
 
+
+## 0.9.12
+
+- **Settings file, not a copy of state.json:** the worker's `master.key` never leaves it. The file is the decrypted
+  settings sealed with a password the user picks (scrypt N=2^15, AES-256-GCM with the format name as associated data).
+  The reader refuses scrypt costs above N=2^17, so a crafted file cannot tie up the worker. Import replaces rather than
+  merges (one clear result), runs the same checks as the forms (host names, mount roots), clears the detected worker VM
+  per source (a new worker is another VM), and is refused while jobs run or disks are attached.
+- **What stays on the worker:** jobs, the work folder and its mount, kit versions, the web certificate and the admin
+  password. They belong to the machine, not to the project.
+- **nbdkit through a loopback proxy:** nbdkit-curl has no certificate pinning (only `cainfo`, which also checks the
+  name and fails on IP addresses). The worker runs an HTTP proxy on 127.0.0.1 for the job's host; its upstream
+  connections use the same pinned connector as every other call. The earlier separate check stays, for a clear error.
+- **Agent scripts check the Manager certificate:** the worker reads it at the Appliance URL (pinned or CA-checked) and
+  puts its SHA-1 (Windows callback) and public key hash (`curl --pinnedpubkey`) into the script. Old curl (before
+  7.44) and an unreachable Manager fall back to the unchecked download with a line saying so. The agent itself keeps
+  VME's `verifySsl=false`; that is VME's own setting.
+- **Origin check:** a request with an Origin header must name the host it was sent to; `Sec-Fetch-Site` other than
+  same-origin or none is refused. No Origin passes (curl, install.sh, the update check). A reverse proxy that rewrites
+  `Host` breaks this, which the README says.
+- **Login limit:** IPv6 by /64; at most 10,000 tracked addresses (expired first, then oldest). Several admins behind
+  one NAT address still share one limit: a correct password during a lockout would reopen guessing.
+- **.NET below 4.6 is a warning, not a stop:** the 1603 failure was seen once on 4.5.1 (2012 R2); until the lab confirms
+  that 4.8 fixes it, the install still runs and the failure message names the likely fix.
+- **Release candidate version:** the candidate is built as plain 0.9.12. The update compare reads `0.9.12-rc1` as
+  0.9.12 anyway, and three-part versions were kept on purpose (0.9.11 was handled the same way).
+
+## 0.9.13
+
+- **Import source, read in place:** an OVA is a tar; the disk inside is passed to qemu-img as a byte range of the
+  archive (`json:` spec, `raw` driver with offset and size under the `vmdk` driver). No unpack, no second copy; the
+  work folder only needs room for the qcow2. Checked byte for byte against an unpacked convert.
+- **What a file may point at:** a VMDK descriptor's extents and an OVF's file references must be plain names in the
+  same folder; `/dev`, absolute paths and `..` are refused. A file never makes the worker read outside the library.
+- **Shares are read-only:** NFS options must include `ro`, SMB is always mounted `ro`. The import never writes to a
+  customer's backup share. Uploads go to `<work>/imports`; only uploads can be deleted from the page.
+- **Uploads in pieces:** the server holds the offset; a piece at the wrong offset gets 409 with the right one, so a
+  reload or a second tab cannot corrupt the file. One piece at a time per upload. The SHA-256 is computed while the
+  pieces arrive, or in the background after a restart.
+- **Files jobs skip the precheck and the shutdown:** there is no running VM. Windows still gets VirtIO through the
+  convert step; Linux needs the modules in its initramfs before the export (Toolkit, Precheck by address on the
+  original VM). No static IP is carried over: a file has none to read.
+- **Appliance layer in the update, by file list, not by package:** the update copies the files of `appliance/rootfs`
+  from the bundle over `/`, file by file (directories keep their owner and mode), after saving the files it replaces
+  and the list of files it adds. Rollback restores those and removes the added ones; rolling back also saves the
+  current files, so going forward again works. It runs only where `nodelift-console.service` exists (not on a plain
+  install). Missing packages from `appliance/packages.txt` are installed only after the new version answers, and a
+  failure there does not fail the update (the appliance may have no mirror).
+- **The installed script runs the update:** the System page and the console run the `apply-update.sh` of the version
+  already installed (it is the trusted one that checks the signature). So the appliance files are first updated by the
+  update after 0.9.13. For the hop to 0.9.13, `--appliance-files` applies the installed version's files by hand.
+- **Console restart after the script ends:** the console runs the update as its own child; it is restarted by a
+  `systemd-run` timer 5 seconds later, and only when its files changed.
+- **Appliance images in GitHub Actions, from the release package:** the build uses the tar.gz attached to the release
+  (it holds `virtio-win-guest-tools.exe`, which is not in git), so the images match the package byte for byte in the
+  app. The session cannot run or push workflows; Azzam pushes it and checks the first run.

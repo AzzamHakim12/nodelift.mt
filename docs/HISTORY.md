@@ -282,3 +282,5 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   the instance (field names from the morpheus-cli, not yet seen on a real VME), "This batch" summary, Toolkit cards,
   banner countdown, console colours. Tested in demo mode (74 tests, click-through 38/38 incl. 1280x720 menu, phone and
   dark). Not tested: whether a real VME accepts `controllerMountPoint` and `networkInterfaceTypeId`.
+- 2026-12-23 (late): Azzam ran the 0.9.16 RC in the lab: a Windows 2008 R2 VM from Import files started on VME without
+  going into recovery (SATA and e1000 at creation). He approved the push.

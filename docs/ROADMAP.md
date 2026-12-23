@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **0.9.13** (import source and the appliance-layer update; released 2026-12-23 with one known issue, see below); 0.9.14 (new look, Overview, legacy-mode fixes) is built as a release candidate and passed the 2008 R2 lab test on 2026-12-23. Next: 0.9.15 (see "Plan"). 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+Current release: **0.9.14** (new look, Overview, legacy-mode fixes; released 2026-12-23, OVA and qcow2 on the release). Next: 0.9.15 (see "Plan"). 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
 qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
 for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),

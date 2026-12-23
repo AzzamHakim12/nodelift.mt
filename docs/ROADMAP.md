@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **0.9.14** (new look, Overview, legacy-mode fixes; released 2026-12-23, OVA and qcow2 on the release). 0.9.15 (several VME Managers, VME as a source, Inventory, new Connections page, legacy-mode fixes) is built as a release candidate. 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+Current release: **0.9.15** (several VME Managers, VME as a source, Inventory, Connections and Overview reworked, legacy-mode fixes; released 2026-12-23, OVA and qcow2 on the release).
 qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
 for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
@@ -204,7 +204,7 @@ Lab checks for 0.9.13 (with the 0.9.12 checks above, before push):
 | Version | Content | Lab |
 |---|---|---|
 | 0.9.14 | Released 2026-12-23 | Done |
-| 0.9.15 (RC, merged 0.9.15 to 0.9.17) | Done in code: `bootstatuspolicy IgnoreAllFailures` on the converted disk, the unreachable HVM host named, legacy jobs held at preflight while a node does not answer, new Connections page with saved test results, several VME Managers, Inventory, VME to VME (cold), instance name checked at preflight, VME's device record in the job log. Not done: the instance created with a SATA controller and an e1000 NIC through the API (the field names are not known yet; the device record line in the job log shows them) | See "0.9.15 lab checks" |
+| 0.9.15 (released 2026-12-23, merged 0.9.15 to 0.9.17) | Done in code: `bootstatuspolicy IgnoreAllFailures` on the converted disk, the unreachable HVM host named, legacy jobs held at preflight while a node does not answer, new Connections page with saved test results, several VME Managers, Inventory, VME to VME (cold), instance name checked at preflight, VME's device record in the job log. Not done: the instance created with a SATA controller and an e1000 NIC through the API (the field names are not known yet; the device record line in the job log shows them) | See "0.9.15 lab checks" |
 | 0.9.16 | Legacy mode: instance created with SATA and e1000 through the VME API, from the 0.9.15 device record | One 2008 R2 run |
 | 0.9.17 | DESIGN.md leftovers: appliance console colours, wizard side summary on every step, one card per tool in Toolkit, countdown in the disconnected banner | Light |
 | 0.10.0 | Nutanix source (cold): Prism API v3/v4, disk access, Nutanix VirtIO drivers on Windows | Nutanix in the lab |

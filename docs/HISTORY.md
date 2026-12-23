@@ -274,4 +274,7 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
 - 2026-12-23 (evening): Azzam ran the 0.9.15 RC in the lab: every migration passed, VME to VME too. Before pushing he
   asked for a reworked Overview (long Done today list, an Environment panel with every connection, the worker VM,
   disk space and system state, counts of what each source and target holds) and Inventory last in the menu.
+- 2026-12-23: v0.9.15 pushed (1f07591) and released by Azzam (finish-0.9.15.ps1). The appliance build ran green on the
+  first try. Next: a logo (Azzam generates it from a prompt with Claude Design and Figma), then 0.9.16 (SATA controller
+  through the VME API).
 

@@ -4,7 +4,10 @@ Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Adde
 
 ## 0.9.13
 
-Release candidate first, like 0.9.12: the update script now changes files of the appliance itself.
+### Known issue
+- Windows Server 2008 R2 and other Windows legacy-mode VMs may not boot after migration: in the lab the instance ended
+  with its disk still on VirtIO although the job reported the SATA switch done. Do not migrate Windows older than
+  Server 2012 with this version; the fix comes with the next batch.
 
 ### Added
 - Import files (new page): OVA, OVF and VMDK files as a migration source, without vCenter. Upload from the browser in

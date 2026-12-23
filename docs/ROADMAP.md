@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **0.9.11** (fixes for 0.9.10: pinned connections, login after an HTTPS switch, review findings); 0.9.12 is a release candidate on the lab worker, and 0.9.13 (0.9.12 plus the import source and the appliance-layer update) is built as the next candidate. 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
+Current release: **0.9.13** (0.9.12 plus the import source and the appliance-layer update; released 2026-12-23 with one known issue, see below). Next: the UI redesign batch, with the fixes listed under 0.9.13. 0.9.11 is on top of 0.9.10 (HTTPS on 443, certificate pinning, login limit, headers, library fixes, appliance with
 qemu-guest-agent and BIOS+UEFI boot), on top of 0.9.9 (precheck over WinRM/SSH without Guest Operations, qcow2 appliance
 for VME, kit advice in the job log), 0.9.8 (agent never uses 0.0.0.0, VME API timeout retried, kit wording), 0.9.7 (SLES detection, ISO
 eject after power-off, btrfs roots, agent power lag), 0.9.6 (WinRM upload length, reinstall without Win32_Product),
@@ -141,7 +141,19 @@ Lab checks for 0.9.12 (before push):
 - Export settings on the lab worker, import on a new appliance, Test in Connections.
 - Trust a changed certificate (asks the password); login from another browser tab works; live updates work.
 
-## 0.9.13 (built, release candidate; 0.9.13 and the planned 0.9.14 merged, Azzam 2026-12-05)
+## 0.9.13 (released 2026-12-23; 0.9.13 and the planned 0.9.14 merged, Azzam 2026-12-05)
+
+Lab, 2026-12-23 (nested VME): an OVF of Windows Server 2008 R2 imported from Uploads ran through convert, upload,
+provision and the SATA switch, and the job ended Done, but Windows did not boot (Startup Repair, no OS listed). The
+running domain still had `bus='virtio'`. Azzam released 0.9.13 with this as a known issue and moved the fixes into the
+UI redesign batch:
+- Windows legacy mode: find the HVM host the domain really runs on, check the disk bus again after VME starts the
+  instance, and fail the job (not Done) when it is back on virtio.
+- Legacy mode `msahci`: only `pciide` was changed on the disk; check that `msahci` exists, create it (and its
+  CriticalDeviceDatabase entries) when missing, and warn instead of skipping silently.
+- Jobs page: Copy log and Download log buttons (the log box scrolls, so copying by hand took only the visible part).
+- Imported files with Windows legacy mode: the warning says VirtIO drivers are injected; it must say they are not.
+- Retest on a real (not nested) VME.
 
 - Import files: OVA, OVF and VMDK as a source, by browser upload (resumable) or read-only NFS/SMB share.
 - `.nlu` updates the appliance layer (rootfs files, missing packages) with backup and rollback.

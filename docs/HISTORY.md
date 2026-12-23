@@ -244,3 +244,11 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   picking a file did not start the upload (the file list was read after the input was cleared) and a table widened the
   page on a phone. Not tested here: a real OVA from vCenter, real NFS/SMB mounts, a real VME import, the appliance
   console restart, and the GitHub workflow.
+
+- 2026-12-23: Lab test of 0.9.13 on a nested VME: an OVF of Windows Server 2008 R2 uploaded through Import files was
+  read in place, converted, uploaded and provisioned; the job ended Done but Windows did not boot (the domain on
+  po-hvm-dr still had a VirtIO disk; only `pciide` was made boot-start on the disk). First attempt failed earlier with
+  a layout that had no HVM plan. Azzam asked for a design brief to write a new DESIGN.md (doc made from the 0.9.13
+  code), deferred the legacy-mode fixes, a log copy button and a wording fix to the UI redesign batch, and released
+  0.9.13 with the 2008 R2 problem as a known issue. The local 0.9.12 and 0.9.13 commits were lost with the session
+  container and restored as one commit from the packaged tar.gz.

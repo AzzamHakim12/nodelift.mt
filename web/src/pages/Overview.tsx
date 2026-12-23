@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
-import { api, fmtGiB, timeShort, type ImportsInfo, type MigrationJob, type StatusInfo } from '../api';
+import { api, fmtGiB, sourceLabel, timeShort, vmeSourceOf, type MigrationJob, type PublicSource, type StatusInfo, type VmSummary } from '../api';
 import { CopyButton, FailedChoices, failedStepOf, JOB_STATUS, useJobAction } from '../jobs';
-import { Notice, Pipeline, stepLabel, Tag, useTick } from '../ui';
+import { Notice, Pipeline, stepLabel, Tag, Usage, useTick, type Tone } from '../ui';
 import { PageHead } from './Wizard';
 
 const isToday = (iso?: string) => !!iso && new Date(iso).toDateString() === new Date().toDateString();
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const newest = (a: MigrationJob, b: MigrationJob) => (b.endedAt ?? b.createdAt).localeCompare(a.endedAt ?? a.createdAt);
+// Long lists stop here and link to Jobs, so a busy day does not push the Environment panel off the page.
+const QUEUE_SHOWN = 5;
+const DONE_SHOWN = 6;
 
 /** Home page: what needs the user first, then what runs, then whether the next batch can start. */
 export function Overview({ jobs, loaded, status, ready }: { jobs: MigrationJob[]; loaded: boolean; status: StatusInfo | null; ready: boolean }) {
@@ -71,47 +74,25 @@ export function Overview({ jobs, loaded, status, ready }: { jobs: MigrationJob[]
               {running.length === 0 && <p className="muted">No job is running.</p>}
               {running.map((j) => <RunningCard key={j.id} job={j} />)}
             </section>
-            <div className="sec">
-              <section className="sec" aria-labelledby="ov-queued">
-                <div className="sec-title"><h2 id="ov-queued">Queued</h2></div>
-                {queued.length === 0 ? <p className="muted">Nothing waiting.</p> : (
-                  <ul className="list">
-                    {queued.map((j, i) => (
-                      <li key={j.id} className="row"><a className="job-name" href={`#/jobs/${j.id}`} title={j.vmName}>{j.vmName}</a><span className="small muted">{i === 0 ? 'next' : `#${i + 1}`}</span></li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-              <section className="sec" aria-labelledby="ov-done">
-                <div className="sec-title"><h2 id="ov-done">Done today</h2></div>
-                {doneToday.length === 0 ? <p className="muted">No job finished today.</p> : (
-                  <ul className="list">
-                    {doneToday.map((j) => (
-                      <li key={j.id}>
-                        <a className="job-name" href={`#/jobs/${j.id}`} title={j.vmName}>{j.vmName}</a>
-                        {j.options.dryRun ? <span className="small muted">Dry run passed</span> : (
-                          <>
-                            {j.result?.instanceName && <div className="copy-row"><code title={j.result.instanceName}>{j.result.instanceName}</code><CopyButton text={j.result.instanceName} label={`instance name of ${j.vmName}`} /></div>}
-                            {j.result?.instanceIps?.length ? <div className="copy-row"><code>{j.result.instanceIps.join(', ')}</code><CopyButton text={j.result.instanceIps.join(', ')} label={`IP of ${j.vmName}`} /></div> : <span className="small muted">No IP reported yet</span>}
-                          </>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            </div>
+            <section className="sec" aria-labelledby="ov-queued">
+              <div className="sec-title"><h2 id="ov-queued">Queued</h2>{queued.length > QUEUE_SHOWN && <a href="#/jobs">All {queued.length}</a>}</div>
+              {queued.length === 0 ? <p className="muted">Nothing waiting.</p> : (
+                <ul className="list">
+                  {queued.slice(0, QUEUE_SHOWN).map((j, i) => (
+                    <li key={j.id} className="row"><a className="job-name" href={`#/jobs/${j.id}`} title={j.vmName}>{j.vmName}</a><span className="small muted">{i === 0 ? 'next' : `#${i + 1}`}</span></li>
+                  ))}
+                  {queued.length > QUEUE_SHOWN && <li className="row small muted">and {queued.length - QUEUE_SHOWN} more</li>}
+                </ul>
+              )}
+            </section>
           </div>
+          <DoneToday jobs={doneToday} />
         </>
       )}
 
-      <NextBatch status={status} running={running.length} />
+      <Environment status={status} running={running.length} />
     </>
   );
-}
-
-function hostOf(url: string) {
-  try { return new URL(url).host; } catch { return url; }
 }
 
 function currentText(j: MigrationJob) {
@@ -178,55 +159,238 @@ function RunningCard({ job }: { job: MigrationJob }) {
   );
 }
 
-function NextBatch({ status, running }: { status: StatusInfo | null; running: number }) {
-  const [imp, setImp] = useState<ImportsInfo | null>(null);
-  useEffect(() => { api.get<ImportsInfo>('/api/imports').then(setImp).catch(() => setImp(null)); }, []);
-  if (!status) return null;
-  const sources = status.connections.sources;
-  const vmes = status.connections.vmes ?? [];
-  const failing = [...sources.map((s) => s.lastTest), ...vmes.map((v) => v.lastTest), ...status.hvmHosts.map((h) => h.lastTest)].filter((t) => t && !t.ok).length;
-  const missing = [!vmes.length && 'a VME Manager'].filter(Boolean);
+/** Finished today, one line per job: what to hand over (instance name and IP), newest first. */
+function DoneToday({ jobs }: { jobs: MigrationJob[] }) {
   return (
-    <section className="blue-panel" aria-labelledby="ov-next">
+    <section className="sec" aria-labelledby="ov-done">
+      <div className="sec-title">
+        <h2 id="ov-done">Done today</h2>
+        {jobs.length > DONE_SHOWN && <a href="#/jobs">All {jobs.length} in Jobs</a>}
+      </div>
+      {jobs.length === 0 ? <p className="muted">No job finished today.</p> : (
+        <div className="table-wrap">
+          <table className="grid">
+            <thead><tr><th>VM</th><th>Instance</th><th>IP</th><th>Finished</th></tr></thead>
+            <tbody>
+              {jobs.slice(0, DONE_SHOWN).map((j) => (
+                <tr key={j.id}>
+                  <td><a className="job-name trunc" href={`#/jobs/${j.id}`} title={j.vmName}>{j.vmName}</a></td>
+                  {j.options.dryRun ? <td colSpan={2} className="small muted">Dry run passed</td> : (
+                    <>
+                      <td>{j.result?.instanceName
+                        ? <span className="copy-row"><code className="trunc" title={j.result.instanceName}>{j.result.instanceName}</code><CopyButton text={j.result.instanceName} label={`instance name of ${j.vmName}`} /></span>
+                        : <span className="small muted">none</span>}</td>
+                      <td>{j.result?.instanceIps?.length
+                        ? <span className="copy-row"><code>{j.result.instanceIps.join(', ')}</code><CopyButton text={j.result.instanceIps.join(', ')} label={`IP of ${j.vmName}`} /></span>
+                        : <span className="small muted">not reported yet</span>}</td>
+                    </>
+                  )}
+                  <td className="small nowrap">{timeShort(j.endedAt ?? j.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {jobs.length > DONE_SHOWN && <p className="small muted">{jobs.length - DONE_SHOWN} more finished today.</p>}
+    </section>
+  );
+}
+
+interface Health {
+  version: string;
+  hypervisor: string;
+  worker: Array<{ sourceId: string; endpoint: string; name: string | null; needsDetect: boolean }>;
+  disks: Array<{ label: string; path: string; totalBytes: number; freeBytes: number }>;
+  changedCerts: number;
+  pendingUpdate: string | null;
+  updateRunning: boolean;
+}
+
+// VM counts cost one inventory call per source, so they are kept for a few minutes across visits to this page.
+const COUNT_TTL = 5 * 60_000;
+const counts = new Map<string, { n?: number; err?: string; at: number }>();
+
+function useVmCounts(sources: PublicSource[]) {
+  const [, bump] = useState(0);
+  const ids = sources.map((s) => s.id).join(',');
+  const load = (force = false) => {
+    for (const s of sources) {
+      const c = counts.get(s.id);
+      if (!force && c && Date.now() - c.at < COUNT_TTL) continue;
+      counts.set(s.id, { at: Date.now() });
+      api.get<VmSummary[]>(`/api/sources/${encodeURIComponent(s.id)}/vms`)
+        .then((l) => counts.set(s.id, { n: l.length, at: Date.now() }), (e: Error) => counts.set(s.id, { err: e.message, at: Date.now() }))
+        .finally(() => bump((x) => x + 1));
+    }
+    bump((x) => x + 1);
+  };
+  useEffect(() => load(), [ids]); // eslint-disable-line react-hooks/exhaustive-deps
+  return { get: (id: string) => counts.get(id), reload: () => load(true) };
+}
+
+function VmCount({ c, noun }: { c?: { n?: number; err?: string }; noun: [string, string] }) {
+  if (!c || (c.n === undefined && !c.err)) return <span className="small muted">counting...</span>;
+  if (c.err) return <span className="small bad-text" title={c.err}>not readable</span>;
+  return <span className="small">{plural(c.n!, noun[0], noun[1])}</span>;
+}
+
+type Attention = { tone: Tone; text: string; href?: string; action?: 'detect' };
+
+/** Everything the next batch depends on: connections and their last tests, the worker VM, disks and tools. */
+function Environment({ status, running }: { status: StatusInfo | null; running: number }) {
+  const [health, setHealth] = useState<Health | null>(null);
+  const [healthErr, setHealthErr] = useState('');
+  const [detecting, setDetecting] = useState(false);
+  const [detectMsg, setDetectMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const loadHealth = () => api.get<Health>('/api/health').then((h) => { setHealth(h); setHealthErr(''); }, (e: Error) => setHealthErr(e.message));
+  useEffect(() => { loadHealth(); }, []);
+  const vmes = status?.connections.vmes ?? [];
+  const sources = status?.connections.sources ?? [];
+  const all = [...sources, ...vmes.map(vmeSourceOf)];
+  const vmCount = useVmCounts(all);
+  if (!status) return null;
+
+  const detect = async () => {
+    setDetecting(true); setDetectMsg(null);
+    try {
+      const r = await api.post<{ found: Array<{ name: string }>; errors: Record<string, string> }>('/api/worker/detect');
+      const errs = Object.values(r.errors);
+      setDetectMsg(errs.length
+        ? { ok: false, text: `Found ${r.found.map((f) => f.name).join(', ') || 'nothing'}. ${errs.join(' ')}` }
+        : { ok: !!r.found.length, text: r.found.length ? `Worker VM found: ${r.found.map((f) => f.name).join(', ')}.` : 'This worker was not found in any source. It may not run in VMware.' });
+      loadHealth();
+    } catch (e) { setDetectMsg({ ok: false, text: (e as Error).message }); }
+    finally { setDetecting(false); }
+  };
+
+  const items: Attention[] = [];
+  if (!vmes.length) items.push({ tone: 'warn', text: 'No VME Manager saved: New migration needs one.', href: '#/connections' });
+  for (const s of sources) if (s.lastTest && !s.lastTest.ok) items.push({ tone: 'bad', text: `${s.host}: last test failed. ${s.lastTest.message}`, href: '#/connections' });
+  for (const v of vmes) {
+    if (v.lastTest && !v.lastTest.ok) items.push({ tone: 'bad', text: `${v.name}: last test failed. ${v.lastTest.message}`, href: '#/connections' });
+    if (!status.hvmHosts.some((h) => h.vmeId === v.id)) items.push({ tone: 'warn', text: `${v.name} has no HVM host: data disks, older Windows and reading its instances need one.`, href: '#/connections' });
+  }
+  for (const h of status.hvmHosts) {
+    if (h.lastTest && !h.lastTest.ok) items.push({ tone: 'bad', text: `HVM host ${h.host}: last test failed. ${h.lastTest.message}`, href: '#/connections' });
+    else if (!h.fingerprint) items.push({ tone: 'warn', text: `HVM host ${h.host}: host key not pinned yet. Run Test once.`, href: '#/connections' });
+  }
+  if (health) {
+    for (const w of health.worker.filter((x) => x.needsDetect)) items.push({ tone: 'warn', text: `Worker VM not detected in ${w.endpoint}: HotAdd and the temporary vdisk are off for it.`, action: 'detect' });
+    for (const d of health.disks) {
+      const pct = d.totalBytes ? 100 - (d.freeBytes / d.totalBytes) * 100 : 0;
+      if (pct >= 90) items.push({ tone: 'bad', text: `${d.label} is ${Math.round(pct)}% full (${fmtGiB(d.freeBytes)} free).`, href: '#/storage' });
+    }
+    if (health.changedCerts) items.push({ tone: 'bad', text: `${plural(health.changedCerts, 'certificate', 'certificates')} changed since it was trusted.`, href: '#/connections' });
+    if (health.pendingUpdate) items.push({ tone: 'neutral', text: `Update ${health.pendingUpdate} is uploaded but not installed.`, href: '#/system' });
+  }
+  if (!status.tools.v2v) items.push({ tone: 'warn', text: `virt-v2v is not ready (${status.tools.v2vReason ?? 'missing'}): Windows jobs stop at preflight.`, href: '#/worker' });
+  const urgent = items.filter((i) => i.tone === 'bad').length;
+  // One line with what this worker can see: counts come from the saved connections and the live VM lists.
+  const known = (ids: string[]) => ids.map((id) => vmCount.get(id)?.n).filter((n): n is number => n !== undefined);
+  const vmTotal = known(sources.map((s) => s.id)).reduce((a, b) => a + b, 0);
+  const instTotal = known(vmes.map((v) => vmeSourceOf(v).id)).reduce((a, b) => a + b, 0);
+  const summary = [
+    plural(sources.length, 'VMware source', 'VMware sources') + (sources.length ? ` with ${plural(vmTotal, 'VM', 'VMs')}` : ''),
+    plural(vmes.length, 'VME Manager', 'VME Managers') + (vmes.length ? ` with ${plural(instTotal, 'instance', 'instances')}` : ''),
+    plural(status.hvmHosts.length, 'HVM host', 'HVM hosts'),
+    ...(status.importLibrary?.items ? [plural(status.importLibrary.items, 'imported file', 'imported files')] : []),
+  ].join(' · ');
+
+  return (
+    <section className="blue-panel" aria-labelledby="ov-env">
       <div className="blue-head">
         <div>
-          <h2 id="ov-next">Before the next batch</h2>
-          <p>What is saved on this worker. Run Test on the Connections page to check each one.</p>
+          <h2 id="ov-env">Environment</h2>
+          <p>{summary}</p>
         </div>
-        {missing.length ? <Tag tone="warn">{`Missing ${missing.join(' and ')}`}</Tag> : failing ? <Tag tone="bad">{`${failing} test${failing === 1 ? '' : 's'} failed`}</Tag> : <Tag tone="ok">Connections saved</Tag>}
+        <div className="env-head-side">
+          {items.length === 0 ? <Tag tone="ok">Nothing needs attention</Tag> : <Tag tone={urgent ? 'bad' : 'warn'}>{plural(items.length, 'item needs', 'items need')} attention</Tag>}
+          <button type="button" className="btn small" onClick={() => { loadHealth(); vmCount.reload(); }}>Refresh</button>
+        </div>
       </div>
-      <div className="check-cards">
+
+      {items.length > 0 && (
+        <ul className="attention" aria-label="Needs attention">
+          {items.map((it, i) => (
+            <li key={i}>
+              <Tag tone={it.tone}>{it.tone === 'bad' ? 'Fix' : it.tone === 'warn' ? 'Check' : 'Note'}</Tag>
+              <span className="attention-text">{it.text}</span>
+              {it.action === 'detect'
+                ? <button type="button" className="btn small" disabled={detecting} onClick={detect}>{detecting ? 'Searching...' : 'Detect worker VM'}</button>
+                : it.href ? <a className="small" href={it.href}>Open</a> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {detectMsg && <Notice tone={detectMsg.ok ? 'ok' : 'bad'} role="status">{detectMsg.text}</Notice>}
+      {healthErr && <Notice tone="bad" title="Worker status could not be read">{healthErr}</Notice>}
+
+      <div className="env-grid">
         <div className="check-card">
-          <span className="strong">VMware sources</span>
-          {sources.length ? sources.map((s) => <span key={s.id} className="host">{s.host}</span>) : <span className="muted small">None saved{status.importLibrary?.items ? `; ${status.importLibrary.items} file(s) in the import library` : ''}</span>}
-        </div>
-        {vmes.length === 0 && (
-          <div className="check-card">
-            <span className="strong">VME Manager</span>
-            <span className="muted small">Not saved. <a href="#/connections">Add it in Connections</a></span>
-          </div>
-        )}
-        {vmes.map((v) => {
-          const nodes = status.hvmHosts.filter((h) => h.vmeId === v.id);
-          return (
-            <div className="check-card" key={v.id}>
-              <span className="strong">{v.name}</span>
-              <span className="host">{hostOf(v.url)}</span>
-              {v.lastTest && !v.lastTest.ok && <span className="minis"><Tag tone="bad">Last test failed</Tag></span>}
-              {nodes.length ? nodes.map((h) => (
-                <span key={h.id}><span className="host">{h.host}</span> <span className="minis">
-                  {h.lastTest && !h.lastTest.ok ? <Tag tone="bad">Test failed</Tag> : <Tag tone={h.fingerprint ? 'ok' : 'warn'}>{h.fingerprint ? 'Host key pinned' : 'Host key not pinned'}</Tag>}
-                </span></span>
-              )) : <span className="muted small">No HVM host. Needed for data disks, older Windows and reading VME instances.</span>}
+          <span className="strong">Sources</span>
+          {sources.length === 0 && !status.importLibrary?.items && <span className="muted small">No VMware source saved. <a href="#/connections">Add one</a></span>}
+          {sources.map((s) => (
+            <div key={s.id} className="env-row">
+              <span className="host" title={sourceLabel(s)}>{s.host}</span>
+              <span className="minis"><Tag tone="plain">{s.kind === 'esxi' ? 'ESXi' : 'vCenter'}</Tag><TestChip t={s.lastTest} /></span>
+              <VmCount c={vmCount.get(s.id)} noun={['VM', 'VMs']} />
             </div>
-          );
-        })}
+          ))}
+          {!!status.importLibrary?.items && (
+            <div className="env-row">
+              <span className="host env-name">Import library</span>
+              <span className="minis"><Tag tone="plain">Files</Tag></span>
+              <span className="small">{plural(status.importLibrary.items, 'file', 'files')}</span>
+            </div>
+          )}
+        </div>
+
         <div className="check-card">
-          <span className="strong">Worker</span>
-          <span className="small">Job slots: {running} of {status.maxParallel} in use</span>
-          {imp?.freeBytes != null ? <span className="small">Work folder free: {fmtGiB(imp.freeBytes)} <span className="mono muted">{status.workDir}</span></span> : <span className="small muted">Work folder: <span className="mono">{status.workDir}</span></span>}
+          <span className="strong">Targets</span>
+          {vmes.length === 0 && <span className="muted small">No VME Manager saved. <a href="#/connections">Add one</a></span>}
+          {vmes.map((v) => {
+            const nodes = status.hvmHosts.filter((h) => h.vmeId === v.id);
+            const bad = nodes.filter((h) => h.lastTest && !h.lastTest.ok);
+            return (
+              <div key={v.id} className="env-row">
+                <span className="host env-name" title={v.url}>{v.name}</span>
+                <span className="minis"><Tag tone="plain">VME</Tag><TestChip t={v.lastTest} /></span>
+                <VmCount c={vmCount.get(vmeSourceOf(v).id)} noun={['instance', 'instances']} />
+                <span className="small env-sub">
+                  {nodes.length ? `${plural(nodes.length, 'HVM host', 'HVM hosts')}${bad.length ? `, failing: ${bad.map((h) => h.host).join(', ')}` : ''}` : 'No HVM host'}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="check-card">
+          <span className="strong">Worker and system</span>
+          <div className="env-row">
+            <span className="small">Version {health?.version ?? status.version}{health?.hypervisor && health.hypervisor !== 'vmware' ? `, runs on ${health.hypervisor || 'bare metal'}` : ''}</span>
+          </div>
+          <div className="env-row"><span className="small">Job slots: {running} of {status.maxParallel} in use</span></div>
+          {health?.worker.map((w) => (
+            <div key={w.sourceId} className="env-row">
+              <span className="small">Worker VM in <span className="mono">{w.endpoint}</span>: {w.name ? <span className="mono">{w.name}</span> : <span className="muted">not detected</span>}</span>
+            </div>
+          ))}
+          <div className="env-row">
+            <span className="small">virt-v2v</span>
+            <span className="minis">{status.tools.v2v ? <Tag tone="ok">Ready</Tag> : <Tag tone="warn">Not ready</Tag>}</span>
+          </div>
+          {!health && !healthErr && <span className="small muted">Reading disks...</span>}
+          {health?.disks.map((d) => (
+            <Usage key={d.path} used={d.totalBytes - d.freeBytes} total={d.totalBytes} label={`${d.label} (${d.path}): ${fmtGiB(d.freeBytes)} free of ${fmtGiB(d.totalBytes)}`} />
+          ))}
         </div>
       </div>
     </section>
   );
+}
+
+function TestChip({ t }: { t?: { ok: boolean; at: string } }) {
+  if (!t) return <Tag tone="skipped">Not tested</Tag>;
+  return <span title={`Tested ${timeShort(t.at)}`}><Tag tone={t.ok ? 'ok' : 'bad'}>{t.ok ? 'Passed' : 'Failed'}</Tag></span>;
 }

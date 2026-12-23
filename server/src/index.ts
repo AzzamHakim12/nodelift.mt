@@ -1136,6 +1136,37 @@ app.get('/api/system', h(async () => ({
   jobsRunning: jobsBusy(),
 })));
 
+// Overview, Environment panel: the worker's own state in one cheap call (no vCenter or VME request).
+app.get('/api/health', h(async () => {
+  const seen = new Set<number>();
+  const disks: Array<{ label: string; path: string; totalBytes: number; freeBytes: number }> = [];
+  for (const [label, dir] of [['System disk', '/'], ['Work folder', workRoot()], ['Import library', importsDir()]] as const) {
+    try {
+      // Folders on the same file system are shown once, under the first label.
+      const dev = fs.statSync(dir).dev;
+      if (seen.has(dev)) continue;
+      seen.add(dev);
+      const st = fs.statfsSync(dir);
+      disks.push({ label, path: dir, totalBytes: st.blocks * st.bsize, freeBytes: st.bavail * st.bsize });
+    } catch { /* a folder that does not exist yet is left out */ }
+  }
+  const hv = hypervisor();
+  const onVmware = hv === 'vmware';
+  return {
+    version: APP_VERSION,
+    hypervisor: hv,
+    // On VMware every vCenter or ESXi source should know the worker VM, or HotAdd and the temp vdisk are off.
+    worker: store.listSources().map((c) => {
+      const w = store.worker.get(c.id);
+      return { sourceId: c.id, endpoint: c.host, name: w?.name ?? null, needsDetect: onVmware && !w };
+    }),
+    disks,
+    changedCerts: changedCerts().length,
+    pendingUpdate: update.updateRunning() ? null : (await pendingBundle())?.version ?? null,
+    updateRunning: update.updateRunning(),
+  };
+}));
+
 // The bundle comes as the raw request body, like kit uploads, and is verified before it is kept.
 // Self-signed certificates of vCenter, ESXi and VME that changed after they were pinned.
 app.get('/api/tls/changed', h(async () => changedCerts()));

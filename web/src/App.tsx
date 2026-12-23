@@ -19,7 +19,7 @@ export type Route = 'overview' | 'inventory' | 'migrate' | 'jobs' | 'import' | '
 const PRODUCT = 'Nodelift Migration Tools';
 
 const NAV_GROUPS: Array<{ label: string; items: Array<{ route: Route; label: string }> }> = [
-  { label: 'Migrate', items: [{ route: 'overview', label: 'Overview' }, { route: 'inventory', label: 'Inventory' }, { route: 'migrate', label: 'New migration' }, { route: 'jobs', label: 'Jobs' }] },
+  { label: 'Migrate', items: [{ route: 'overview', label: 'Overview' }, { route: 'migrate', label: 'New migration' }, { route: 'jobs', label: 'Jobs' }, { route: 'inventory', label: 'Inventory' }] },
   { label: 'Get ready', items: [{ route: 'toolkit', label: 'Toolkit' }, { route: 'import', label: 'Import files' }, { route: 'connections', label: 'Connections' }] },
   { label: 'Appliance', items: [{ route: 'storage', label: 'Storage' }, { route: 'worker', label: 'Worker' }, { route: 'system', label: 'System' }] },
 ];

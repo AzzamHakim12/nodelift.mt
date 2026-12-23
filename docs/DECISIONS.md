@@ -373,3 +373,7 @@ Why things are the way they are. Check here before "fixing" something that looks
   Overview; a failed one counts on the Connections nav item.
 - **Inventory hands its selection to New migration with a browser event:** the wizard stays mounted, so a stored value
   read at mount time would be missed.
+- **Overview Environment panel (Azzam, 23 Dec 2026):** one cheap call (`/api/health`: disks, worker VM records,
+  changed certificates, pending update) plus the saved test results; the VM and instance counts come from the inventory
+  calls and are kept for five minutes so the page does not ask vCenter on every visit. Long job lists are cut at six
+  (done) and five (queued) with a link to Jobs.

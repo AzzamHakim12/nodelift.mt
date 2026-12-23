@@ -373,6 +373,18 @@ a.job-name:hover { text-decoration: underline; }
 .blue-head p { color: var(--muted); font-size: 14px; margin: 0; }
 .check-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
 .check-card { background: var(--panel); border-radius: var(--r-ctl); padding: var(--s3) var(--s4); display: grid; gap: 4px; min-width: 0; align-content: start; }
+/* Overview, Environment: three cards side by side, the attention list above them. */
+.env-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
+.env-grid .check-card { gap: var(--s2); }
+.env-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--s2); min-width: 0; }
+.env-row .host { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-sub { flex-basis: 100%; color: var(--muted); }
+.env-row .env-name { font-family: inherit; font-size: 14px; font-weight: 500; }
+.env-head-side { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.attention { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); background: var(--panel); border-radius: var(--r-ctl); padding: var(--s2) var(--s4); }
+.attention li { display: flex; align-items: center; gap: var(--s3); padding: 6px 0; border-bottom: 1px solid var(--line); }
+.attention li:last-child { border-bottom: 0; }
+.attention-text { flex: 1 1 auto; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
 .host { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
 .minis { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .minis .tag { font-size: 11px; padding: 2px 6px; }
@@ -577,6 +589,7 @@ a.job-name:hover { text-decoration: underline; }
 
 @media (max-width: 1100px) {
   .cols, .jobs, .ov-grid, .action-card, .review, .toolkit, .toolkit.wide-form { grid-template-columns: minmax(0, 1fr); }
+  .env-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .job-list-wrap { position: static; }
   .job-list { max-height: 420px; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--s5); }
@@ -605,7 +618,8 @@ a.job-name:hover { text-decoration: underline; }
 }
 @media (max-width: 720px) {
   .stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .check-cards, .copy-boxes, .cert-upload, .kit-upload, .kit-kinds, .name-affix { grid-template-columns: minmax(0, 1fr); }
+  .check-cards, .copy-boxes, .cert-upload, .kit-upload, .kit-kinds, .name-affix, .env-grid { grid-template-columns: minmax(0, 1fr); }
+  .attention li { flex-wrap: wrap; }
   .kit-upload .btn { margin-bottom: 0; justify-self: start; }
   .version-list li { grid-template-columns: 1fr; }
   .version-list li > .tag { justify-self: start; }

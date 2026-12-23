@@ -19,6 +19,9 @@ Release candidate first: it adds connections to more VME Managers and reads VME 
   open in New migration already selected.
 - Connections: one Add connection button, Sources and Targets (each VME Manager with its HVM hosts), and the result of
   every Test kept with its time. The Connections nav item counts failed tests.
+- Overview: the Environment panel replaces "Before the next batch". It lists every source with its VM count, every
+  VME Manager with its instance count and HVM hosts, the last test of each, the worker VM per vCenter (with Detect worker
+  VM when it is missing), the worker's disks, virt-v2v and a pending update, and a "needs attention" list on top.
 - Job log: what VME records about the disk controllers and NIC of a Windows legacy instance, to find out whether a start
   from VME Manager keeps SATA.
 
@@ -31,6 +34,8 @@ Release candidate first: it adds connections to more VME Managers and reads VME 
   start on VirtIO (which fails) no longer sends the next boot into Startup Repair (lab, 2026-12-23).
 - A failed check of the running domain names the HVM hosts it could not reach.
 - Toolkit, VME agents and Storage, migration leftovers work with every saved VME Manager.
+- Overview: Done today is a table of at most six rows and Queued shows five, each with a link to all jobs, so a busy day
+  no longer pushes the rest of the page down. Inventory is the last item under Migrate.
 
 ### Fixed
 - The End of the project button no longer stretches across the panel.

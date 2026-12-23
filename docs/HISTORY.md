@@ -271,4 +271,7 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   E1000 after the switch, and Add Instance offers a SATA controller. `bcdedit /set {default} bootstatuspolicy
   ignoreallfailures` in the guest stopped the Startup Repair loop. Azzam asked to build 0.9.15 to 0.9.17 as one release
   (several VME Managers, Connections page, Inventory, VME to VME, legacy fixes); built as 0.9.15 RC.
+- 2026-12-23 (evening): Azzam ran the 0.9.15 RC in the lab: every migration passed, VME to VME too. Before pushing he
+  asked for a reworked Overview (long Done today list, an Environment panel with every connection, the worker VM,
+  disk space and system state, counts of what each source and target holds) and Inventory last in the menu.
 

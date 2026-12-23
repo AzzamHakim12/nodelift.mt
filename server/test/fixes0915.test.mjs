@@ -176,3 +176,15 @@ test('settings file: several VME Managers are carried, a duplicate id is refused
   const old = openSettings(sealSettings(file(data({ vme: { url: 'https://old.lab', authMode: 'token', token: 't', allowSelfSigned: true } })), 'file-password-1'), 'file-password-1');
   assert.equal(old.data.vme.url, 'https://old.lab');
 });
+
+test('the Overview health call reports the worker disks once per file system, and which sources still need the worker VM', async () => {
+  await server(async ({ call }) => {
+    const h = (await call('GET', '/api/health')).body;
+    assert.ok(h.disks.length >= 1);
+    assert.equal(new Set(h.disks.map((d) => d.path)).size, h.disks.length);
+    for (const d of h.disks) assert.ok(d.totalBytes >= d.freeBytes && d.freeBytes >= 0);
+    assert.equal(h.worker[0].endpoint, 'vcenter.demo.local');
+    assert.equal(typeof h.worker[0].needsDetect, 'boolean');
+    assert.equal(h.changedCerts, 0);
+  });
+});

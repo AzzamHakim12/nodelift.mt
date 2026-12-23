@@ -4,7 +4,7 @@ import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import { fetch } from 'undici';
 import { dispatcher, request } from './http.js';
-import { txt, VimClient, type GuestOps, type WorkerOps } from './vim.js';
+import { txt, VimClient, type GuestOps, type WarmOps, type WorkerOps } from './vim.js';
 import type { SourceConnection, VcDatastore, VmDetail, VmSummary } from './types.js';
 
 export type ProgressFn = (doneBytes: number, totalBytes: number) => void;
@@ -34,6 +34,8 @@ export interface SourceApi {
   probeRange(datacenter: string, datastore: string, path: string): Promise<{ ok: boolean; size?: number; reason?: string }>;
   workerOps(): WorkerOps;
   guest(): GuestOps;
+  /** Snapshots and CBT for warm migration; missing for sources that cannot do it. */
+  warm?(): WarmOps;
 }
 
 export function folderUrl(host: string, datacenter: string, datastore: string, path: string) {
@@ -134,4 +136,5 @@ export class EsxiSource implements SourceApi {
 
   workerOps() { return this.vim; }
   guest() { return this.vim; }
+  warm() { return this.vim; }
 }

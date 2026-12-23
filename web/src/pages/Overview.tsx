@@ -15,7 +15,8 @@ const DONE_SHOWN = 6;
 export function Overview({ jobs, loaded, status, ready }: { jobs: MigrationJob[]; loaded: boolean; status: StatusInfo | null; ready: boolean }) {
   useTick(1000);
   const failed = jobs.filter((j) => j.status === 'failed').sort(newest);
-  const running = jobs.filter((j) => j.status === 'running');
+  // Warm jobs between syncs are in progress too: they own a source VM and an instance.
+  const running = jobs.filter((j) => j.status === 'running' || j.status === 'syncing');
   const queued = jobs.filter((j) => j.status === 'queued').sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const doneToday = jobs.filter((j) => j.status === 'done' && isToday(j.endedAt)).sort(newest);
   const now = new Date();
@@ -90,12 +91,16 @@ export function Overview({ jobs, loaded, status, ready }: { jobs: MigrationJob[]
         </>
       )}
 
-      <Environment status={status} running={running.length} />
+      <Environment status={status} running={running.filter((j) => j.status === 'running').length} />
     </>
   );
 }
 
 function currentText(j: MigrationJob) {
+  const w = j.result?.warm;
+  if (j.status === 'syncing' && w && !w.busy) {
+    return w.cutoverAt ? 'Cutover next' : `Syncing, next ${w.nextSyncAt ? new Date(w.nextSyncAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'soon'}`;
+  }
   const s = j.steps.find((x) => x.status === 'running');
   return s ? `${stepLabel(s.id, j)}${s.progress !== undefined ? ` ${Math.round(s.progress)}%` : ''}` : 'Starting';
 }
@@ -147,11 +152,14 @@ function RunningCard({ job }: { job: MigrationJob }) {
       <div className="job-top">
         <div>
           <a className="job-name" href={`#/jobs/${job.id}`} title={job.vmName}>{job.vmName}</a>
-          <span className="job-sub">{job.options.dryRun ? 'Dry run' : 'Real run'} · started {timeShort(job.startedAt ?? job.createdAt)}</span>
+          <span className="job-sub">{job.options.dryRun ? 'Dry run' : job.options.warm ? 'Warm migration' : 'Real run'} · started {timeShort(job.startedAt ?? job.createdAt)}</span>
         </div>
         <Tag tone={JOB_STATUS[job.status].tone}>{JOB_STATUS[job.status].label}</Tag>
       </div>
       <Pipeline job={job} labels />
+      {job.status === 'syncing' && (
+        <p className="small" style={{ margin: 0 }}><span className="muted">{currentText(job)}. The source keeps running.</span> <a href={`#/jobs/${job.id}`}>Open the job to cut over</a></p>
+      )}
       {warns.length > 0 && (
         <p className="small" style={{ margin: 0 }}><Tag tone="warn">{plural(warns.length, 'warning', 'warnings')}</Tag> <span className="muted">{warns[warns.length - 1].msg}</span></p>
       )}

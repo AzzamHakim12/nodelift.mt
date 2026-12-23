@@ -16,6 +16,7 @@ const SOAP_ACTION = 'urn:vim25/6.7';
 
 const ARRAY_TAGS = new Set([
   'objects', 'propSet', 'VirtualDevice', 'ManagedObjectReference', 'device', 'missingSet',
+  'changedArea', 'rootSnapshotList', 'childSnapshotList',
 ]);
 
 const parser = new XMLParser({
@@ -77,6 +78,26 @@ export interface WorkerOps {
   vmExtras(vmId: string): Promise<VmExtras>;
 }
 
+/** A disk as recorded in a snapshot: the file that holds its state at that point, and its CBT change id. */
+export interface SnapshotDisk { key: string; fileName: string; capacityBytes: number; changeId: string }
+
+/** Snapshots and Changed Block Tracking, for warm migration. */
+export interface WarmOps {
+  cbtEnabled(vmId: string): Promise<boolean>;
+  /** Turns CBT on; it starts tracking at the next stun (snapshot create or power cycle). */
+  enableCbt(vmId: string): Promise<void>;
+  /** Crash-consistent snapshot without memory. Returns the snapshot's managed object id. */
+  createSnapshot(vmId: string, name: string, description: string): Promise<string>;
+  snapshotDisks(snapshot: string): Promise<SnapshotDisk[]>;
+  /** Areas changed since `changeId` up to the snapshot, in bytes. */
+  changedAreas(vmId: string, snapshot: string, deviceKey: string, capacityBytes: number, changeId: string): Promise<Array<{ start: number; length: number }>>;
+  removeSnapshot(snapshot: string): Promise<void>;
+  /** Snapshots of a VM whose name starts with `prefix`. */
+  snapshotsNamed(vmId: string, prefix: string): Promise<Array<{ id: string; name: string }>>;
+  /** Number of snapshots the VM has, of any name. */
+  snapshotCount(vmId: string): Promise<number>;
+}
+
 export interface GuestAuth { username: string; password: string }
 
 /** Files and processes inside a running guest, through VMware Tools (Guest Operations API). */
@@ -111,7 +132,7 @@ export function guestIdToEnum(id: string) {
   return id.replace(/Guest$/, '').replace(/([a-z])([A-Z0-9])/g, '$1_$2').replace(/([0-9])([A-Za-z])/g, '$1_$2').toUpperCase();
 }
 
-export class VimClient implements WorkerOps, GuestOps {
+export class VimClient implements WorkerOps, GuestOps, WarmOps {
   private cookie = '';
   private sc: ServiceContent | null = null;
 
@@ -250,6 +271,80 @@ export class VimClient implements WorkerOps, GuestOps {
   }
 
   private vmRef(id: string): MoRef { return { type: 'VirtualMachine', value: id }; }
+
+  /** Like waitTask, and returns info.result (the new object of a create task). */
+  private async taskResult(task: MoRef, timeoutMs = 30 * 60_000): Promise<X> {
+    await this.waitTask(task, timeoutMs);
+    const [t] = await this.retrieve('Task', ['info.result'], [task]);
+    return t?.['info.result'];
+  }
+
+  // Snapshots and CBT (warm migration).
+
+  async cbtEnabled(vmId: string) {
+    const [r] = await this.retrieve('VirtualMachine', ['config.changeTrackingEnabled'], [this.vmRef(vmId)]);
+    return txt(r?.['config.changeTrackingEnabled']) === 'true';
+  }
+
+  async enableCbt(vmId: string) {
+    const task = await this.invoke('ReconfigVM_Task', `${mo('_this', this.vmRef(vmId))}<spec><changeTrackingEnabled>true</changeTrackingEnabled></spec>`);
+    await this.waitTask(toRef(task));
+  }
+
+  async createSnapshot(vmId: string, name: string, description: string) {
+    const task = await this.invoke('CreateSnapshot_Task',
+      `${mo('_this', this.vmRef(vmId))}<name>${xmlEsc(name)}</name><description>${xmlEsc(description)}</description><memory>false</memory><quiesce>false</quiesce>`);
+    const snap = toRef(await this.taskResult(toRef(task)));
+    if (!snap.value) throw new Error('vCenter did not return the new snapshot.');
+    return snap.value;
+  }
+
+  async snapshotDisks(snapshot: string): Promise<SnapshotDisk[]> {
+    const [r] = await this.retrieve('VirtualMachineSnapshot', ['config.hardware.device'], [{ type: 'VirtualMachineSnapshot', value: snapshot }]);
+    return asArr(r?.['config.hardware.device']?.VirtualDevice).filter((d) => xsiType(d) === 'VirtualDisk').map((d) => ({
+      key: txt(d.key),
+      fileName: txt(d.backing?.fileName),
+      capacityBytes: num(d.capacityInBytes) || num(d.capacityInKB) * 1024,
+      changeId: txt(d.backing?.changeId),
+    }));
+  }
+
+  async changedAreas(vmId: string, snapshot: string, deviceKey: string, capacityBytes: number, changeId: string) {
+    const out: Array<{ start: number; length: number }> = [];
+    let offset = 0;
+    while (offset < capacityBytes) {
+      const r = await this.invoke('QueryChangedDiskAreas', `${mo('_this', this.vmRef(vmId))}${mo('snapshot', { type: 'VirtualMachineSnapshot', value: snapshot })}`
+        + `<deviceKey>${xmlEsc(deviceKey)}</deviceKey><startOffset>${offset}</startOffset><changeId>${xmlEsc(changeId)}</changeId>`);
+      for (const a of asArr(r?.changedArea)) out.push({ start: num(a.start), length: num(a.length) });
+      const next = num(r?.startOffset) + num(r?.length);
+      // A reply that does not move forward would loop forever.
+      if (next <= offset) break;
+      offset = next;
+    }
+    return out;
+  }
+
+  async removeSnapshot(snapshot: string) {
+    const task = await this.invoke('RemoveSnapshot_Task', `${mo('_this', { type: 'VirtualMachineSnapshot', value: snapshot })}<removeChildren>false</removeChildren><consolidate>true</consolidate>`);
+    await this.waitTask(toRef(task), 2 * 3600_000);
+  }
+
+  private async snapshotTree(vmId: string) {
+    const [r] = await this.retrieve('VirtualMachine', ['snapshot'], [this.vmRef(vmId)]);
+    const out: Array<{ id: string; name: string }> = [];
+    const walk = (list: X) => {
+      for (const t of asArr(list)) {
+        out.push({ id: txt(t.snapshot), name: txt(t.name) });
+        walk(t.childSnapshotList);
+      }
+    };
+    walk(r?.snapshot?.rootSnapshotList);
+    return out;
+  }
+
+  async snapshotsNamed(vmId: string, prefix: string) { return (await this.snapshotTree(vmId)).filter((s) => s.name.startsWith(prefix)); }
+
+  async snapshotCount(vmId: string) { return (await this.snapshotTree(vmId)).length; }
 
   // Inventory (used for ESXi sources).
 

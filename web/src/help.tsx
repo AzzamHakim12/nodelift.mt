@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Dialog } from './ui';
 
-export type HelpTopic = 'flow' | 'read' | 'work' | 'compress' | 'choose' | 'multidisk' | 'windows' | 'legacywin' | 'staticip' | 'sles' | 'legacy'
+export type HelpTopic = 'flow' | 'warm' | 'read' | 'work' | 'compress' | 'choose' | 'multidisk' | 'windows' | 'legacywin' | 'staticip' | 'sles' | 'legacy'
   | 'clusters' | 'limits' | 'toolkit' | 'agent' | 'worker' | 'about';
 
 const EVENT = 'vmm-help';
@@ -30,6 +30,7 @@ export function HelpButton({ topic, label }: { topic: HelpTopic; label: string }
 
 const TOPICS: Array<{ id: HelpTopic; title: string }> = [
   { id: 'flow', title: 'How a migration runs' },
+  { id: 'warm', title: 'Warm migration' },
   { id: 'read', title: 'Reading the disk' },
   { id: 'work', title: 'Work location' },
   { id: 'compress', title: 'Compression' },
@@ -192,6 +193,33 @@ const CONTENT: Record<HelpTopic, (p: { version: string; demo: boolean }) => Reac
       <p>
         KVM reads compressed qcow2 directly, so the instance boots the same way. Data the VM writes later is stored uncompressed.
         Disks full of already compressed data (backups, media, encrypted volumes) gain little; leave compression off for those.
+      </p>
+    </>
+  ),
+
+  warm: () => (
+    <>
+      <H>Warm migration</H>
+      <p>
+        A cold migration shuts the VM down first, so the downtime lasts the whole copy. A warm migration copies the disks
+        while the VM keeps running, keeps the copy up to date, and shuts the VM down only at the cutover. The downtime is
+        then the last sync plus the first boot in VME.
+      </p>
+      <ol>
+        <li><strong>Start.</strong> The precheck with fixes installs the VirtIO drivers in the running guest, without a reboot. Changed Block Tracking (CBT) is turned on for the VM where it is off.</li>
+        <li><strong>Instance.</strong> The instance is created in VME from an empty image of the system disk's size, then stopped. It has nothing to boot, so VME's first start writes nothing to it.</li>
+        <li><strong>Base copy.</strong> A snapshot of the running VM (no memory) is attached to the worker with HotAdd, read, and written into the instance's volumes on the HVM node. The snapshot is removed right after.</li>
+        <li><strong>Syncs.</strong> On the schedule you picked, or with Sync now, a new snapshot is taken and vCenter reports which areas changed since the last copy. Only those areas are read and merged into the volumes. A sync that fails is simply repeated: the next one copies the same areas again.</li>
+        <li><strong>Cutover.</strong> Cut over now shuts the VM down, runs a final sync, injects the Windows drivers and the static IP for the new NIC, and starts the instance.</li>
+      </ol>
+      <p>
+        Needs: a vCenter or ESXi source, HotAdd (the worker VM sees the VM's datastores), and an HVM host of the target VME
+        Manager. The worker keeps a copy of the system disk until the cutover. The source VM is never deleted; after the
+        cutover it stays off, as after a cold migration.
+      </p>
+      <p>
+        Cancel between syncs: the source keeps running unchanged, the job's snapshots and files are removed, and the stopped
+        instance stays in VME for you to delete. If a cutover cannot shut the VM down, the job goes back to syncing.
       </p>
     </>
   ),

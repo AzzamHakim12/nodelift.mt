@@ -382,6 +382,15 @@ a.job-name:hover { text-decoration: underline; }
 .copy { border: 1px solid var(--control); background: var(--panel); color: var(--ink); border-radius: 8px; font: 600 12px var(--font); padding: 0 10px; min-height: 32px; flex: none; }
 .copy:hover { background: var(--card-2); }
 .blue-panel { background: var(--panel-blue); border-radius: var(--r-card); padding: var(--s5); display: grid; gap: var(--s4); }
+/* Warm job: the blue panel holds the next decision (Cut over now); facts as three short columns, copies as a table. */
+.warm-panel h3 { margin: 0; font-size: 17px; }
+.warm-lead { margin: 0; max-width: 70ch; }
+.warm-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s3); margin: 0; }
+.warm-facts div { background: var(--panel); border-radius: var(--r-ctl); padding: var(--s3); min-width: 0; }
+.warm-facts dt { color: var(--muted); font-size: 13px; }
+.warm-facts dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.warm-panel .table-wrap { background: var(--panel); border-radius: var(--r-ctl); }
+.warm-opts { display: grid; gap: var(--s2); max-width: 520px; }
 .blue-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); flex-wrap: wrap; }
 .blue-head h2 { font-size: 20px; letter-spacing: -0.02em; }
 .blue-head p { color: var(--muted); font-size: 14px; margin: 0; }
@@ -645,6 +654,7 @@ a.job-name:hover { text-decoration: underline; }
   .dialog.help-dialog { height: calc(100vh - 32px); }
 }
 @media (max-width: 720px) {
+  .warm-facts { grid-template-columns: minmax(0, 1fr); }
   .tool-cards { grid-template-columns: minmax(0, 1fr); }
   .stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .check-cards, .copy-boxes, .cert-upload, .kit-upload, .kit-kinds, .name-affix, .env-grid { grid-template-columns: minmax(0, 1fr); }

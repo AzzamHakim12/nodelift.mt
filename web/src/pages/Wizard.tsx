@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { go } from '../App';
 import { ALL_FIX_KEYS, FIX_GROUPS } from '../../../server/src/fixkeys';
 import {
-  api, fmtGiB, loadPref, savePref, sourceLabel, TRANSFER_LABEL, VME_SOURCE_PREFIX, vmeSourceOf, type JobOptions, type MigrationJob, type PublicVme, type StatusInfo, type TargetSpec,
+  api, DEFAULT_SYNC_MINUTES, fmtGiB, loadPref, savePref, sourceLabel, SYNC_MINUTES, syncEvery, TRANSFER_LABEL, VME_SOURCE_PREFIX, vmeSourceOf, type JobOptions, type MigrationJob, type PublicVme, type StatusInfo, type TargetSpec,
   type PublicSource, type TransferPlan, type VmDetail, type VmSummary, type VmeCloudOptions, type VmeTargetOptions,
 } from '../api';
 import { cleanName, instanceNameFor, instanceNameProblem, namePartProblem } from '../../../server/src/naming';
@@ -114,6 +114,10 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
   }, [sourceId]);
 
   useEffect(() => { setSelected([]); setDetails({}); setDetailErr({}); setPlans(null); loadVms(); }, [loadVms]);
+  // Warm is for VMware sources only; another source turns it off.
+  useEffect(() => {
+    if (source && source.kind !== 'vcenter' && source.kind !== 'esxi') setOptions((o) => (o.warm ? { ...o, warm: false } : o));
+  }, [source]);
 
   const sourceRef = useRef(sourceId);
   sourceRef.current = sourceId;
@@ -150,7 +154,8 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
       if (d.target) setTarget({ ...EMPTY_TARGET, ...d.target, sizing: d.target.sizing ?? EMPTY_TARGET.sizing });
       // A new plan always starts as a dry run; the last run's choice is not carried over.
       // Fixes change the source VM, so that choice is not carried over either.
-      if (d.options) setOptions({ ...DEFAULT_OPTIONS, ...d.options, dryRun: true, precheckFix: false });
+      // Warm is chosen again for each batch, like the run type.
+      if (d.options) setOptions({ ...DEFAULT_OPTIONS, ...d.options, dryRun: true, precheckFix: false, warm: false });
     }).catch(() => {});
   }, [ready]);
 
@@ -229,6 +234,8 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
     [
       ...(planBusy || !plans ? ['Checking transfer options...'] : []),
       ...(plans && !planBusy && !planOk.length ? ['No VM can be moved with these choices.'] : []),
+      ...(options.warm && plans && !planBusy && planOk.some((p) => p.transfer !== 'hotadd')
+        ? [`Warm migration reads with HotAdd: ${planOk.filter((p) => p.transfer !== 'hotadd').length} VM(s) would use another method. Set the read method to Automatic or HotAdd.`] : []),
     ],
     [],
   ];
@@ -297,7 +304,7 @@ export function Wizard({ status, ready }: { status: StatusInfo | null; ready: bo
             options={options} setOptions={setOptions} status={status} onRefresh={refreshDetails} refreshing={refreshing} footerSlot={footerSlot} problemSlot={problemSlot}
             onSubmitted={(dry) => {
               // After a real migration start over, so the same VMs are not submitted twice by accident.
-              if (!dry) { setSelected([]); setPlans(null); setStep(0); setOptions((o) => ({ ...o, dryRun: true })); }
+              if (!dry) { setSelected([]); setPlans(null); setStep(0); setOptions((o) => ({ ...o, dryRun: true, warm: false })); }
             }}
           />
         )}
@@ -348,8 +355,10 @@ function BatchSummary({ sourceText, fromFiles, fromVme, selectedNames, blockedCo
   sourceText: string; fromFiles: boolean; fromVme: boolean; selectedNames: string[]; blockedCount: number; jobs: number;
   vmeName: string; cloud?: string; group?: string; readMethod: string; options: JobOptions;
 }) {
+  const warm = !!options.warm && !fromFiles && !fromVme;
   const sourceVm = fromFiles ? 'Not touched: the file is read in place'
     : options.dryRun ? 'Not touched in a dry run'
+      : warm ? 'Keeps running; shut down at the cutover'
       : fromVme ? 'Stopped through VME before its disks are copied; not deleted'
         : options.allowShutdown ? 'Shut down for the copy; not deleted' : 'Must already be off (shutdown not allowed)';
   return (
@@ -370,6 +379,7 @@ function BatchSummary({ sourceText, fromFiles, fromVme, selectedNames, blockedCo
         </dd>
         <dt>Target</dt>
         <dd>{vmeName || <span className="muted">No VME Manager</span>}{cloud ? <span className="muted"> / {cloud}{group ? ` / ${group}` : ''}</span> : <span className="muted"> / cloud not set</span>}</dd>
+        <dt>Migration</dt><dd>{warm ? `Warm, sync every ${syncEvery(options.syncMinutes ?? DEFAULT_SYNC_MINUTES)}` : 'Cold'}</dd>
         <dt>Read method</dt><dd>{fromFiles ? 'Import library' : fromVme ? 'Copy over SSH' : readMethod}</dd>
         <dt>Source VM</dt><dd>{sourceVm}</dd>
       </dl>
@@ -665,8 +675,34 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
   const nameOf = (id: string) => runnable.find((d) => d.id === id)?.name ?? id;
   const esxiSaved = (status?.connections.sources ?? []).some((s) => s.kind === 'esxi');
 
+  const warm = !!options.warm;
+  const vmware = sourceKind === 'vcenter' || sourceKind === 'esxi';
+  // Warm reads snapshots with HotAdd only. The drivers go in while the VM runs, so the precheck with fixes is turned on.
+  const pickType = (v: 'cold' | 'warm') => setOptions((o) => v === 'warm'
+    ? { ...o, warm: true, syncMinutes: o.syncMinutes ?? DEFAULT_SYNC_MINUTES, precheckMode: (o.precheckMode ?? 'skip') === 'skip' ? 'required' : o.precheckMode, precheckFix: true }
+    : { ...o, warm: false });
+
   return (
     <div className="cols transfer">
+      {vmware ? (
+        <div className="panel span-all">
+          <ChoiceList label="Migration type" help={<HelpButton topic="warm" label="Warm migration" />} value={warm ? 'warm' : 'cold'} onChange={pickType} options={[
+            { value: 'cold', title: 'Cold', body: 'The VM is shut down first, then its disks are copied and the instance starts. Downtime: the whole copy.' },
+            { value: 'warm', title: 'Warm', body: 'The disks are copied while the VM runs, then only the changes are synced on a schedule. The VM is shut down when you click Cut over on the Jobs page; downtime is the last sync plus the start.',
+              disabledReason: plans && !busy && !anyAvail('hotadd') ? `Needs HotAdd, not available: ${firstReason('hotadd') ?? ''}` : undefined },
+          ]} />
+          {warm && (
+            <div className="warm-opts">
+              <Field label="Sync every" hint="Each sync takes a snapshot, copies the changed areas into the stopped instance, and removes the snapshot.">
+                <select value={options.syncMinutes ?? DEFAULT_SYNC_MINUTES} onChange={(e) => setOpt('syncMinutes', Number(e.target.value))}>
+                  {SYNC_MINUTES.map((m) => <option key={m} value={m}>{syncEvery(m)}</option>)}
+                </select>
+              </Field>
+              <p className="hint">Warm turns on the precheck with fixes, so the VirtIO drivers go into each running guest before the first copy, without a reboot. Windows also gets them injected at the cutover. Read method: HotAdd. Changed Block Tracking is turned on for each VM.</p>
+            </div>
+          )}
+        </div>
+      ) : null}
       {sourceKind === 'files' ? (
         <div className="panel">
           <p className="option-title">How the disk is read</p>
@@ -680,12 +716,13 @@ function StepTransfer({ options, setOptions, plans, busy, err, onRecheck, runnab
       ) : (
       <div className="panel">
         <ChoiceList label="How the disk is read" help={<HelpButton topic="read" label="Reading the disk" />} value={options.transfer ?? 'auto'} onChange={(v) => setOpt('transfer', v)} options={[
-          { value: 'auto', title: 'Automatic', body: 'Chosen per VM: NFS mount, then HotAdd, then Stream, then Export.' },
+          { value: 'auto', title: 'Automatic', body: warm ? 'HotAdd for every VM: a warm migration reads its snapshots that way.' : 'Chosen per VM: NFS mount, then HotAdd, then Stream, then Export.' },
           { value: 'hotadd', title: 'HotAdd', body: 'The source disk is attached to the worker VM (non-persistent) and read straight from storage. Fastest, no HTTP.',
             disabledReason: plans && !busy && !anyAvail('hotadd') ? `Not available: ${firstReason('hotadd') ?? ''}` : undefined },
           { value: 'stream', title: 'Stream', body: 'Read over HTTPS and converted on the fly. The work location only needs room for the qcow2.',
-            disabledReason: plans && !busy && !anyAvail('stream') ? `Not available: ${firstReason('stream') ?? ''}` : undefined },
-          { value: 'export', title: 'Export', body: 'Downloads the full VMDK to the work location, then converts. Slowest and needs about 2x the disk size, but always works.' },
+            disabledReason: warm ? 'Not for a warm migration.' : plans && !busy && !anyAvail('stream') ? `Not available: ${firstReason('stream') ?? ''}` : undefined },
+          { value: 'export', title: 'Export', body: 'Downloads the full VMDK to the work location, then converts. Slowest and needs about 2x the disk size, but always works.',
+            disabledReason: warm ? 'Not for a warm migration.' : undefined },
         ]} />
         <p className="hint"><button type="button" className="link-btn" onClick={() => openHelp('choose')}>Which method fits which situation</button></p>
       </div>
@@ -804,6 +841,9 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, fromVme, vmeName, to
   const it = opts?.instanceTypes.find((t) => t.code === target.instanceTypeCode);
   const modes = [...new Set(plans.map((p) => TRANSFER_LABEL[p.transfer!]))].join(', ');
   const mustShutdownOk = options.dryRun || !poweredOn.length || options.allowShutdown;
+  const warm = !!options.warm && !fromFiles && !fromVme;
+  const every = options.syncMinutes ?? DEFAULT_SYNC_MINUTES;
+  const everyText = syncEvery(every);
   const accounts = status?.guestAccounts ?? [];
   const winVms = toRun.filter(isWindowsVm);
   const linVms = toRun.filter((d) => !isWindowsVm(d));
@@ -853,7 +893,8 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, fromVme, vmeName, to
   const runBlock = !toRun.length ? 'No VM can be run.'
     : nameBlock ? `Instance name: ${nameBlock}`
     : (precheckBlock[0] ?? (!mustShutdownOk ? `${poweredOn.length} VM${poweredOn.length === 1 ? ' is' : 's are'} still on: allow guest shutdown in the Shutdown section.` : ''))
-      || (!options.dryRun && hostVms.length && !hvmCount ? `${vmCount(hostVms.length)} need${hostVms.length === 1 ? 's' : ''} an HVM host of ${vmeName || 'this VME Manager'}: add one under Connections.` : '');
+      || (!options.dryRun && hostVms.length && !hvmCount ? `${vmCount(hostVms.length)} need${hostVms.length === 1 ? 's' : ''} an HVM host of ${vmeName || 'this VME Manager'}: add one under Connections.` : '')
+      || (!options.dryRun && warm && !hvmCount ? `A warm migration writes into the instance volumes through an HVM host of ${vmeName || 'this VME Manager'}: add one under Connections.` : '');
   const v2vReady = status?.tools ? status.tools.v2v : true;
   const dryNote = options.dryRun ? <Tag tone="skipped">Not used in a dry run</Tag> : null;
 
@@ -1125,6 +1166,7 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, fromVme, vmeName, to
             options={[['dry', 'Dry run (check only)'], ['real', 'Real migration']]} />
           <p className="hint">{options.dryRun
             ? 'Preflight and precheck only. The source VM is not touched.'
+            : warm ? `The disks are copied while the source VMs run and synced every ${everyText}. Each VM is shut down only when you click Cut over on the Jobs page. The source VM is not deleted.`
             : 'The source VM is shut down, its disk is moved, and an instance is created in VME. The source VM is not deleted.'}</p>
           {err && <Notice tone="bad" title="The job could not be created">{err}</Notice>}
         </div>
@@ -1145,7 +1187,8 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, fromVme, vmeName, to
             <dt>Datastore</dt><dd>{target.datastoreId === 'auto' ? 'Automatic' : name(cloudOpts?.datastores, target.datastoreId)}</dd>
             <dt>Sizing</dt><dd>{target.sizing.mode === 'source' ? 'Match source VM' : target.sizing.mode === 'custom' ? `${target.sizing.cores} vCPU / ${target.sizing.memoryGiB} GB` : name(cloudOpts?.plans, target.planId)}</dd>
             <dt>Network</dt><dd>{portGroups.map(([id, n]) => `${n} to ${name(cloudOpts?.networks, target.networkMap[id])}`).join('; ') || 'No NICs'}</dd>
-            <dt>Transfer</dt><dd>{modes}{options.compress && options.compress !== 'off' ? `, qcow2 ${options.compress}` : ''}</dd>
+            <dt>Migration</dt><dd>{warm ? `Warm: synced every ${everyText}, cutover from the Jobs page` : 'Cold: shut down first, then copied'}</dd>
+            <dt>Transfer</dt><dd>{modes}{options.compress && options.compress !== 'off' && !warm ? `, qcow2 ${options.compress}` : ''}</dd>
             <dt>Precheck</dt><dd>{fromFiles ? 'Not for imported files' : fromVme ? 'Not for a VME source' : <>{PC_LABEL[pcMode]}{pcMode !== 'skip' && options.precheckFix ? `, fix: ${fixLabel}${options.dryRun ? ' (listed only)' : ''}` : ''}{pcMode !== 'skip' && linVms.length > 0 && options.legacyPrep !== false ? ', older Linux prepared' : ''}</>}</dd>
             {winVms.length > 0 && <><dt>Windows drivers</dt><dd>{fromVme ? 'Already in the guest' : options.offlineFix !== false ? 'Installed into the converted disk (virt-v2v)' : 'Not installed'}{legacyVms.length ? `; legacy mode (SATA + e1000) for ${legacyVms.map((d) => d.name).join(', ')}` : ''}</dd></>}
             <dt>Static IP</dt><dd>{fromFiles ? 'As saved inside the guest' : fromVme ? 'Not read: set it again on Windows' : options.keepStaticIp !== false ? 'Kept on the new NIC' : 'Not carried over (DHCP or set by hand)'}</dd>
@@ -1161,9 +1204,9 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, fromVme, vmeName, to
       {problemSlot && runBlock && createPortal(<span className="wizard-problem" role="status">{runBlock}</span>, problemSlot)}
       {footerSlot && createPortal(
         <>
-          <button type="button" className={`btn ${options.dryRun ? 'primary' : 'danger'}`} disabled={busy || !!runBlock}
+          <button type="button" className={`btn ${options.dryRun || warm ? 'primary' : 'danger'}`} disabled={busy || !!runBlock}
             onClick={() => (options.dryRun ? submit() : setConfirming(true))}>
-            {busy && options.dryRun ? 'Creating jobs...' : options.dryRun ? `Start dry run (${vmCount(toRun.length)})` : `Migrate ${vmCount(toRun.length)}`}
+            {busy && options.dryRun ? 'Creating jobs...' : options.dryRun ? `Start dry run (${vmCount(toRun.length)})` : warm ? `Start warm sync for ${vmCount(toRun.length)}` : `Migrate ${vmCount(toRun.length)}`}
           </button>
         </>,
         footerSlot,
@@ -1176,7 +1219,23 @@ function StepReview({ sourceLabelText, sourceId, fromFiles, fromVme, vmeName, to
           <pre className="json">{preview}</pre>
         </Dialog>
       )}
-      {confirming && (
+      {confirming && warm && (
+        <Dialog title={`Start the warm migration of ${vmCount(toRun.length)}?`} onClose={() => setConfirming(false)}>
+          <ul className="confirm-list">
+            <li><strong>Nothing is shut down now.</strong> The disks of {toRun.map((d) => d.name).join(', ')} are copied while the VMs run, then synced every {everyText}.</li>
+            <li>Changed Block Tracking is turned on for each VM where it is off. Each copy takes a snapshot (no memory) and removes it when the disks are read.</li>
+            <li>Each instance is created in VME from an empty image and stays stopped until its cutover.</li>
+            {pcMode !== 'skip' && options.precheckFix && <li><strong>Automatic fixes on ({fixLabel}):</strong> the VirtIO drivers are installed in each running guest. No reboot.</li>}
+            <li>The cutover (Jobs page, Cut over now) shuts the VM down, copies the last changes, {winVms.length && options.offlineFix !== false ? 'injects the drivers, ' : ''}{options.keepStaticIp !== false ? 'sets the static IP for the new NIC, ' : ''}and starts the instance. Downtime is that last step.</li>
+            <li>The worker keeps a copy of each system disk until the cutover. Source VMs are never deleted.</li>
+          </ul>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setConfirming(false)}>Cancel</button>
+            <button type="button" className="btn primary" onClick={submit} disabled={busy}>{busy ? 'Creating jobs...' : `Yes, start warm sync for ${vmCount(toRun.length)}`}</button>
+          </div>
+        </Dialog>
+      )}
+      {confirming && !warm && (
         <Dialog title={`Migrate ${vmCount(toRun.length)}?`} onClose={() => setConfirming(false)}>
           <ul className="confirm-list">
             {poweredOn.length > 0 && <li><strong>{poweredOn.length} VM will be shut down:</strong> {poweredOn.map((d) => d.name).join(', ')}.</li>}

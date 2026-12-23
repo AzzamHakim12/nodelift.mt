@@ -5,6 +5,7 @@ import { Dialog, Notice, stepLabel, type Tone } from './ui';
 export const JOB_STATUS: Record<MigrationJob['status'], { label: string; tone: Tone }> = {
   queued: { label: 'Queued', tone: 'neutral' },
   running: { label: 'Running', tone: 'live' },
+  syncing: { label: 'Syncing', tone: 'live' },
   done: { label: 'Done', tone: 'ok' },
   failed: { label: 'Failed', tone: 'bad' },
   cancelled: { label: 'Cancelled', tone: 'neutral' },

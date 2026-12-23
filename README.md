@@ -1,12 +1,17 @@
 # Nodelift Migration Tools
 
-Version 0.9.16. Tool idea by hfzhakim.
+Version 0.10.0. Tool idea by hfzhakim.
 
 A web tool for **cold** migration of VMs from VMware (vCenter or a standalone ESXi host) to HVM clusters managed by HPE Morpheus VM Essentials (VME) 8.0.x. No VMware snapshots: the source VM is shut down, its disk is read (NFS mount, HotAdd, Stream or Export), converted to qcow2, uploaded to VME as a virtual image, and a new instance is provisioned from that image.
 
 The app has a built-in **Guide** (Guide in the menu, under System, and the "?" next to the settings it explains) that covers the pipeline, the read methods, the work location, compression, which method to use when, multi-disk VMs, Windows drivers, SLES 11, the Toolkit and worker sizing.
 
-New in 0.9.16: Windows legacy mode and SLES 11 ask VME for a **SATA controller and an e1000 NIC when the instance is
+New in 0.10.0: **warm migration** from VMware. The disks are copied while the VM keeps running, the changes are synced
+on a schedule (Changed Block Tracking, read with HotAdd, merged into the stopped instance on the HVM node), and the VM
+is shut down only when you click **Cut over now** on the Jobs page. Downtime is the last sync plus the first boot. See
+the Guide, Warm migration.
+
+Earlier, 0.9.16: Windows legacy mode and SLES 11 ask VME for a **SATA controller and an e1000 NIC when the instance is
 created**, so the first boot is already on them (the switch on the HVM node stays as the fallback). The New migration
 form has a **This batch** summary beside it, Toolkit opens each tool from a card, the disconnected banner counts down to
 the next attempt, the menu fits a laptop screen without scrolling (Guide is now under System), and the appliance console

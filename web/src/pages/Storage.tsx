@@ -393,7 +393,7 @@ interface CleanupResponse {
   leases: DiskLease[];
 }
 
-const JOB_STATUS: Record<string, string> = { running: 'running', queued: 'queued', done: 'done', failed: 'failed', cancelled: 'cancelled' };
+const JOB_STATUS: Record<string, string> = { running: 'running', syncing: 'syncing', queued: 'queued', done: 'done', failed: 'failed', cancelled: 'cancelled' };
 
 /** Files and images a migration leaves behind, with explicit, confirmed removal. */
 function Leftovers({ onChanged }: { onChanged: () => void }) {
@@ -495,7 +495,7 @@ function Leftovers({ onChanged }: { onChanged: () => void }) {
                         <td className="row-actions">
                           <button type="button" className="btn small quiet" disabled={!!busy} onClick={() => setConfirm({
                             title: `Delete image ${i.name}?`,
-                            body: i.job?.status === 'running' || i.job?.status === 'queued' ? 'The job that owns this image is still running.' : 'The image is deleted from VME Manager. Instances already created from it are not deleted.',
+                            body: i.job?.status === 'running' || i.job?.status === 'queued' || i.job?.status === 'syncing' ? 'The job that owns this image is still running.' : 'The image is deleted from VME Manager. Instances already created from it are not deleted.',
                             run: () => act(`img${i.id}`, () => api.del(`/api/cleanup/images/${i.id}${i.vmeId ? `?vme=${encodeURIComponent(i.vmeId)}` : ''}`), `Image ${i.name} deleted from ${i.vmeName ?? 'VME'}.`),
                           })}>Delete</button>
                         </td>

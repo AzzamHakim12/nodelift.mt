@@ -2,6 +2,34 @@
 
 Versions before 0.6.0 were not recorded here. From 0.9.1 each version lists Added, Changed and Fixed.
 
+## 0.10.0
+
+Release candidate first: it snapshots running source VMs and merges changes into instance volumes on the HVM node.
+Warm migration was moved ahead of the Nutanix source by Azzam (23 Dec 2026).
+
+### Added
+- Warm migration, VMware (vCenter or ESXi) to VME. New migration, Transfer, Migration type: Warm, with "Sync every"
+  15 min to 4 hours. The instance is created from an empty image (nothing boots) and stopped. A snapshot of the running
+  VM is read with HotAdd and written into the instance's volumes on the HVM node, then removed. Each sync takes a new
+  snapshot, reads only the areas Changed Block Tracking reports since the last copy, and merges them into the volumes
+  with qemu-img commit. CBT is turned on for the VM when it is off. No VDDK.
+- Jobs: status Syncing, a Warm migration panel with last copy, next sync, the copies, "Sync now" and "Cut over now".
+  The cutover shuts the VM down, runs a final sync, injects the Windows drivers and the static IP on an overlay of the
+  worker's copy of the system disk, merges that into the instance, and starts it. Cancel between syncs keeps the
+  source running and removes the job's snapshots and files.
+- Guide: Warm migration.
+
+### Changed
+- Choosing Warm turns on the precheck with fixes, so the VirtIO drivers go into the running guest. For a warm job a
+  Linux source is not rebooted after the fixes.
+- A warm dry run checks CBT, HotAdd and the HVM host, and copies nothing.
+- A syncing job counts as active: its connections, credentials and job folder cannot be removed, and it cannot be
+  deleted or retried until it is cancelled. It holds no job slot.
+
+### Fixed
+- Not released before: a sync that wrote part of a 64 KiB qcow2 cluster would have put zeros over the rest of that
+  cluster in the volume. Changed areas are read as whole clusters (found by the new test with real qemu-img).
+
 ## 0.9.16
 
 Release candidate first: it changes what is sent to the VME API when an instance is created. 0.9.16 and 0.9.17 of the

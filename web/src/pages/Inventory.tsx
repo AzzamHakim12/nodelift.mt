@@ -34,7 +34,7 @@ export function Inventory({ status, jobs }: { status: StatusInfo | null; jobs: M
   useEffect(() => { for (const s of sources) load(s); }, [ids]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A VM in a running or queued job cannot be picked again.
-  const busy = useMemo(() => new Set(jobs.filter((j) => j.status === 'running' || j.status === 'queued').map((j) => `${j.sourceId ?? 'vc'}|${j.vmId}`)), [jobs]);
+  const busy = useMemo(() => new Set(jobs.filter((j) => j.status === 'running' || j.status === 'queued' || j.status === 'syncing').map((j) => `${j.sourceId ?? 'vc'}|${j.vmId}`)), [jobs]);
   const shown = only ? sources.filter((s) => s.id === only) : sources;
   const q = query.trim().toLowerCase();
   const total = sources.reduce((n, s) => n + (loads[s.id]?.vms?.length ?? 0), 0);

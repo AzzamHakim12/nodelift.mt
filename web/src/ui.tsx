@@ -172,9 +172,11 @@ export function stepLabel(id: StepId, job?: MigrationJob): string {
     case 'shutdown': return 'Shut down source';
     case 'download': return t === 'hotadd' ? 'Attach disk' : t === 'stream' ? 'Prepare stream' : t === 'mount' ? 'Read mount' : 'Download';
     case 'convert': return t === 'stream' ? 'Stream + convert' : t === 'hotadd' ? 'Read + convert' : 'Convert';
-    case 'upload': return 'Upload image';
+    case 'upload': return job?.options.warm ? 'Empty image' : 'Upload image';
     case 'provision': return 'Provision';
+    case 'sync': return 'Sync';
     case 'hvm': {
+      if (job?.options.warm) return 'Final sync + start';
       const many = (job?.snapshot?.disks.length ?? 1) > 1;
       const sles = (!!job?.snapshot && /^SLES_?11/i.test(job.snapshot.guestOS) && job.options.slesConvert !== false) || !!job?.result?.legacyBus;
       return many && sles ? 'Data disks + SATA' : many ? 'Write data disks' : sles ? 'SATA + e1000' : 'HVM host';

@@ -46,6 +46,11 @@ export interface HvmHostApi {
   /** SATA disks and an e1000 NIC; original XML kept in ~/vm-xml/<name>.xml.bak (same place as the kit script). */
   convertSataE1000(name: string): Promise<{ changes: string[]; backup: string }>;
   writeDisk(localQcow2: string, remoteFile: string, format: string, onProgress: (pct: number) => void, signal: AbortSignal, timeoutMs?: number): Promise<void>;
+  /**
+   * Warm migration: copies a local qcow2 that holds only changed clusters next to the volume, then merges it into the
+   * volume with qemu-img commit. Only qemu-img is needed on the node. The domain must be shut off.
+   */
+  applyDelta(localDelta: string, volume: string, volumeFormat: string, onProgress: (pct: number) => void, signal: AbortSignal): Promise<void>;
   runKitScript(name: string, content: Buffer, args: string, onOutput: (chunk: string) => void, signal: AbortSignal): Promise<{ code: number | null; output: string }>;
 }
 
@@ -358,6 +363,48 @@ export class RealHvmHost implements HvmHostApi {
           }
         } finally {
           fwd.close();
+        }
+      });
+    } finally {
+      nbd.kill('SIGTERM');
+      await Promise.race([nbdExit, new Promise((r) => setTimeout(r, 3000))]);
+    }
+  }
+
+  async applyDelta(localDelta: string, volume: string, volumeFormat: string, onProgress: (pct: number) => void, signal: AbortSignal) {
+    if (!/^(qcow2|raw)$/.test(volumeFormat)) throw new SshError(`Unsupported volume format "${volumeFormat}" on the HVM node.`);
+    if (!volume.startsWith('/')) throw new SshError(`Volume ${volume} is not a file path.`);
+    const port = await freePort();
+    // The delta file is exported as raw bytes, so the node gets an exact copy of the qcow2 file itself.
+    const nbd = spawn('qemu-nbd', ['--read-only', '--persistent', '--shared=4', '--format=raw', '--bind=127.0.0.1', `--port=${port}`, localDelta], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let nbdErr = '';
+    nbd.stderr.on('data', (d) => (nbdErr += d));
+    const nbdExit = new Promise<void>((res) => nbd.once('exit', () => res()));
+    const tmp = `${volume}.nodelift-delta`;
+    try {
+      await Promise.race([waitListening(port, 15_000), nbdExit.then(() => { throw new Error(`qemu-nbd exited: ${nbdErr.trim()}`); })]);
+      await this.session(async (s) => {
+        await s.checkSudo();
+        const fwd = await s.forwardIn(port);
+        try {
+          const src = `nbd://127.0.0.1:${fwd.remotePort}`;
+          const c = await s.exec(`rm -f ${shq(tmp)} && qemu-img convert -p -f raw -O raw ${shq(src)} ${shq(tmp)}`, {
+            sudo: true, signal, timeoutMs: 12 * 3600_000,
+            onData: (t) => { const m = /\((\d+(?:\.\d+)?)\/100%\)[^(]*$/.exec(t); if (m) onProgress(Number(m[1]) * 0.6); },
+          });
+          if (c.code !== 0) throw new SshError(`Copying the changes to ${tmp} failed: ${(c.err || c.out).replace(/\s*\(\d+\.\d+\/100%\)\s*/g, ' ').trim().slice(-600)}`);
+          const m = await s.exec(`qemu-img rebase -u -F ${volumeFormat} -b ${shq(volume)} ${shq(tmp)} && qemu-img commit -p ${shq(tmp)}`, {
+            sudo: true, signal, timeoutMs: 12 * 3600_000,
+            onData: (t) => { const x = /\((\d+(?:\.\d+)?)\/100%\)[^(]*$/.exec(t); if (x) onProgress(60 + Number(x[1]) * 0.4); },
+          });
+          if (m.code !== 0) throw new SshError(`Merging the changes into ${volume} failed: ${(m.err || m.out).replace(/\s*\(\d+\.\d+\/100%\)\s*/g, ' ').trim().slice(-600)}`);
+          if (volumeFormat === 'qcow2') {
+            const k = await s.exec(`qemu-img check ${shq(volume)}`, { sudo: true, timeoutMs: 3600_000 });
+            if (k.code !== 0) throw new SshError(`qemu-img check reports a problem in ${volume}: ${(k.out || k.err).trim().slice(-400)}`);
+          }
+        } finally {
+          fwd.close();
+          await s.exec(`rm -f ${shq(tmp)}`, { sudo: true, timeoutMs: 60_000 }).catch(() => {});
         }
       });
     } finally {

@@ -187,7 +187,13 @@ export interface JobOptions {
   windowsLegacy?: 'auto' | 'on' | 'off'; // SATA disks + e1000 NIC instead of VirtIO; auto = Windows older than Server 2012
   pauseEntraSync?: boolean;   // Entra Connect server: pause the sync scheduler before the shutdown (default on)
   vmeAgent?: 'auto' | 'script' | 'off'; // VME agent after provisioning: install from the worker, only prepare the script, or nothing (missing = off)
+  warm?: boolean;             // warm migration: copy while the source runs, sync the changes, cut over on request (VMware sources, HotAdd)
+  syncMinutes?: number;       // warm: minutes between two syncs (default 60)
 }
+
+/** Choices for the time between two warm syncs, in minutes. */
+export const SYNC_MINUTES = [15, 30, 60, 120, 240] as const;
+export const DEFAULT_SYNC_MINUTES = 60;
 
 /** Limits the engine works with; editable on the Worker page. */
 export interface EngineSettings {
@@ -254,9 +260,34 @@ export interface GuestPrecheckResult {
   fixable?: Array<{ key: string; text: string }>; // [FIX] items the kit offered in check mode
 }
 
-export type StepId = 'preflight' | 'precheck' | 'shutdown' | 'download' | 'convert' | 'upload' | 'provision' | 'hvm' | 'agent' | 'cleanup';
+export type StepId = 'preflight' | 'precheck' | 'shutdown' | 'download' | 'convert' | 'upload' | 'provision' | 'sync' | 'hvm' | 'agent' | 'cleanup';
 export type StepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed' | 'warning';
-export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+/** 'syncing': a warm job between two syncs, waiting for the next one or for the cutover. It holds no job slot. */
+export type JobStatus = 'queued' | 'running' | 'syncing' | 'done' | 'failed' | 'cancelled';
+
+/** A job that still owns its source VM, its instance or its files: not to be deleted, nor its connections removed. */
+export const jobActive = (j: Pick<MigrationJob, 'status'>) => j.status === 'running' || j.status === 'queued' || j.status === 'syncing';
+
+/** One copy of a warm job: the base copy, a sync while the source runs, or the final sync after its shutdown. */
+export interface WarmRound { at: string; kind: 'base' | 'delta' | 'final'; bytes: number; seconds: number }
+
+export interface WarmState {
+  phase: 'base' | 'syncing' | 'cutover' | 'done';
+  /** CBT change id per source disk key after the last copy that reached the HVM node. */
+  changeIds?: Record<string, string>;
+  /** Instance volume per source disk, on the HVM node. */
+  volumes?: Array<{ index: number; file: string; format: string }>;
+  /** Local qcow2 of the system disk, kept equal to the instance's root volume for the cutover fixes. */
+  base?: string;
+  rounds: WarmRound[];
+  nextSyncAt?: string;
+  busy?: boolean;
+  lastError?: string;
+  failures?: number;
+  cutoverAt?: string;
+  /** The server stopped during this job's cutover: its snapshots are removed at the next start. */
+  cleanup?: boolean;
+}
 
 export interface JobStep {
   id: StepId;
@@ -319,6 +350,7 @@ export interface MigrationJob {
     leftoverDisks?: string[];         // disks still attached to the worker when the job ended
     estimate?: { seconds: number; basis: string };
     agent?: { serverId?: number; status: 'installed' | 'failed' | 'script' | 'skipped'; reason?: string; host?: string };
+    warm?: WarmState;
   };
   error?: string;
 }

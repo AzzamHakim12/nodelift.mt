@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, duration, fmtGiB, timeShort, TRANSFER_LABEL, type MigrationJob, type StatusInfo } from '../api';
+import { api, DEFAULT_SYNC_MINUTES, duration, fmtGiB, syncEvery, timeShort, TRANSFER_LABEL, type MigrationJob, type StatusInfo, type WarmState } from '../api';
 import { canResume, CopyButton, FailedChoices, failedStepOf, JOB_STATUS, useJobAction } from '../jobs';
 import { Dialog, Empty, Notice, Pipeline, stepLabel, Tag, useTick } from '../ui';
 import { PageHead } from './Wizard';
 
 // Failed and running jobs need attention first; finished ones sink.
-const RANK: Record<MigrationJob['status'], number> = { failed: 0, running: 1, queued: 2, cancelled: 3, done: 4 };
+const RANK: Record<MigrationJob['status'], number> = { failed: 0, running: 1, syncing: 2, queued: 3, cancelled: 4, done: 5 };
 
-type Filter = 'all' | 'running' | 'failed' | 'queued' | 'done' | 'cancelled';
-const FILTERS: Array<[Filter, string]> = [['all', 'All'], ['running', 'Running'], ['failed', 'Failed'], ['queued', 'Queued'], ['done', 'Done'], ['cancelled', 'Cancelled']];
+type Filter = 'all' | 'running' | 'syncing' | 'failed' | 'queued' | 'done' | 'cancelled';
+const FILTERS: Array<[Filter, string]> = [['all', 'All'], ['running', 'Running'], ['syncing', 'Syncing'], ['failed', 'Failed'], ['queued', 'Queued'], ['done', 'Done'], ['cancelled', 'Cancelled']];
+/** Shown only when a job has the status: Syncing (warm jobs) and Cancelled. */
+const OPTIONAL: Filter[] = ['syncing', 'cancelled'];
+const clock = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '');
 
 const selectedFromHash = () => window.location.hash.split('/')[2] ?? '';
 
@@ -49,7 +52,7 @@ export function Jobs({ jobs, loaded, status }: { jobs: MigrationJob[]; loaded: b
         <>
           <div className="toolbar">
             <div className="tabs" role="group" aria-label="Filter jobs">
-              {FILTERS.filter(([f]) => f !== 'cancelled' || count('cancelled') > 0).map(([f, l]) => (
+              {FILTERS.filter(([f]) => !OPTIONAL.includes(f) || count(f) > 0).map(([f, l]) => (
                 <button key={f} type="button" className="tab" aria-pressed={filter === f} onClick={() => setFilter(f)}>
                   {l} <span className={`count ${f === 'failed' && count(f) > 0 ? 'danger' : 'plain'}`}>{count(f)}</span>
                 </button>
@@ -75,7 +78,8 @@ export function Jobs({ jobs, loaded, status }: { jobs: MigrationJob[]; loaded: b
                         </span>
                         <Pipeline job={j} />
                         <span className="job-row-sub">
-                          {cur ? `${stepLabel(cur.id, j)}${cur.progress !== undefined ? ` ${Math.round(cur.progress)}%` : ''}`
+                          {j.status === 'syncing' && !j.result?.warm?.busy ? `Waiting, next sync ${clock(j.result?.warm?.nextSyncAt)}`
+                            : cur ? `${stepLabel(cur.id, j)}${cur.progress !== undefined ? ` ${Math.round(cur.progress)}%` : ''}`
                             : f ? `Failed at ${stepLabel(f.id, j)}`
                             : j.options.dryRun ? 'Dry run' : j.result?.transfer ? TRANSFER_LABEL[j.result.transfer] : 'Migration'}
                           {' · '}{timeShort(j.createdAt)}
@@ -101,7 +105,8 @@ function JobDetail({ job, status, sectionRef }: { job: MigrationJob; status: Sta
   const { busy, err, act } = useJobAction();
   const [showPrecheck, setShowPrecheck] = useState(false);
   const pc = job.result?.precheck;
-  const live = job.status === 'running' || job.status === 'queued';
+  const live = job.status === 'running' || job.status === 'queued' || job.status === 'syncing';
+  const [cancelWarm, setCancelWarm] = useState(false);
   const failedStep = failedStepOf(job);
   const resume = canResume(job);
   const heldDisks = (status?.leases ?? []).filter((l) => l.jobId === job.id && !l.keep);
@@ -133,6 +138,7 @@ function JobDetail({ job, status, sectionRef }: { job: MigrationJob; status: Sta
         <div className="actions">
           {job.status === 'running' && <button type="button" className="btn small" disabled={!!busy} onClick={() => act('cancel', () => api.post(`/api/jobs/${job.id}/cancel`))}>{busy === 'cancel' ? 'Cancelling...' : 'Cancel job'}</button>}
           {job.status === 'queued' && <button type="button" className="btn small" disabled={!!busy} onClick={() => act('cancel', () => api.post(`/api/jobs/${job.id}/cancel`))}>{busy === 'cancel' ? 'Removing...' : 'Remove from queue'}</button>}
+          {job.status === 'syncing' && <button type="button" className="btn small" disabled={!!busy || !!r?.warm?.cutoverAt} onClick={() => setCancelWarm(true)}>Cancel warm migration</button>}
           {pc && <button type="button" className="btn small" onClick={() => setShowPrecheck(true)}>Precheck output</button>}
           {!live && job.status !== 'failed' && r?.sourcePoweredOff && (
             <button type="button" className="btn small" disabled={!!busy} onClick={() => act('power', () => api.post(`/api/jobs/${job.id}/power-on-source`))}>{busy === 'power' ? 'Powering on...' : 'Power on source VM'}</button>
@@ -187,6 +193,8 @@ function JobDetail({ job, status, sectionRef }: { job: MigrationJob; status: Sta
         </Notice>
       )}
 
+      {r?.warm && <WarmPanel job={job} warm={r.warm} />}
+
       <Pipeline job={job} labels />
       {live && <p className="small muted">Jobs keep running on the worker. You can close this page and come back.</p>}
 
@@ -219,6 +227,20 @@ function JobDetail({ job, status, sectionRef }: { job: MigrationJob; status: Sta
         ))}
       </ol>
 
+      {cancelWarm && (
+        <Dialog title={`Cancel the warm migration of ${job.vmName}?`} onClose={() => setCancelWarm(false)}>
+          <ul className="confirm-list">
+            <li>{job.vmName} keeps running in VMware. Its disks were not changed; Changed Block Tracking stays on.</li>
+            <li>The job's snapshots on {job.vmName} and its files on the worker are removed.</li>
+            {r?.instanceId ? <li>Instance #{r.instanceId} {r.instanceName ? <code>{r.instanceName}</code> : null} stays stopped in VME. Delete it in VME Manager.</li> : null}
+          </ul>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setCancelWarm(false)}>Keep syncing</button>
+            <button type="button" className="btn danger" disabled={!!busy} onClick={() => { setCancelWarm(false); act('cancel', () => api.post(`/api/jobs/${job.id}/cancel`)); }}>Cancel warm migration</button>
+          </div>
+        </Dialog>
+      )}
+
       {showPrecheck && pc && (
         <Dialog title={`Precheck output for ${job.vmName}`} onClose={() => setShowPrecheck(false)} wide>
           <p className="small">
@@ -231,6 +253,82 @@ function JobDetail({ job, status, sectionRef }: { job: MigrationJob; status: Sta
       )}
 
       <JobLog job={job} live={live} />
+    </section>
+  );
+}
+
+/** A warm job: when it last copied, when it syncs next, and the cutover. The blue panel holds the next decision. */
+function WarmPanel({ job, warm }: { job: MigrationJob; warm: WarmState }) {
+  const { busy, err, act } = useJobAction();
+  const [cutting, setCutting] = useState(false);
+  const [agree, setAgree] = useState(false);
+  const syncing = job.status === 'syncing';
+  const last = warm.rounds[warm.rounds.length - 1];
+  const next = warm.nextSyncAt ? Date.parse(warm.nextSyncAt) - Date.now() : 0;
+  const nextText = !syncing ? '' : warm.busy ? 'running now' : next <= 0 ? 'starting' : next < 60_000 ? `in ${Math.ceil(next / 1000)} s` : `in ${Math.ceil(next / 60_000)} min (${clock(warm.nextSyncAt)})`;
+  const r = job.result;
+  const win = /win/i.test(`${job.snapshot?.guestOS ?? ''} ${job.snapshot?.guestFullName ?? ''}`);
+  const rounds = [...warm.rounds].reverse().slice(0, 8);
+  const KIND = { base: 'Base copy', delta: 'Sync', final: 'Final sync' } as const;
+  return (
+    <section className="blue-panel warm-panel" aria-labelledby={`warm-${job.id}`}>
+      <div className="panel-head">
+        <h3 id={`warm-${job.id}`}>Warm migration</h3>
+        {warm.cutoverAt && syncing ? <Tag tone="live">Cutover requested</Tag> : null}
+      </div>
+      <p className="warm-lead">
+        {syncing ? `${job.vmName} keeps running in VMware. The instance in VME stays stopped and gets the changes every ${syncEvery(job.options.syncMinutes ?? DEFAULT_SYNC_MINUTES)} until the cutover.`
+          : job.status === 'running' && warm.phase === 'cutover' ? 'Cutover in progress: see the steps below.'
+          : job.status === 'done' ? `Cut over after ${warm.rounds.length} copies.`
+          : `${warm.rounds.length} cop${warm.rounds.length === 1 ? 'y' : 'ies'} made before the job ended.`}
+      </p>
+      {syncing && (
+        <dl className="warm-facts">
+          <div><dt>Last copy</dt><dd>{last ? `${clock(last.at)}, ${fmtGiB(last.bytes)}` : 'none yet'}</dd></div>
+          <div><dt>Next sync</dt><dd>{warm.cutoverAt ? 'none, cutover next' : nextText}</dd></div>
+          <div><dt>Copies</dt><dd>{warm.rounds.length}</dd></div>
+        </dl>
+      )}
+      {syncing && warm.lastError && (
+        <Notice tone="warn" title="The last sync failed">{warm.lastError} The next sync copies these changes again.</Notice>
+      )}
+      {err && <Notice tone="bad">{err}</Notice>}
+      {syncing && (
+        <div className="actions start">
+          <button type="button" className="btn primary" disabled={!!busy || !!warm.cutoverAt} onClick={() => { setAgree(false); setCutting(true); }}>Cut over now</button>
+          <button type="button" className="btn" disabled={!!busy || !!warm.busy || !!warm.cutoverAt} onClick={() => act('sync', () => api.post(`/api/jobs/${job.id}/sync-now`))}>
+            {busy === 'sync' ? 'Starting...' : warm.busy ? 'Syncing...' : 'Sync now'}
+          </button>
+        </div>
+      )}
+      {rounds.length > 0 && (
+        <div className="table-wrap">
+          <table className="grid">
+            <caption className="sr-only">Copies of {job.vmName}, newest first</caption>
+            <thead><tr><th>Time</th><th>Copy</th><th className="num">Data</th><th className="num">Took</th></tr></thead>
+            <tbody>
+              {rounds.map((x) => (
+                <tr key={x.at}><td>{clock(x.at)}</td><td>{KIND[x.kind]}</td><td className="num">{fmtGiB(x.bytes)}</td><td className="num">{x.seconds < 60 ? `${x.seconds} s` : `${Math.round(x.seconds / 60)} min`}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {cutting && (
+        <Dialog title={`Cut over ${job.vmName} now?`} onClose={() => setCutting(false)}>
+          <ol className="confirm-list">
+            <li>{job.vmName} is shut down in VMware (guest shutdown{job.options.allowHardStop ? `, powered off after ${job.options.shutdownTimeoutSec} s` : ''}).</li>
+            <li>The changes since {last ? clock(last.at) : 'the last copy'} are copied into the instance.</li>
+            <li>{[win && job.options.offlineFix !== false ? 'The VirtIO drivers are injected' : '', job.options.keepStaticIp !== false && r?.network?.length ? 'the static IP is set for the new NIC' : ''].filter(Boolean).join(' and ') || 'The system disk is checked'}.</li>
+            <li>Instance {r?.instanceName ? <code>{r.instanceName}</code> : `#${r?.instanceId}`} starts in VME. {job.vmName} stays off as the fallback.</li>
+          </ol>
+          <label className="check consent"><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /> The people who use {job.vmName} know it goes down now</label>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setCutting(false)}>Keep syncing</button>
+            <button type="button" className="btn primary" disabled={!agree || !!busy} onClick={() => { setCutting(false); act('cut', () => api.post(`/api/jobs/${job.id}/cutover`)); }}>Shut down and cut over</button>
+          </div>
+        </Dialog>
+      )}
     </section>
   );
 }

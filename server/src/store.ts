@@ -99,6 +99,13 @@ export function initStore() {
         job.status = 'failed';
         job.error = 'The server stopped while the job was running. Check the source VM before retrying.';
         for (const s of job.steps) if (s.status === 'running') s.status = 'failed';
+        if (job.result?.warm) job.result.warm.cleanup = true;
+      }
+      // A warm job between syncs goes on; a sync cut short by the stop is simply copied again.
+      if (job.status === 'syncing' && job.result?.warm?.busy) {
+        job.result.warm.busy = false;
+        job.result.warm.nextSyncAt = new Date().toISOString();
+        job.log.push({ t: new Date().toISOString(), level: 'warn', msg: 'The server stopped during a sync. The next sync starts now and copies those changes again.' });
       }
     }
   }

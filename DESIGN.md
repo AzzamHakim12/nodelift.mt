@@ -151,14 +151,14 @@ One table drives chips, segments, dots and log lines.
 
 | Meaning | Labels used | Token | Glyph |
 |---|---|---|---|
-| Running / in progress | Running, Uploading, Hashing, Testing..., starting, running | accent | ● |
+| Running / in progress | Running, Syncing, Uploading, Hashing, Testing..., starting, running | accent | ● |
 | Done / passed | Done, Test passed, Ready, Mounted, Saved, pass, done | ok | ✓ |
 | Attention | Warning, warn, Paused, Unfinished (can resume), Getting full, Rolled back, Needs VM settings | warn | ▲ |
 | Failed / destructive | Failed, error, fail, Not mounted, Problem, Certificate changed, Almost full | danger | ✕ |
 | Waiting / neutral | Queued, pending, Not checked, Not integrated, idle, Cancelled | muted on card-2 | ○ |
 | Skipped | skipped, "Not for imported files" | muted, dashed border | – |
 
-Job statuses: Queued, Running, Done, Failed, Cancelled. Step statuses: pending, running, done, skipped, failed, warning. Log levels: info, warn, error. Keep these exact words.
+Job statuses: Queued, Running, Syncing (a warm job between syncs, since 0.10.0), Done, Failed, Cancelled. Step statuses: pending, running, done, skipped, failed, warning. Log levels: info, warn, error. Keep these exact words.
 
 ---
 
@@ -223,14 +223,16 @@ Panels and fields come from the brief. Layout below is the design.
 - Two columns: form on the left, sticky blue "This batch" summary on the right (source, VMs, target, read method, what happens to the source VM, run mode chip, jobs to create as a big number). It updates on every change.
 - Source: radio cards. A source that cannot be used is shown dashed and disabled with the reason ("its certificate changed. Trust the new one in Connections first."). VM table with search, checkbox, name (truncate with title for 80-char names), power chip, OS, vCPU, RAM, disks. VMs already in a job are disabled with a chip saying why.
 - VME target: cloud, group, plan; vCPU and RAM as radio cards (match source / set for all); network mapping table, one row per source network. An unmapped network blocks Next with an inline error.
+- Transfer: for a vCenter or ESXi source, "Migration type" first as radio cards (Cold, Warm) with "Sync every" under Warm (0.10.0). Warm disables Stream and Export with the reason.
 - Transfer: read methods as radio cards, each saying if it is available and why not. Work location as radio cards with free space.
 - Review and run: the four stages as numbered rows (navy circle numbers): precheck with guest accounts, source shutdown choice with consequence, disk and drivers, instance names (editable). Run mode: Dry run / Real run. The primary button names the result: "Start dry run (2 jobs)" or "Start 2 jobs". Real run opens a dialog listing the VMs that will be shut down, with a tick to confirm.
 - Imported files: precheck and shutdown show "Not for imported files", transfer says the file is read in place.
 
 ### 9.3 Jobs
-- Filter tabs with counts (All, Running, Failed, Queued, Done; Cancelled when any). Failed count is red. Search by VM name.
+- Filter tabs with counts (All, Running, Failed, Queued, Done; Syncing and Cancelled when any). Failed count is red. Search by VM name.
 - Split: job list (cards with name, chip, mini strip, one status line) on the left, detail on the right. Under 1100px the detail goes below and selecting a job scrolls to it.
 - Detail: chip, run mode, created time, VM name, size line, actions for the status (Running: Cancel job; Failed: Resume, Power on source VM, Retry, Delete; Queued: Remove from queue; Done: Delete). Failed shows a red banner with the reason and what Resume and Retry do. Done shows three copy boxes: instance name, IP, instance ID.
+- Warm job (0.10.0): a blue panel above the strip holds the next decision: last copy, next sync, number of copies (three white boxes), the last sync error as an amber notice, "Cut over now" (primary, opens a dialog with the four steps and a tick) and "Sync now", then the copies as a table (time, copy, data, took). After the cutover the panel keeps the table. Cancel between syncs asks first and says the source keeps running.
 - Then the strip, facts grid (source, target, transfer, started, instance, IPs), steps as a vertical timeline (dot, name, detail line, chip), and the log.
 - Log: mono, time / level / message columns, warn and error rows tinted, level toggles (info, warn, error) as pressed buttons, "Copy log". Must stay fast with thousands of lines (render only what is visible, follow the end while running).
 

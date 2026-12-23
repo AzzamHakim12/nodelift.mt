@@ -10,7 +10,8 @@ import { Server as IoServer } from 'socket.io';
 import { config } from './config.js';
 import { QemuImgConverter, type Converter } from './convert.js';
 import { Engine } from './engine.js';
-import { MockConverter, MockHvmHost, MockSource, MockVme } from './mock.js';
+import { MockConverter, MockHvmHost, MockSource, MockVme, mockWarmIo } from './mock.js';
+import { realWarmIo } from './warmio.js';
 import { RealHvmHost, type HvmHostApi } from './hvm.js';
 import { agentRuns, guestAfter, guestBefore, listRuns, precheckAt, removeRuns, setToolkitEmitter, slesConvert, slesSwitchAll } from './toolkit.js';
 import { agentScript } from './agent.js';
@@ -27,7 +28,7 @@ import { biosUuidCandidates, detectTools, hypervisor } from './worker.js';
 import { certInfo, loadCert, makeSelfSigned, setOwnCert, writeListenState } from './tls.js';
 import { changedCerts, setPinStore, trustNewCert } from './http.js';
 import { DEFAULT_NFS_OPTIONS, DEFAULT_WORK_NFS_OPTIONS, SYSTEM_DIR, fsStats, fstabLine, mountInfo, mountNfs, testAccess, testWorkDir, unmountNfs, validateAccess } from './datastores.js';
-import { DEFAULT_ENGINE_SETTINGS } from './types.js';
+import { DEFAULT_ENGINE_SETTINGS, DEFAULT_SYNC_MINUTES, jobActive, SYNC_MINUTES } from './types.js';
 import { crossOrigin, limitKey } from './guard.js';
 import { openSettings, sealSettings, type SettingsFile } from './settingsfile.js';
 import {
@@ -190,7 +191,7 @@ io.use((socket, next) => {
   next(new Error('unauthorized'));
 });
 
-const engine = new Engine({ source, sources: store.listSources, vme, converter, precheck, hvm: (vmeId) => store.hvmHosts.forVme(vmeId).map(hvmApi), emit: (job) => io.emit('job', job) });
+const engine = new Engine({ source, sources: store.listSources, vme, converter, precheck, hvm: (vmeId) => store.hvmHosts.forVme(vmeId).map(hvmApi), warmIo: config.mock ? mockWarmIo : realWarmIo, emit: (job) => io.emit('job', job) });
 setToolkitEmitter((r) => io.emit('toolkit-run', r));
 void engine.recoverLeases();
 void remountShares();
@@ -332,7 +333,7 @@ app.post('/api/sources/:id/test', h(async (req) => {
 
 app.delete('/api/sources/:id', h(async (req) => {
   const id = req.params.id;
-  if (store.jobs.all().some((j) => (j.sourceId ?? 'vc') === id && (j.status === 'running' || j.status === 'queued'))) throw new Error('Jobs from this connection are still running.');
+  if (store.jobs.all().some((j) => (j.sourceId ?? 'vc') === id && jobActive(j))) throw new Error('Jobs from this connection are still running.');
   if (store.leases.all().some((l) => l.sourceId === id)) throw new Error('Disks are still attached to the worker through this connection. Detach them on the Worker page first.');
   store.removeSource(id);
   sourceClients.delete(id);
@@ -404,7 +405,7 @@ app.delete('/api/vmes/:id', h(async (req) => {
   if (!store.getVme(id)) throw new Error('VME connection not found.');
   const first = store.defaultVmeId();
   const uses = (j: MigrationJob) => (j.target.vmeId ?? first) === id || j.sourceId === `${VME_SOURCE_PREFIX}${id}`;
-  if (store.jobs.all().some((j) => uses(j) && (j.status === 'running' || j.status === 'queued'))) throw new Error('Jobs for this VME Manager are still running or queued.');
+  if (store.jobs.all().some((j) => uses(j) && jobActive(j))) throw new Error('Jobs for this VME Manager are still running or queued.');
   const nodes = store.hvmHosts.forVme(id);
   if (nodes.length) throw new Error(`Remove its HVM hosts first (${nodes.map((x) => x.host).join(', ')}), or edit them to belong to another VME Manager.`);
   store.removeVme(id);
@@ -451,7 +452,7 @@ app.post('/api/imports/uploads/:id/finish', h(async (req) => {
 app.delete('/api/imports/uploads/:id', h(async (req) => { cancelUpload(req.params.id); return { ok: true }; }));
 
 app.delete('/api/imports/items/:id', h(async (req) => {
-  if (store.jobs.all().some((j) => j.sourceId === FILES_SOURCE_ID && j.vmId === req.params.id && (j.status === 'running' || j.status === 'queued'))) {
+  if (store.jobs.all().some((j) => j.sourceId === FILES_SOURCE_ID && j.vmId === req.params.id && jobActive(j))) {
     throw new Error('A job is migrating this file. Delete it after the job ends.');
   }
   deleteUploaded(req.params.id);
@@ -495,7 +496,7 @@ app.post('/api/imports/shares/:id/mount', h(async (req) => {
 app.delete('/api/imports/shares/:id', h(async (req) => {
   const x = store.imports.share(req.params.id);
   if (!x) throw new Error('Import share not found.');
-  if (store.jobs.all().some((j) => j.sourceId === FILES_SOURCE_ID && (j.status === 'running' || j.status === 'queued') && j.snapshot?.disks.some((d) => d.datastore === x.name))) {
+  if (store.jobs.all().some((j) => j.sourceId === FILES_SOURCE_ID && jobActive(j) && j.snapshot?.disks.some((d) => d.datastore === x.name))) {
     throw new Error('A job is reading from this share. Remove it after the job ends.');
   }
   const u = await unmountShare(x);
@@ -581,7 +582,7 @@ app.post('/api/worker/leases/:id/release', h(async (req) => {
   const l = store.leases.all().find((x) => x.id === req.params.id);
   if (!l) throw new Error('Disk not found (it may already be detached).');
   const job = store.jobs.get(l.jobId);
-  if (job && (job.status === 'running' || job.status === 'queued')) throw new Error('The job that owns it is still running.');
+  if (job && jobActive(job)) throw new Error('The job that owns it is still running.');
   await engine.releaseLease(l, job);
   if (job) io.emit('job', job);
 }));
@@ -971,7 +972,7 @@ app.get('/api/vme/servers/:id/agent-script', async (req, res) => {
 
 const JOB_DIR = /^[0-9a-f]{8}$/;
 const workRoot = () => (config.mock ? config.workDir : store.getWorkDir());
-const activeJob = (id: string) => store.jobs.all().some((j) => j.id === id && (j.status === 'running' || j.status === 'queued'));
+const activeJob = (id: string) => store.jobs.all().some((j) => j.id === id && jobActive(j));
 
 function dirBytes(dir: string): number {
   let total = 0;
@@ -1061,6 +1062,11 @@ app.post('/api/jobs', h(async (req) => {
   const vms = req.body.vms as Array<{ id: string; name: string; instanceName?: string }>;
   const target = req.body.target as TargetSpec;
   const { instanceNames: _names, instanceName: _one, ...options } = req.body.options as JobOptions;
+  if (options.warm) {
+    // A dry run keeps the flag: its preflight checks what a warm job needs (CBT, HotAdd, HVM host) and stops there.
+    if (!SYNC_MINUTES.includes(Number(options.syncMinutes) as typeof SYNC_MINUTES[number])) options.syncMinutes = DEFAULT_SYNC_MINUTES;
+    if (sourceId === FILES_SOURCE_ID || isVmeSourceId(sourceId)) throw new Error('A warm migration copies a running VMware VM. Imported files and VME instances move cold.');
+  }
   source(sourceId);
   if (!Array.isArray(vms) || !vms.length) throw new Error('Pick at least one VM');
   if (target.vmeId && !store.getVme(target.vmeId)) throw new Error('The VME Manager picked for this migration is not saved any more. Pick another one.');
@@ -1082,6 +1088,8 @@ app.post('/api/jobs', h(async (req) => {
 app.get('/api/jobs', h(async () => store.jobs.all()));
 app.post('/api/jobs/:id/cancel', h(async (req) => engine.cancel(req.params.id)));
 app.post('/api/jobs/:id/retry', h(async (req) => engine.retry(req.params.id)));
+app.post('/api/jobs/:id/sync-now', h(async (req) => engine.syncNow(req.params.id)));
+app.post('/api/jobs/:id/cutover', h(async (req) => engine.requestCutover(req.params.id)));
 app.post('/api/jobs/:id/resume-host', h(async (req) => engine.resume(req.params.id)));
 app.post('/api/jobs/:id/resume', h(async (req) => engine.resume(req.params.id)));
 app.post('/api/jobs/:id/power-on-source', h(async (req) => engine.powerOnSource(req.params.id, {
@@ -1091,7 +1099,7 @@ app.post('/api/jobs/:id/power-on-source', h(async (req) => engine.powerOnSource(
 // End of project: remove every saved password and token (Connections page).
 app.post('/api/credentials/forget', h(async (req) => {
   confirmPassword(req.body?.password, 'credentials removal');
-  if (store.jobs.all().some((j) => j.status === 'running' || j.status === 'queued')) throw new Error('A job is running. Remove the credentials after it finishes.');
+  if (store.jobs.all().some(jobActive)) throw new Error('A job is running or syncing. Remove the credentials after it finishes, or cancel it.');
   const n = store.forgetSecrets();
   sourceClients.clear();
   vmeClients.clear();
@@ -1303,7 +1311,7 @@ app.put('/api/settings/engine', h(async (req) => {
 app.delete('/api/jobs/:id', h(async (req) => {
   const j = store.jobs.get(req.params.id);
   if (!j) throw new Error('Job not found');
-  if (j.status === 'running' || j.status === 'queued') throw new Error('The job is still running');
+  if (jobActive(j)) throw new Error(j.status === 'syncing' ? 'The job is syncing: cancel it first.' : 'The job is still running');
   store.jobs.remove(j.id);
   io.emit('job-removed', j.id);
 }));

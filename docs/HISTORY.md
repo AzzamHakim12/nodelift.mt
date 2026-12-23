@@ -284,3 +284,9 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   dark). Not tested: whether a real VME accepts `controllerMountPoint` and `networkInterfaceTypeId`.
 - 2026-12-23 (late): Azzam ran the 0.9.16 RC in the lab: a Windows 2008 R2 VM from Import files started on VME without
   going into recovery (SATA and e1000 at creation). He approved the push.
+- 2026-12-23 (late): Azzam asked how warm migration (VMware to VME, VME to VME) would work and how big it is, agreed to
+  install the VirtIO drivers as part of the warm process, then asked to build the full VMware to VME warm migration now.
+  Built as 0.10.0 RC (ahead of Nutanix): empty-image instance, HotAdd snapshot copies, CBT deltas merged with qemu-img
+  commit on the node, Sync now, Cut over now, Cancel. The new test with real qemu-img found a cluster-padding bug in
+  the delta path before it shipped (fixed by reading whole clusters). Tested in demo mode; not tested: a real vCenter
+  snapshot and CBT, HotAdd of a snapshot disk, virt-v2v on an overlay, qemu-img commit on a real HVM node.

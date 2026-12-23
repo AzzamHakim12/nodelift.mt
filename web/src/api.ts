@@ -3,7 +3,11 @@ export type {
   TransferPlan, VcDatastore, VmDetail, VmSummary, VmeCloudOptions, VmeOption, VmeTargetOptions, WorkTarget, WorkerRef,
 } from '../../server/src/types';
 import type { ConnTest, DiskLease, GuestPrecheckResult, ImportItem, ImportShare, ResolvedTransfer, SourceKind, WorkerRef } from '../../server/src/types';
-export type { ConnTest } from '../../server/src/types';
+export type { ConnTest, WarmRound, WarmState } from '../../server/src/types';
+// Shared constants of the warm migration (types.ts has no imports, so it is safe in the browser bundle).
+export { DEFAULT_SYNC_MINUTES, SYNC_MINUTES } from '../../server/src/types';
+/** "15 min", "1 hour", "4 hours": the time between two warm syncs. */
+export const syncEvery = (m: number) => (m < 60 ? `${m} min` : m === 60 ? '1 hour' : `${m / 60} hours`);
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }

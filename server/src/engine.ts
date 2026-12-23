@@ -14,7 +14,7 @@ import { looseName, matchDataVolumes, type HvmHostApi } from './hvm.js';
 import { resolveSizing, toPlanInfo } from './sizing.js';
 import type { FileAccess, SourceApi } from './source.js';
 import { datastoreAccess, engineSettings, getWorkDir, guestAccounts, jobs, leases, saveSoon, worker } from './store.js';
-import type { ScsiSlot, WorkerVmInfo } from './vim.js';
+import { parseDatastorePath, type ScsiSlot, type WorkerVmInfo } from './vim.js';
 import { fmtRate } from './units.js';
 import { agentInstall } from './agent.js';
 import { diskInput, FILES_SOURCE_ID, findItem } from './imports.js';
@@ -26,12 +26,21 @@ import {
   bootId, deleteScsiDevice, detectTools, diskInUse, dropDisk, formatAndMount, listScsiDisks, planAttach, scsiAddr, setReadOnly, unmountPath,
   vmwareScsiHosts, waitForDiskAt, waitForNewDisk,
 } from './worker.js';
+import { mergeAreas, type WarmIo } from './warmio.js';
+import { DEFAULT_SYNC_MINUTES, jobActive } from './types.js';
 import type {
   DiskLease, GuestAccount, GuestPrecheckResult, JobOptions, JobStep, MigrationJob, ResolvedTransfer, SourceConnection, SpaceCheck, StepId, StepStatus, TargetSpec, TransferPlan, VmDetail,
+  WarmState,
 } from './types.js';
 
 const GiB = 1024 ** 3;
 const STEP_ORDER: StepId[] = ['preflight', 'precheck', 'shutdown', 'download', 'convert', 'upload', 'provision', 'hvm', 'agent', 'cleanup'];
+// Warm: the instance is made first from an empty image, the disks are copied and synced while the source runs, and the
+// shutdown comes only at the cutover. 'hvm' then holds the final sync, the fixes and the start.
+const WARM_ORDER: StepId[] = ['preflight', 'precheck', 'upload', 'provision', 'sync', 'shutdown', 'hvm', 'agent', 'cleanup'];
+const orderOf = (job: Pick<MigrationJob, 'options'>) => (job.options.warm ? WARM_ORDER : STEP_ORDER);
+/** Name prefix of the snapshots a warm job makes; a leftover one is removed before the next sync. */
+const snapPrefix = (job: Pick<MigrationJob, 'id'>) => `nodelift-${job.id}`;
 // Settings are in minutes; the demo runs them as seconds so its waits stay short.
 const MINUTE = () => (config.mock ? 1000 : 60_000);
 const TiB = 1024 ** 4;
@@ -40,6 +49,8 @@ const TiB = 1024 ** 4;
 const workRootDir = () => (config.mock ? config.workDir : getWorkDir());
 
 const fmtGiB = (b: number) => `${(b / GiB).toFixed(1)} GiB`;
+/** Local time of an ISO stamp, HH:MM, for the job log and step details. */
+const clock = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '?');
 const now = () => new Date().toISOString();
 
 export const TRANSFER_LABEL: Record<ResolvedTransfer, string> = {
@@ -122,6 +133,8 @@ export interface EngineDeps {
   precheck: PrecheckProvider;
   /** Saved HVM nodes of one VME Manager's cluster, reached over SSH. */
   hvm: (vmeId?: string) => HvmHostApi[];
+  /** Local file work of a warm migration (qemu-img, qemu-nbd). */
+  warmIo: WarmIo;
   emit: (job: MigrationJob) => void;
 }
 
@@ -138,7 +151,11 @@ export class Engine {
   private controllers = new Map<string, AbortController>();
   private emitTimers = new Map<string, NodeJS.Timeout>();
 
-  constructor(private deps: EngineDeps) {}
+  constructor(private deps: EngineDeps) {
+    // Warm jobs: start the next sync or the cutover when it is due.
+    const t = setInterval(() => this.warmTick(), config.mock ? 1000 : 30_000);
+    t.unref();
+  }
 
   /** The VME Manager a job creates its instance in, and the HVM nodes of that cluster. */
   private vmeOf(job: MigrationJob) { return this.deps.vme(job.target.vmeId); }
@@ -154,7 +171,7 @@ export class Engine {
       status: 'queued',
       target,
       options,
-      steps: STEP_ORDER.map((id) => ({ id, status: 'pending' })),
+      steps: orderOf({ options }).map((id) => ({ id, status: 'pending' })),
       log: [],
     };
     jobs.add(job);
@@ -166,13 +183,17 @@ export class Engine {
   retry(id: string) {
     const old = jobs.get(id);
     if (!old) throw new Error('Job not found');
-    if (old.status === 'running' || old.status === 'queued') throw new Error('The job is still running');
+    if (jobActive(old)) throw new Error(old.status === 'syncing' ? 'The job is syncing: cancel it first.' : 'The job is still running');
     return this.create(old.sourceId ?? 'vc', old.vmId, old.vmName, old.target, old.options);
   }
 
   cancel(id: string) {
     const job = jobs.get(id);
     if (!job) throw new Error('Job not found');
+    if (job.status === 'syncing' && !this.controllers.has(id)) {
+      void this.cancelWarm(job);
+      return;
+    }
     if (job.status === 'queued') {
       job.status = 'cancelled';
       job.endedAt = now();
@@ -189,6 +210,7 @@ export class Engine {
   canResume(job: MigrationJob): { ok: boolean; from?: 'upload' | 'provision' | 'hvm'; reason?: string; files: string[]; workDir?: string; lease?: DiskLease } {
     const files: string[] = [];
     if (job.status !== 'failed') return { ok: false, reason: 'Only a failed job can resume.', files };
+    if (job.options.warm) return { ok: false, reason: 'A warm job does not resume; run it again.', files };
     if (!job.snapshot) return { ok: false, reason: 'The job has no record of the source VM.', files };
     const failed = job.steps.find((s) => s.status === 'failed')?.id;
     const order: StepId[] = ['upload', 'provision', 'hvm'];
@@ -256,7 +278,7 @@ export class Engine {
   async powerOnSource(id: string, confirm: { ipConflict?: boolean; dcCopyGone?: boolean } = {}) {
     const job = jobs.get(id);
     if (!job) throw new Error('Job not found');
-    if (job.status === 'running' || job.status === 'queued') throw new Error('Wait for the job to finish, or cancel it first');
+    if (jobActive(job)) throw new Error('Wait for the job to finish, or cancel it first');
     if (fromFiles(job)) throw new Error('This job migrated imported files: there is no source VM to start.');
     if (job.result?.instanceId && job.result.roles?.dc && !confirm.dcCopyGone) {
       throw new Error(`This is a domain controller and instance #${job.result.instanceId} exists in VME. Delete that instance, or make sure it never started, before the source runs again.`);
@@ -525,6 +547,11 @@ export class Engine {
         return;
       }
 
+      if (job.options.warm) {
+        await this.warmStart(job, vm, ctx, signal);
+        return;
+      }
+
       await this.step(job, 'shutdown', () => this.shutdown(job, vm, signal));
       const qcow2s = await this.readDisks(job, vm, plan, ctx, signal);
       await this.finishFrom(job, vm, qcow2s, ctx, signal, 'upload');
@@ -573,7 +600,7 @@ export class Engine {
       this.log(job, 'warn', 'The source VM is powered off. Use "Power on source VM" to roll back.');
     }
     // The converted files are the expensive part of a big VM: keep them so the job can resume.
-    const keep = !cancelled && ctx.converted && engineSettings.get().keepTempDiskOnFailure;
+    const keep = !cancelled && ctx.converted && engineSettings.get().keepTempDiskOnFailure && !job.options.warm;
     if (ctx.tempdisk && keep) {
       leases.update(ctx.tempdisk, { keep: true });
       ctx.leaseIds = ctx.leaseIds.filter((x) => x !== ctx.tempdisk);
@@ -588,12 +615,14 @@ export class Engine {
   private async endJob(job: MigrationJob, ctx: RunCtx) {
     // Attached disks never outlive the job: a source disk left on the worker locks the source VM.
     await this.releaseJobLeases(job, ctx);
+    // A warm job that ends without its cutover leaves no snapshot behind on the source VM.
+    if (job.options.warm && (job.status === 'failed' || job.status === 'cancelled')) await this.removeWarmSnapshots(job);
     const left = leases.all().filter((l) => l.jobId === job.id && !l.keep);
     if (left.length) {
       job.result = { ...(job.result ?? {}), leftoverDisks: left.map((l) => l.fileName) };
       this.log(job, 'warn', `Still attached to the worker: ${left.map((l) => l.fileName).join(', ')}. Detach on the Worker page (the source VM stays locked while its disk is attached).`);
     }
-    job.endedAt = now();
+    if (job.status !== 'syncing') job.endedAt = now();
     this.controllers.delete(job.id);
     this.emitNow(job);
     this.pump();
@@ -692,8 +721,9 @@ export class Engine {
       }
     }
     const work = hostWork(vm, job.options);
-    if (needsHost(work)) {
-      const why = [work.dataDisks ? `${work.dataDisks} data disk(s) are written into the instance's volumes` : '', work.sles ? 'SLES 11 needs SATA disks and an e1000 NIC' : '',
+    if (job.options.warm) await this.warmPreflight(job, vm, errors, warns);
+    if (needsHost(work) || job.options.warm) {
+      const why = [job.options.warm ? 'a warm migration writes every disk into the instance\'s volumes' : work.dataDisks ? `${work.dataDisks} data disk(s) are written into the instance's volumes` : '', work.sles ? 'SLES 11 needs SATA disks and an e1000 NIC' : '',
         work.legacy ? 'Windows legacy mode needs SATA disks and an e1000 NIC' : ''].filter(Boolean).join(', and ');
       const hosts = this.hvmOf(job);
       if (!hosts.length) {
@@ -766,13 +796,19 @@ export class Engine {
       this.log(job, 'info', `Estimated duration: about ${fmtDuration(plan.estimate.seconds)} (${plan.estimate.basis}). The source VM is off for most of it.`);
     }
     if (plan.error) errors.push(plan.error);
-    else {
+    else if (job.options.warm && plan.transfer !== 'hotadd') {
+      errors.push(plan.available.hotadd.ok
+        ? 'A warm migration reads the running VM\'s snapshots with HotAdd: set the read method to Automatic or HotAdd.'
+        : `A warm migration reads the running VM's snapshots with HotAdd, which is not available here: ${plan.available.hotadd.reason.replace(/\.$/, '')}. Run it as a cold migration, or fix HotAdd on the Worker page.`);
+    } else {
       job.result!.transfer = plan.transfer!;
       job.result!.workTarget = plan.workTarget!;
       job.result!.readFrom = plan.readFrom;
       const where = plan.workTarget === 'tempdisk' ? 'the temporary vdisk' : `work folder ${getWorkDir()}`;
       this.log(job, 'info', `Transfer: ${TRANSFER_LABEL[plan.transfer!]} from ${plan.readFrom}, staged in ${where}.`);
-      plan.notes.forEach((n) => (/^The qcow2 files can grow|compression costs CPU/.test(n) ? warns.push(n) : this.log(job, 'info', n)));
+      // A warm job writes every disk through the HVM host; the note about the VME image is for cold jobs.
+      plan.notes.filter((n) => !(job.options.warm && /becomes the VME image/.test(n)))
+        .forEach((n) => (/^The qcow2 files can grow|compression costs CPU/.test(n) ? warns.push(n) : this.log(job, 'info', n)));
       for (const c of plan.space ?? []) if (c.verdict === 'blocked') this.log(job, 'warn', `${c.where}: ${c.note}`);
     }
 
@@ -974,7 +1010,14 @@ export class Engine {
         if (fixRun.counts.fixed > 0 && os === 'windows') {
           // Windows re-evaluates boot-start drivers at every boot: with no VirtIO controller present it writes
           // StartOverride again and the fix is undone. So no reboot here; the shutdown step follows directly.
-          this.log(job, 'info', 'Windows is not rebooted: booting on VMware without a VirtIO controller makes Windows write StartOverride again. The VM is shut down for migration right after the recheck.');
+          this.log(job, 'info', job.options.warm
+            ? 'Windows is not rebooted. If it reboots on VMware before the cutover, it writes StartOverride again; the cutover clears it on the disk.'
+            : 'Windows is not rebooted: booting on VMware without a VirtIO controller makes Windows write StartOverride again. The VM is shut down for migration right after the recheck.');
+          res = await run();
+          res.fixed = true;
+        } else if (fixRun.counts.fixed > 0 && job.options.warm) {
+          // A warm migration exists to keep the VM up until the cutover; the drivers take effect at the first boot on VME.
+          this.log(job, 'info', 'Warm migration: the source is not rebooted after the fixes. The changed initramfs is copied by the syncs and used at the first boot on VME.');
           res = await run();
           res.fixed = true;
         } else if (fixRun.counts.fixed > 0) {
@@ -1055,10 +1098,10 @@ export class Engine {
    * as an independent check. Only the qcow2 copy is touched. Setting Start=0 alone proved not enough:
    * Windows also needs a driver package configured for the VirtIO device, which virt-v2v provides.
    */
-  private async offlineWinFix(job: MigrationJob, qcow2: string, signal: AbortSignal, sanOnline = false) {
+  private async offlineWinFix(job: MigrationJob, qcow2: string, signal: AbortSignal, sanOnline = false, at: StepId = 'convert') {
     const vs = await v2vStatus();
     if (!vs.ok) throw new StepFailure(`VirtIO driver injection cannot run: ${vs.reason}.`);
-    this.setStep(job, 'convert', { detail: 'Injecting VirtIO drivers into the converted disk (virt-v2v, 2 to 5 minutes)...' });
+    this.setStep(job, at, { detail: 'Injecting VirtIO drivers into the converted disk (virt-v2v, 2 to 5 minutes)...' });
     this.log(job, 'info', `Injecting VirtIO drivers into the converted disk with virt-v2v. Driver source: ${describeVirtio(vs)}. The source VM is not touched.`);
     let r: V2vResult;
     try {
@@ -1069,12 +1112,12 @@ export class Engine {
     }
     if (!r.ok) {
       job.result!.offlineFix = { status: 'fail', method: 'virt-v2v', changes: [], warnings: [], error: r.error, virtio: describeVirtio(vs) };
-      throw new StepFailure(`virt-v2v could not inject the VirtIO drivers: ${r.error}. The image was not uploaded; power the source VM back on with the rollback button.`);
+      throw new StepFailure(`virt-v2v could not inject the VirtIO drivers: ${r.error}. ${at === 'convert' ? 'The image was not uploaded' : 'Nothing was sent to the instance'}; power the source VM back on with the rollback button.`);
     }
 
     // virt-v2v sets Start=0 but leaves StartOverride, which Windows honors: a VM that booted on VMware after
     // the driver install keeps the driver disabled at boot. The registry pass removes it and reads the hive back.
-    this.setStep(job, 'convert', { detail: 'Aligning boot registry settings on the converted disk...' });
+    this.setStep(job, at, { detail: 'Aligning boot registry settings on the converted disk...' });
     let fix: WinFixResult;
     try {
       // With data disks, the SAN policy also goes to OnlineAll, so they do not come up Offline on VME.
@@ -1088,7 +1131,7 @@ export class Engine {
     const ready = fix.ready ?? [];
     job.result!.offlineFix = { status: fix.status, method: 'virt-v2v', changes: fix.changes ?? [], warnings: fix.warnings ?? [], ready, error: fix.error, virtio: describeVirtio(vs) };
     if (fix.status === 'fail' || !ready.includes('viostor')) {
-      throw new StepFailure(`viostor is not boot-start on the converted disk${fix.error ? `: ${fix.error}` : ''}. The image was not uploaded; power the source VM back on with the rollback button.`);
+      throw new StepFailure(`viostor is not boot-start on the converted disk${fix.error ? `: ${fix.error}` : ''}. ${at === 'convert' ? 'The image was not uploaded' : 'Nothing was sent to the instance'}; power the source VM back on with the rollback button.`);
     }
     this.log(job, 'info', `VirtIO drivers injected, ${ready.join(', ')} boot-start (read back from the disk). On first boot in VME, Windows installs the other drivers and qemu-guest-agent and may restart a few times.`);
     if (r.uefi && job.result) this.log(job, 'info', 'virt-v2v: this disk needs UEFI in VME.');
@@ -1098,7 +1141,7 @@ export class Engine {
    * On the converted system disk: inbox SATA drivers boot-start (Windows legacy mode), and the static IP of the source
    * VM put back for the new NIC. A failed IP step is a warning: the address can be set by hand; a failed legacy step is not.
    */
-  private async prepareGuest(job: MigrationJob, vm: VmDetail, qcow2: string, legacy: boolean, signal: AbortSignal) {
+  private async prepareGuest(job: MigrationJob, vm: VmDetail, qcow2: string, legacy: boolean, signal: AbortSignal, at: StepId = 'convert') {
     const nics = job.options.keepStaticIp !== false ? job.result?.network ?? [] : [];
     if (!legacy && !nics.length) return;
     const avail = await winfixAvailable();
@@ -1107,7 +1150,7 @@ export class Engine {
       this.log(job, 'warn', `Static IP not carried over: ${avail.reason}. Set the address by hand after the first boot.`);
       return;
     }
-    this.setStep(job, 'convert', { detail: `${legacy ? 'Making the SATA drivers boot-start' : ''}${legacy && nics.length ? ' and ' : ''}${nics.length ? 'carrying over the static IP' : ''}...` });
+    this.setStep(job, at, { detail: `${legacy ? 'Making the SATA drivers boot-start' : ''}${legacy && nics.length ? ' and ' : ''}${nics.length ? 'carrying over the static IP' : ''}...` });
     try {
       const r = await runGuestNet(qcow2, { nics, legacy, os: guestOsOf(vm) }, signal, () => {});
       for (const c of r.changes) this.log(job, 'info', `Converted disk: ${c}.`);
@@ -1120,7 +1163,7 @@ export class Engine {
       }
     } catch (e) {
       if (signal.aborted) throw new Cancelled();
-      if (legacy) throw new StepFailure(`Windows legacy mode: preparing the disk failed: ${(e as Error).message}. The image was not uploaded; power the source VM back on with the rollback button.`);
+      if (legacy) throw new StepFailure(`Windows legacy mode: preparing the disk failed: ${(e as Error).message}. ${at === 'convert' ? 'The image was not uploaded' : 'Nothing was sent to the instance'}; power the source VM back on with the rollback button.`);
       this.log(job, 'warn', `Static IP not carried over: ${(e as Error).message}. Set it by hand after the first boot.`);
     }
   }
@@ -1754,7 +1797,8 @@ export class Engine {
     const work = hostWork(vm, job.options);
     // Host work needs the domain shut off. VME boots every new instance once, so it is stopped right away.
     // With SATA and e1000 set by VME and no data disks, it keeps running and the host step only checks the domain.
-    if (needsHost(work) && !devicesSetByVme(job, work)) await this.stopForHost(job, id, name, signal);
+    // A warm job's instance must stay off until the cutover: its volumes are written while the source runs.
+    if (job.options.warm || (needsHost(work) && !devicesSetByVme(job, work))) await this.stopForHost(job, id, name, signal);
     else if (job.options.powerAfter === 'off') await this.stopInstance(job, id, signal);
   }
 
@@ -1947,7 +1991,9 @@ export class Engine {
   private async stopForHost(job: MigrationJob, id: number, name: string, signal: AbortSignal) {
     const vme = this.vmeOf(job);
     this.setStep(job, 'provision', { detail: 'Instance created; stopping it for the work on the HVM host...' });
-    this.log(job, 'info', 'VME started the new instance. Stopping it now: the data disks and the SATA switch need it powered off.');
+    this.log(job, 'info', job.options.warm
+      ? 'VME started the new instance (from the empty image, so nothing booted). Stopping it now: its volumes are written while it is off.'
+      : 'VME started the new instance. Stopping it now: the data disks and the SATA switch need it powered off.');
     await vme.stopInstance(id).catch((e) => this.log(job, 'warn', `VME stop: ${(e as Error).message}`));
     const deadline = Date.now() + (config.mock ? 10_000 : 5 * 60_000);
     while (Date.now() < deadline) {
@@ -2037,7 +2083,9 @@ export class Engine {
   }
 
   private async startAfterHost(job: MigrationJob, work: ReturnType<typeof hostWork>, api: HvmHostApi, name: string, state: string, signal: AbortSignal) {
-    const did = [work.dataDisks ? `${work.dataDisks} data disk(s) written` : '', work.sles || work.legacy ? 'SATA disks and e1000 NIC' : ''].filter(Boolean).join(', ');
+    const did = job.options.warm
+      ? ['Final sync done', work.sles || work.legacy ? 'SATA disks and e1000 NIC' : ''].filter(Boolean).join(', ')
+      : [work.dataDisks ? `${work.dataDisks} data disk(s) written` : '', work.sles || work.legacy ? 'SATA disks and e1000 NIC' : ''].filter(Boolean).join(', ');
     if (job.options.powerAfter === 'off') {
       job.result!.powerAfter = 'off';
       this.setStep(job, 'hvm', { progress: 100, detail: `${did}; instance left stopped` });
@@ -2114,6 +2162,457 @@ export class Engine {
     this.log(job, 'info', `VME's record of the devices: ${lines.join('; ')}.`);
   }
 
+  // Warm migration (VMware source, HotAdd, Changed Block Tracking).
+  //
+  // The instance is created from an empty image, then stopped. A snapshot of the running source is read with HotAdd
+  // and written into the instance's volumes on the HVM node (base copy); the snapshot is removed right away. Each
+  // sync takes a new snapshot, asks vCenter which areas changed since the last copy (CBT change id), and sends only
+  // those as a small qcow2 that qemu-img commit merges into the volume. A failed sync leaves the change ids as they
+  // were, so the next one copies the same areas again. The cutover shuts the source down, runs a final sync, applies
+  // the driver and network fixes on an overlay of the local system disk copy, and starts the instance.
+
+  private warmTimerBusy = false;
+
+  private warmOf(job: MigrationJob): WarmState {
+    const r = job.result ?? (job.result = {});
+    return r.warm ?? (r.warm = { phase: 'base', rounds: [] });
+  }
+
+  private warmOps(job: MigrationJob) {
+    const src = this.deps.source(job.sourceId ?? 'vc');
+    if (!src.warm) throw new StepFailure('This source cannot take snapshots for a warm migration.');
+    return src.warm();
+  }
+
+  private async warmPreflight(job: MigrationJob, vm: VmDetail, errors: string[], warns: string[]) {
+    if (fromFiles(job) || fromVme(job)) {
+      errors.push('A warm migration copies a running VMware VM. Imported files and VME instances move cold: turn Warm off.');
+      return;
+    }
+    const src = this.deps.source(job.sourceId ?? 'vc');
+    if (!src.warm) { errors.push('This source cannot take snapshots for a warm migration.'); return; }
+    const every = job.options.syncMinutes ?? DEFAULT_SYNC_MINUTES;
+    try {
+      const cbt = await src.warm().cbtEnabled(vm.id);
+      this.log(job, 'info', `Warm migration: the disks are copied while ${vm.name} keeps running, then synced every ${every < 60 ? `${every} min` : every === 60 ? 'hour' : `${every / 60} hours`} until you click Cut over. `
+        + (cbt ? 'Changed Block Tracking is already on for this VM.' : 'Changed Block Tracking (CBT) is turned on for this VM before the first copy and stays on afterwards.'));
+    } catch (e) {
+      errors.push(`Could not read the Changed Block Tracking setting of ${vm.name}: ${(e as Error).message}`);
+    }
+    if (vm.powerState !== 'POWERED_ON') warns.push('The VM is powered off: a warm migration gains nothing over a cold one for it.');
+    const fixing = (job.options.precheckMode ?? 'skip') !== 'skip' && !!job.options.precheckFix;
+    const os = guestOsOf(vm);
+    if (os === 'linux' && !isSles11(vm) && !fixing) {
+      warns.push('Linux boots on VME only with the VirtIO drivers in its initramfs. Turn on the precheck with fixes: they are added while the VM runs, and the syncs carry them over.');
+    }
+    if (os === 'windows' && !isWindowsLegacy(vm, job.options)) {
+      this.log(job, 'info', `Windows: the VirtIO drivers are injected into the system disk at the cutover${fixing ? ', and the precheck fixes also install them in the running guest' : ''}.`);
+    }
+    this.log(job, 'info', `The worker keeps a copy of the system disk (up to ${fmtGiB(vm.disks[0]?.capacityBytes ?? 0)}) until the cutover, for the driver and network fixes.`);
+  }
+
+  /** Base copy and first schedule; the job then waits as "syncing" without a job slot. */
+  private async warmStart(job: MigrationJob, vm: VmDetail, ctx: RunCtx, signal: AbortSignal) {
+    const w = this.warmOf(job);
+    fs.mkdirSync(ctx.workDir, { recursive: true });
+    await this.step(job, 'upload', async () => {
+      const blank = path.join(ctx.workDir, `${job.id}-empty.qcow2`);
+      await this.deps.warmIo.blank(blank, vm.disks[0].capacityBytes);
+      this.log(job, 'info', 'The instance is created from an empty image of the system disk\'s size: it has nothing to boot, so nothing is written to it before the cutover.');
+      try { await this.upload(job, vm, blank, signal); } finally { fs.rmSync(blank, { force: true }); }
+    });
+    await this.step(job, 'provision', () => this.provision(job, vm, signal));
+    this.setStep(job, 'sync', { status: 'running', startedAt: now(), progress: undefined });
+    try {
+      await this.ensureCbt(job, vm);
+      await this.mapWarmVolumes(job, vm);
+      await this.warmBase(job, vm, ctx, signal);
+    } catch (e) {
+      const aborted = (e as Error).name === 'AbortError' || (e as Error).message === 'cancelled' || e instanceof Cancelled || signal.aborted;
+      this.setStep(job, 'sync', { status: 'failed', endedAt: now(), detail: aborted ? 'Cancelled' : (e as Error).message });
+      throw aborted ? new Cancelled() : e;
+    }
+    w.phase = 'syncing';
+    job.status = 'syncing';
+    this.scheduleNext(job);
+    const base = w.rounds[w.rounds.length - 1];
+    this.setStep(job, 'sync', { progress: undefined, detail: `Base copy done (${fmtGiB(base?.bytes ?? 0)}). Next sync at ${clock(w.nextSyncAt)}` });
+    this.log(job, 'info', `Base copy done. The instance stays stopped in VME and the source keeps running. Next sync at ${clock(w.nextSyncAt)}; click Cut over when the application is ready to move.`);
+  }
+
+  private async ensureCbt(job: MigrationJob, vm: VmDetail) {
+    const ops = this.warmOps(job);
+    if (await ops.cbtEnabled(vm.id)) return;
+    this.setStep(job, 'sync', { detail: 'Turning on Changed Block Tracking...' });
+    await ops.enableCbt(vm.id);
+    // CBT starts tracking at the next stun; a snapshot made and removed right away gives it one.
+    const snap = await ops.createSnapshot(vm.id, `${snapPrefix(job)}-cbt`, 'Nodelift: starts Changed Block Tracking. Removed right away.');
+    await ops.removeSnapshot(snap);
+    this.log(job, 'info', 'Changed Block Tracking turned on for the source VM. It stays on after the migration; turn it off in vCenter if you do not want it.');
+  }
+
+  /** Which volume on the HVM node takes which source disk. Same rules as the data disks of a cold job. */
+  private async mapWarmVolumes(job: MigrationJob, vm: VmDetail) {
+    const w = this.warmOf(job);
+    const { api, name } = await this.findDomain(job, job.result!.instanceName!);
+    await this.ensureOff(api, name);
+    const sized = [];
+    for (const d of (await api.domainDisks(name)).filter((x) => x.device === 'disk')) sized.push({ ...d, virtualSize: (await api.imageInfo(d.source)).virtualSize });
+    const m = matchDataVolumes(sized, vm.disks[0].capacityBytes, vm.disks.slice(1).map((d, i) => ({ index: i + 1, capacityBytes: d.capacityBytes })));
+    if (!m.ok) throw new StepFailure(`${m.reason} Nothing was written. Delete the instance in VME Manager and run the job again.`);
+    if (!m.root.source.startsWith('/')) throw new StepFailure(`The root volume ${m.root.target} is not a file path (${m.root.source || 'no source'}). Nothing was written.`);
+    w.volumes = [{ index: 0, file: m.root.source, format: m.root.format || 'qcow2' }, ...m.pairs.map((p) => ({ index: p.index, file: p.file, format: p.format }))];
+    this.log(job, 'info', `Volumes on ${api.conn.host}: ${w.volumes.map((v) => `source disk ${v.index + 1} -> ${v.file} (${v.format})`).join('; ')}.`);
+  }
+
+  private async ensureOff(api: HvmHostApi, name: string) {
+    const st = await api.domState(name);
+    if (st !== 'shut off') {
+      throw new StepFailure(`Domain ${name} is "${st}" on ${api.conn.host}. Its volumes are written only while it is off: stop the instance in VME Manager, and the next sync tries again.`);
+    }
+  }
+
+  /** The snapshot's disks in the order of the source disks, each with a CBT change id and the size it had at the start. */
+  private async snapDisksFor(job: MigrationJob, vm: VmDetail, snap: string) {
+    const list = await this.warmOps(job).snapshotDisks(snap);
+    return vm.disks.map((d) => {
+      const s = list.find((x) => x.key === d.key);
+      if (!s) throw new StepFailure(`${d.label} is not in the snapshot: the VM's disks changed since the job started. Cancel this job and start a new one.`);
+      if (s.capacityBytes && Math.abs(s.capacityBytes - d.capacityBytes) > 1024 * 1024) {
+        throw new StepFailure(`${d.label} is now ${fmtGiB(s.capacityBytes)}, it was ${fmtGiB(d.capacityBytes)} when the job started. Cancel this job and start a new one.`);
+      }
+      if (!s.changeId) {
+        throw new StepFailure(`${d.label} has no Changed Block Tracking id in the snapshot, so CBT is not active on it yet. Power-cycle the VM once (or remove its other snapshots), then start the job again.`);
+      }
+      return s;
+    });
+  }
+
+  private async attachSnapshotDisk(job: MigrationJob, at: StepId, fileName: string, disk: VmDetail['disks'][number], ctx: RunCtx, signal: AbortSignal, tag: string) {
+    const { w, ops } = this.workerRef(job);
+    let ds = disk.datastore;
+    try { ds = parseDatastorePath(fileName).datastore; } catch { /* same datastore as the disk */ }
+    const { dev } = await this.attachToWorker(job, 'hotadd', disk.capacityBytes, ctx, signal, async (slot, info) => {
+      if (!info.hostDatastores.includes(ds)) throw new StepFailure(`The worker host (${info.host}) does not see datastore ${ds}, where the snapshot keeps ${disk.label}.`);
+      this.setStep(job, at, { detail: `${tag}attaching the snapshot of ${disk.label} to the worker...` });
+      return { key: await ops.attachExisting(w.moref, fileName, slot), fileName };
+    });
+    await setReadOnly(dev);
+    return dev;
+  }
+
+  private async warmBase(job: MigrationJob, vm: VmDetail, ctx: RunCtx, signal: AbortSignal) {
+    const w = this.warmOf(job);
+    const ops = this.warmOps(job);
+    await this.removeWarmSnapshots(job);
+    const t0 = Date.now();
+    const n = vm.disks.length;
+    this.setStep(job, 'sync', { detail: 'Base copy: taking a snapshot of the running VM...' });
+    const snap = await ops.createSnapshot(vm.id, snapPrefix(job), 'Nodelift warm migration: base copy. Removed by the job.');
+    this.log(job, 'info', `Snapshot ${snapPrefix(job)} taken (no memory, not quiesced). It is removed as soon as the disks are read.`);
+    const ids: Record<string, string> = {};
+    let bytes = 0;
+    try {
+      const sd = await this.snapDisksFor(job, vm, snap);
+      const { api, name } = await this.findDomain(job, job.result!.instanceName!);
+      for (let i = 0; i < n; i++) {
+        if (signal.aborted) throw new Cancelled();
+        const disk = vm.disks[i];
+        const vol = w.volumes!.find((v) => v.index === i)!;
+        const tag = n > 1 ? `Disk ${i + 1} of ${n}: ` : '';
+        const dev = await this.attachSnapshotDisk(job, 'sync', sd[i].fileName, disk, ctx, signal, tag);
+        const out = path.join(ctx.workDir, qcowName(job, i));
+        const rate = rateMeter();
+        await this.deps.converter.toQcow2(`/dev/${dev}`, out, (pct) => {
+          this.setStep(job, 'sync', { progress: ((i + pct / 200) / n) * 100, detail: tag + [`reading ${pct.toFixed(0)}%`, fmtRate(rate((pct / 100) * disk.capacityBytes))].filter(Boolean).join(', ') });
+        }, signal, 'raw', 'off');
+        await this.releaseJobLeases(job, ctx, 'hotadd');
+        const info = await this.deps.converter.info(out);
+        await this.ensureOff(api, name);
+        this.log(job, 'info', `${tag}${fmtGiB(info.actualSize)} read from ${disk.label}; writing it into ${vol.file} on ${api.conn.host}...`);
+        await api.writeDisk(out, vol.file, vol.format, (pct) => {
+          this.setStep(job, 'sync', { progress: ((i + 0.5 + pct / 200) / n) * 100, detail: `${tag}writing into the instance volume ${pct.toFixed(0)}%` });
+        }, signal, engineSettings.get().dataCopyHours * 3600_000);
+        bytes += info.actualSize;
+        // The system disk copy stays: the cutover fixes run on it. The others are only needed until they are written.
+        if (i === 0) w.base = out; else fs.rmSync(out, { force: true });
+        ids[disk.key] = sd[i].changeId;
+      }
+    } finally {
+      await this.releaseJobLeases(job, ctx, 'hotadd').catch(() => {});
+      await this.dropSnapshot(job, snap);
+    }
+    w.changeIds = ids;
+    w.rounds.push({ at: now(), kind: 'base', bytes, seconds: Math.round((Date.now() - t0) / 1000) });
+  }
+
+  /** One sync: only the areas changed since the last copy go to the instance. Returns the bytes sent. */
+  private async warmRound(job: MigrationJob, vm: VmDetail, kind: 'delta' | 'final', ctx: RunCtx, signal: AbortSignal) {
+    const w = this.warmOf(job);
+    const ops = this.warmOps(job);
+    const at: StepId = kind === 'final' ? 'hvm' : 'sync';
+    await this.removeWarmSnapshots(job);
+    const t0 = Date.now();
+    const n = vm.disks.length;
+    this.setStep(job, at, { progress: undefined, detail: `${kind === 'final' ? 'Final sync' : 'Sync'}: taking a snapshot...` });
+    const snap = await ops.createSnapshot(vm.id, snapPrefix(job), `Nodelift warm migration: ${kind === 'final' ? 'final sync after the shutdown' : 'sync'}. Removed by the job.`);
+    const next: Record<string, string> = {};
+    let bytes = 0;
+    try {
+      const sd = await this.snapDisksFor(job, vm, snap);
+      const { api, name } = await this.findDomain(job, job.result!.instanceName!);
+      for (let i = 0; i < n; i++) {
+        if (signal.aborted) throw new Cancelled();
+        const disk = vm.disks[i];
+        const tag = n > 1 ? `Disk ${i + 1} of ${n}: ` : '';
+        const vol = w.volumes?.find((v) => v.index === i);
+        const prev = w.changeIds?.[disk.key];
+        if (!vol || !prev) throw new StepFailure(`The job has no record of the last copy of ${disk.label}. Cancel it and start a new one.`);
+        const areas = mergeAreas(await ops.changedAreas(vm.id, snap, disk.key, disk.capacityBytes, prev), disk.capacityBytes);
+        const size = areas.reduce((t, a) => t + a.length, 0);
+        next[disk.key] = sd[i].changeId;
+        if (!size) { this.log(job, 'info', `${tag}no changes on ${disk.label}.`); continue; }
+        const dev = await this.attachSnapshotDisk(job, at, sd[i].fileName, disk, ctx, signal, tag);
+        const delta = path.join(ctx.workDir, `${job.id}-delta-${i}.qcow2`);
+        fs.rmSync(delta, { force: true });
+        const rate = rateMeter();
+        const sent = await this.deps.warmIo.buildDelta(`/dev/${dev}`, disk.capacityBytes, areas, delta, (done, total) => {
+          this.setStep(job, at, { progress: ((i + (total ? done / total : 1) / 2) / n) * 100, detail: tag + [`reading ${fmtGiB(done)} of ${fmtGiB(total)} changed`, fmtRate(rate(done))].filter(Boolean).join(', ') });
+        }, signal);
+        await this.releaseJobLeases(job, ctx, 'hotadd');
+        await this.ensureOff(api, name);
+        await api.applyDelta(delta, vol.file, vol.format, (pct) => {
+          this.setStep(job, at, { progress: ((i + 0.5 + pct / 200) / n) * 100, detail: `${tag}merging into the instance volume ${pct.toFixed(0)}%` });
+        }, signal);
+        if (i === 0 && w.base) await this.deps.warmIo.applyLocal(delta, w.base);
+        fs.rmSync(delta, { force: true });
+        bytes += sent;
+        this.log(job, 'info', `${tag}${fmtGiB(size)} changed in ${areas.length} area(s) of ${disk.label} (${fmtGiB(sent)} read as whole clusters), merged into ${vol.file}.`);
+      }
+    } finally {
+      await this.releaseJobLeases(job, ctx, 'hotadd').catch(() => {});
+      await this.dropSnapshot(job, snap);
+    }
+    // Only now: a sync that failed halfway copies the same areas again next time.
+    w.changeIds = { ...w.changeIds, ...next };
+    w.rounds.push({ at: now(), kind, bytes, seconds: Math.round((Date.now() - t0) / 1000) });
+    return bytes;
+  }
+
+  private async dropSnapshot(job: MigrationJob, snap: string) {
+    try {
+      await this.warmOps(job).removeSnapshot(snap);
+      this.log(job, 'info', `Snapshot ${snapPrefix(job)} removed from the source VM.`);
+    } catch (e) {
+      this.log(job, 'warn', `Could not remove snapshot ${snapPrefix(job)}: ${(e as Error).message.replace(/\.$/, '')}. The job removes it before the next copy; or remove it in vCenter.`);
+    }
+  }
+
+  /** Snapshots this job left on the source VM (a crash during a sync, a failed removal). */
+  private async removeWarmSnapshots(job: MigrationJob) {
+    const src = this.deps.source(job.sourceId ?? 'vc');
+    if (!src.warm || fromFiles(job) || fromVme(job)) return;
+    try {
+      for (const sn of await src.warm().snapshotsNamed(job.vmId, snapPrefix(job))) {
+        await src.warm().removeSnapshot(sn.id);
+        this.log(job, 'info', `Leftover snapshot ${sn.name} removed from the source VM.`);
+      }
+    } catch (e) {
+      this.log(job, 'warn', `Could not check the source VM for snapshots of this job: ${(e as Error).message.replace(/\.$/, '')}. Look for "${snapPrefix(job)}" in vCenter and remove it.`);
+    }
+  }
+
+  private scheduleNext(job: MigrationJob, retry = false) {
+    const w = this.warmOf(job);
+    const every = job.options.syncMinutes ?? DEFAULT_SYNC_MINUTES;
+    w.nextSyncAt = new Date(Date.now() + (retry ? Math.min(every, 10) : every) * MINUTE()).toISOString();
+  }
+
+  /** Starts the one due warm operation: a cutover first, then the sync that waited longest. One at a time. */
+  private warmTick() {
+    if (this.warmTimerBusy) return;
+    const waiting = jobs.all().filter((j) => j.status === 'syncing' && j.result?.warm && !j.result.warm.busy && !this.controllers.has(j.id));
+    const cut = waiting.find((j) => j.result!.warm!.cutoverAt);
+    const due = waiting.filter((j) => j.result!.warm!.nextSyncAt && Date.parse(j.result!.warm!.nextSyncAt) <= Date.now())
+      .sort((a, b) => a.result!.warm!.nextSyncAt!.localeCompare(b.result!.warm!.nextSyncAt!));
+    const job = cut ?? due[0];
+    if (!job) return;
+    this.warmTimerBusy = true;
+    void (cut ? this.cutover(job) : this.syncOnce(job)).catch((e) => console.error(`[warm ${job.id}] ${(e as Error).message}`)).finally(() => { this.warmTimerBusy = false; });
+  }
+
+  syncNow(id: string) {
+    const job = jobs.get(id);
+    if (!job) throw new Error('Job not found');
+    if (job.status !== 'syncing' || !job.result?.warm) throw new Error('Only a warm job between syncs can sync now.');
+    if (job.result.warm.busy) throw new Error('A sync of this job is already running.');
+    if (job.result.warm.cutoverAt) throw new Error('The cutover of this job is about to start.');
+    job.result.warm.nextSyncAt = now();
+    this.log(job, 'info', 'Sync requested now.');
+    this.emitNow(job);
+    this.warmTick();
+  }
+
+  requestCutover(id: string) {
+    const job = jobs.get(id);
+    if (!job) throw new Error('Job not found');
+    if (job.status !== 'syncing' || !job.result?.warm) throw new Error('Only a warm job that is syncing can cut over.');
+    if (job.result.warm.cutoverAt) throw new Error('The cutover is already requested.');
+    job.result.warm.cutoverAt = now();
+    this.log(job, 'info', job.result.warm.busy || this.warmTimerBusy
+      ? 'Cutover requested. It starts when the sync that is running now has finished.'
+      : 'Cutover requested.');
+    this.emitNow(job);
+    this.warmTick();
+  }
+
+  private async syncOnce(job: MigrationJob) {
+    const w = this.warmOf(job);
+    const vm = job.snapshot!;
+    const ac = new AbortController();
+    this.controllers.set(job.id, ac);
+    const ctx: RunCtx = { leaseIds: [], workDir: path.join(workRootDir(), job.id) };
+    const n = w.rounds.filter((r) => r.kind === 'delta').length + 1;
+    w.busy = true;
+    this.setStep(job, 'sync', { status: 'running', progress: undefined, detail: `Sync ${n}: starting...` });
+    this.emitNow(job);
+    let cancelled = false;
+    try {
+      fs.mkdirSync(ctx.workDir, { recursive: true });
+      const bytes = await this.warmRound(job, vm, 'delta', ctx, ac.signal);
+      w.failures = 0;
+      w.lastError = undefined;
+      this.scheduleNext(job);
+      this.log(job, 'info', `Sync ${n} done: ${fmtGiB(bytes)} changed. Next sync at ${clock(w.nextSyncAt)}.`);
+      this.setStep(job, 'sync', { progress: undefined, detail: `Sync ${n} at ${clock(now())}: ${fmtGiB(bytes)} changed. Next at ${clock(w.nextSyncAt)}` });
+    } catch (e) {
+      cancelled = ac.signal.aborted;
+      if (!cancelled) {
+        w.failures = (w.failures ?? 0) + 1;
+        w.lastError = (e as Error).message;
+        this.scheduleNext(job, true);
+        this.log(job, 'error', `Sync ${n} failed: ${w.lastError.replace(/\.$/, '')}. The source keeps running; the next sync at ${clock(w.nextSyncAt)} copies these changes again.`);
+        this.setStep(job, 'sync', { progress: undefined, detail: `Sync ${n} failed, next try at ${clock(w.nextSyncAt)}` });
+      }
+    } finally {
+      await this.releaseJobLeases(job, ctx).catch(() => {});
+      w.busy = false;
+      this.controllers.delete(job.id);
+      this.emitNow(job);
+    }
+    if (cancelled) await this.cancelWarm(job);
+  }
+
+  /** Cancel between syncs: the source VM was never stopped, so only the job's snapshots and files go. */
+  private async cancelWarm(job: MigrationJob) {
+    if (job.status !== 'syncing') return;
+    job.status = 'cancelled';
+    job.error = 'Cancelled by the user';
+    job.endedAt = now();
+    // Not 'failed': nothing went wrong, the job was stopped by choice.
+    this.setStep(job, 'sync', { status: 'skipped', endedAt: now(), progress: undefined, detail: 'Cancelled' });
+    for (const st of job.steps) if (st.status === 'pending') st.status = 'skipped';
+    await this.removeWarmSnapshots(job);
+    fs.rmSync(path.join(workRootDir(), job.id), { recursive: true, force: true });
+    const r = job.result;
+    this.log(job, 'warn', `Cancelled. The source VM keeps running and its disks were not changed (CBT stays on).${r?.instanceId ? ` Instance #${r.instanceId} "${r.instanceName}" is left stopped in VME: delete it in VME Manager.` : ''}`);
+    this.emitNow(job);
+  }
+
+  private async cutover(job: MigrationJob) {
+    const w = this.warmOf(job);
+    const vm = job.snapshot!;
+    const ac = new AbortController();
+    const signal = ac.signal;
+    this.controllers.set(job.id, ac);
+    const ctx: RunCtx = { leaseIds: [], workDir: path.join(workRootDir(), job.id) };
+    job.status = 'running';
+    w.phase = 'cutover';
+    w.busy = true;
+    const last = w.rounds[w.rounds.length - 1];
+    this.setStep(job, 'sync', { status: 'done', endedAt: now(), progress: undefined, detail: `${w.rounds.length} cop${w.rounds.length === 1 ? 'y' : 'ies'}${last ? `, last at ${clock(last.at)}` : ''}` });
+    this.log(job, 'info', 'Cutover: the source VM is shut down, the last changes are copied, the drivers and network are prepared, then the instance starts.');
+    this.emitNow(job);
+    try {
+      fs.mkdirSync(ctx.workDir, { recursive: true });
+      await this.step(job, 'shutdown', () => this.shutdown(job, vm, signal));
+      await this.step(job, 'hvm', () => this.warmFinish(job, vm, ctx, signal));
+      await this.step(job, 'agent', () => this.agentStep(job, vm, signal));
+      await this.step(job, 'cleanup', async () => {
+        if (job.options.keepWorkFiles) { this.setStep(job, 'cleanup', { detail: `Work files kept in ${ctx.workDir}` }); return; }
+        fs.rmSync(ctx.workDir, { recursive: true, force: true });
+        this.setStep(job, 'cleanup', { detail: 'Work files deleted' });
+      });
+      job.status = 'done';
+      w.phase = 'done';
+      job.result!.resumable = false;
+      this.log(job, 'info', `Done. VME instance #${job.result!.instanceId} (${job.result!.instanceStatus}).`);
+    } catch (e) {
+      if (!signal.aborted && !job.result?.sourcePoweredOff) {
+        // Nothing has stopped yet: back to syncing, so a refused shutdown does not throw the copy away.
+        job.status = 'syncing';
+        w.phase = 'syncing';
+        w.cutoverAt = undefined;
+        for (const id of ['shutdown', 'hvm'] as const) Object.assign(this.getStep(job, id), { status: 'pending', detail: undefined, progress: undefined, startedAt: undefined, endedAt: undefined });
+        this.scheduleNext(job, true);
+        this.setStep(job, 'sync', { status: 'running', endedAt: undefined, detail: `Cutover stopped; next sync at ${clock(w.nextSyncAt)}` });
+        this.log(job, 'error', `Cutover stopped before the source VM was shut down: ${(e as Error).message.replace(/\.$/, '')}. The job keeps syncing; fix the cause and click Cut over again.`);
+      } else {
+        this.failJob(job, e, signal, ctx);
+      }
+    } finally {
+      w.busy = false;
+      await this.endJob(job, ctx);
+    }
+  }
+
+  /** After the shutdown: final sync, fixes on an overlay of the system disk copy, SATA switch if needed, start. */
+  private async warmFinish(job: MigrationJob, vm: VmDetail, ctx: RunCtx, signal: AbortSignal) {
+    const w = this.warmOf(job);
+    const work = hostWork(vm, job.options);
+    const bytes = await this.warmRound(job, vm, 'final', ctx, signal);
+    this.log(job, 'info', `Final sync done: ${fmtGiB(bytes)} changed since the last sync.`);
+    const legacy = isWindowsLegacy(vm, job.options);
+    const inject = guestOsOf(vm) === 'windows' && job.options.offlineFix !== false && !legacy;
+    const nics = job.options.keepStaticIp !== false ? job.result?.network ?? [] : [];
+    const { api, name } = await this.findDomain(job, job.result!.instanceName!);
+    const keep = 'The source VM stays off and the instance stays stopped; power the source VM back on with the rollback button if needed.';
+    if (inject || legacy || nics.length) {
+      if (!w.base || (!config.mock && !fs.existsSync(w.base))) {
+        throw new StepFailure(`The worker's copy of the system disk is missing (${w.base ?? 'not recorded'}), so the drivers and network cannot be prepared. ${keep}`);
+      }
+      const ov = path.join(ctx.workDir, `${job.id}-fixes.qcow2`);
+      fs.rmSync(ov, { force: true });
+      await this.deps.warmIo.overlay(w.base, ov);
+      if (inject) await this.offlineWinFix(job, ov, signal, vm.disks.length > 1, 'hvm');
+      await this.prepareGuest(job, vm, ov, legacy, signal, 'hvm');
+      await this.ensureOff(api, name);
+      const root = w.volumes!.find((v) => v.index === 0)!;
+      try {
+        await api.applyDelta(ov, root.file, root.format, (pct) => this.setStep(job, 'hvm', { progress: pct, detail: `Writing the fixes into the system volume ${pct.toFixed(0)}%` }), signal);
+      } catch (e) {
+        if (signal.aborted) throw new Cancelled();
+        throw new StepFailure(`Writing the driver and network fixes into ${root.file} failed: ${(e as Error).message} ${keep}`);
+      }
+      fs.rmSync(ov, { force: true });
+      this.log(job, 'info', 'Driver and network changes written into the instance\'s system volume.');
+    }
+    if (work.sles || work.legacy) {
+      this.setStep(job, 'hvm', { progress: undefined, detail: `${work.legacy ? 'Windows legacy mode' : 'SLES 11'}: checking for SATA disks and an e1000 NIC...` });
+      try {
+        const r = await api.convertSataE1000(name);
+        for (const c of r.changes) this.log(job, 'info', `Definition changed: ${c}.`);
+        if (r.changes.length) this.log(job, 'info', `Original definition kept at ${r.backup} on ${api.conn.host}.`);
+        else this.log(job, 'info', `Domain ${name} already has SATA disks and an e1000 NIC (set by VME); nothing to switch.`);
+        job.result!.slesConverted = true;
+      } catch (e) {
+        throw new StepFailure(`SATA/e1000 switch failed: ${(e as Error).message} ${keep}`);
+      }
+    }
+    job.result!.hostDone = true;
+    await this.startAfterHost(job, work, api, name, 'shut off', signal);
+  }
+
   // Attached disks (HotAdd source disks and temporary scratch disks).
 
   private async releaseJobLeases(job: MigrationJob, ctx: RunCtx, kind?: DiskLease['kind']) {
@@ -2154,8 +2653,13 @@ export class Engine {
     }
   }
 
-  /** After a restart, detach whatever a crashed job left on the worker. */
+  /** After a restart, detach whatever a crashed job left on the worker, and the snapshots of a warm job cut short. */
   async recoverLeases() {
+    for (const job of jobs.all().filter((j) => j.result?.warm?.cleanup)) {
+      await this.removeWarmSnapshots(job);
+      job.result!.warm!.cleanup = false;
+      this.emitNow(job);
+    }
     for (const l of leases.all()) {
       if (l.keep) continue; // converted files kept for Resume; detached from the Worker page
       const job = jobs.get(l.jobId);
@@ -2172,7 +2676,8 @@ export class Engine {
     if (!st) {
       // Jobs from before 0.9.2 have no agent step: insert it in its place when a resume reaches it.
       st = { id, status: 'pending' };
-      const at = job.steps.findIndex((s) => STEP_ORDER.indexOf(s.id) > STEP_ORDER.indexOf(id));
+      const order = orderOf(job);
+      const at = job.steps.findIndex((s) => order.indexOf(s.id) > order.indexOf(id));
       job.steps.splice(at < 0 ? job.steps.length : at, 0, st);
     }
     return st;

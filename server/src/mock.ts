@@ -3,7 +3,8 @@ import type { Converter } from './convert.js';
 import { DOMAIN_NAME, toSataE1000, type HvmDisk, type HvmHostApi, type HvmTest } from './hvm.js';
 import { knownHosts } from './store.js';
 import { folderUrl, type FileAccess, type ProgressFn, type SourceApi } from './source.js';
-import type { GuestAuth, GuestOps, ScsiSlot, WorkerOps, WorkerVmInfo } from './vim.js';
+import type { GuestAuth, GuestOps, ScsiSlot, SnapshotDisk, WarmOps, WorkerOps, WorkerVmInfo } from './vim.js';
+import type { WarmIo } from './warmio.js';
 import { buildProvisionPayload, type ProvisionRequest, type VmeApi, type VmeInstanceInfo, type VmeServer } from './vme.js';
 import type { HvmHost, SourceConnection, VcDatastore, VmDetail, VmSummary, VmeCloudOptions, VmeTargetOptions } from './types.js';
 
@@ -485,6 +486,13 @@ export class MockHvmHost implements HvmHostApi {
     return { changes, backup: `/home/${this.conn.username}/vm-xml/${name}.xml.bak` };
   }
 
+  async applyDelta(_local: string, volume: string, _format: string, onProgress: (pct: number) => void, signal: AbortSignal) {
+    const d = [...mockDomains.values()].find((x) => x.disks.some((k) => k.source === volume));
+    if (!d) throw new Error(`No domain on ${this.conn.host} uses ${volume}.`);
+    if (d.state !== 'shut off') throw new Error(`${d.name} is "${d.state}" on ${this.conn.host}; changes are merged only while it is shut off.`);
+    await simulate(5, 200, (i) => onProgress(i * 20), signal);
+  }
+
   async writeDisk(_local: string, _file: string, _format: string, onProgress: (pct: number) => void, signal: AbortSignal, _timeoutMs?: number) {
     await simulate(10, 300, (i) => onProgress(i * 10), signal);
   }
@@ -556,17 +564,71 @@ export class MockHvmHost implements HvmHostApi {
   }
 }
 
+/** Snapshots and CBT in the demo: each sync reports a few hundred MB changed. VMM_MOCK_NO_CBT=1 leaves change ids empty. */
+export class MockWarmOps implements WarmOps {
+  private cbt = new Set<string>();
+  private snaps = new Map<string, { vm: string; name: string; n: number }>();
+  private next = 1;
+  constructor(private disksOf: (vmId: string) => VmDetail['disks']) {}
+
+  async cbtEnabled(vmId: string) { await sleep(100); return this.cbt.has(vmId); }
+  async enableCbt(vmId: string) { await sleep(400); this.cbt.add(vmId); }
+  async createSnapshot(vmId: string, name: string) {
+    await sleep(500);
+    const id = `snapshot-${this.next++}`;
+    this.snaps.set(id, { vm: vmId, name, n: this.next });
+    return id;
+  }
+  async snapshotDisks(snapshot: string): Promise<SnapshotDisk[]> {
+    await sleep(150);
+    const s = this.snaps.get(snapshot);
+    if (!s) throw new Error(`Snapshot ${snapshot} not found`);
+    return this.disksOf(s.vm).map((d) => ({
+      key: d.key, capacityBytes: d.capacityBytes,
+      fileName: d.vmdkFile,
+      changeId: process.env.VMM_MOCK_NO_CBT === '1' || !this.cbt.has(s.vm) ? '' : `52 aa bb cc dd ee ff 00-${s.n}/${d.key}`,
+    }));
+  }
+  async changedAreas(_vm: string, _snap: string, _key: string, capacityBytes: number) {
+    await sleep(200);
+    const mb = 1024 * 1024;
+    return [{ start: 0, length: 64 * mb }, { start: Math.floor(capacityBytes / 2 / mb) * mb, length: 192 * mb }];
+  }
+  async removeSnapshot(snapshot: string) { await sleep(400); this.snaps.delete(snapshot); }
+  async snapshotsNamed(vmId: string, prefix: string) {
+    return [...this.snaps.entries()].filter(([, v]) => v.vm === vmId && v.name.startsWith(prefix)).map(([id, v]) => ({ id, name: v.name }));
+  }
+  async snapshotCount(vmId: string) { return [...this.snaps.values()].filter((v) => v.vm === vmId).length; }
+  /** Tests: how many snapshots are left on any VM. */
+  get left() { return this.snaps.size; }
+}
+
+/** Local file work of a warm job in the demo: no qemu-img, only small files and progress. */
+export const mockWarmIo: WarmIo = {
+  async blank(file) { fs.writeFileSync(file, 'mock blank qcow2'); },
+  async buildDelta(_dev, _size, areas, out, onBytes, signal) {
+    const total = areas.reduce((t, a) => t + a.length, 0);
+    await simulate(4, 200, (i) => onBytes((total * i) / 4, total), signal);
+    fs.writeFileSync(out, 'mock delta');
+    return total;
+  },
+  async applyLocal() { await sleep(200); },
+  async overlay(_base, out) { fs.writeFileSync(out, 'mock overlay'); },
+};
+
 export class MockSource implements SourceApi {
   private power: Map<string, VmSummary['powerState']>;
   private vms: VmDetail[];
   private ops: MockWorkerOps;
   private guestOps: MockGuestOps;
+  readonly warmOps: MockWarmOps;
 
   constructor(public readonly conn: SourceConnection) {
     this.vms = (conn.kind === 'esxi' ? ESXI_VMS : VMS).map((v) => ({ ...v, sourceId: conn.id, esxiHost: conn.kind === 'esxi' ? conn.host : v.esxiHost }));
     this.power = new Map(this.vms.map((v) => [v.id, v.powerState]));
     this.ops = new MockWorkerOps(conn.kind === 'vcenter');
     if (conn.kind === 'vcenter') this.ops.addOrphan();
+    this.warmOps = new MockWarmOps((id) => this.vms.find((v) => v.id === id)?.disks ?? []);
     this.guestOps = new MockGuestOps((id) => this.power.get(id)!, (id) => /WIN/i.test(this.vms.find((v) => v.id === id)?.guestOS ?? ''), {
       hasMedia: (id) => !!this.vms.find((v) => v.id === id)?.cdroms?.some((c) => c.media !== 'none'),
       eject: (id, key) => {
@@ -617,6 +679,7 @@ export class MockSource implements SourceApi {
 
   workerOps() { return this.ops; }
   guest() { return this.guestOps; }
+  warm() { return this.warmOps; }
 
   async downloadFile(_dc: string, _ds: string, path: string, dest: string, onProgress: ProgressFn, signal: AbortSignal) {
     if (path.endsWith('.vmdk') && !path.endsWith('-flat.vmdk')) {

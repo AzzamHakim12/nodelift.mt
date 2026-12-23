@@ -208,4 +208,5 @@ export class RealVCenter implements SourceApi {
   }
 
   guest() { return this.workerOps(); }
+  warm() { return this.workerOps(); }
 }

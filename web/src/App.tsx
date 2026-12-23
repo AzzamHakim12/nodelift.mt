@@ -198,7 +198,7 @@ function Shell({ authEnabled, onLogout }: { authEnabled: boolean; onLogout: () =
     return () => { window.removeEventListener('keydown', onKey); menuBtn.current?.focus(); };
   }, [menuOpen]);
 
-  const open = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length;
+  const open = jobs.filter((j) => j.status === 'running' || j.status === 'queued' || j.status === 'syncing').length;
   const failed = jobs.filter((j) => j.status === 'failed').length;
   // A saved VME Manager is the target, and it can also be read as a source, so it is enough to start.
   const ready = !!status?.connections.vmes?.length;

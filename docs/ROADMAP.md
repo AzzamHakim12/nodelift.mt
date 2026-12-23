@@ -199,6 +199,19 @@ Lab checks for 0.9.13 (with the 0.9.12 checks above, before push):
 - Windows 2008 R2 again: no Startup Repair after the first start; the job log line "VME's record of the devices" (send it).
 - Instance name that already exists: the job stops at preflight before the convert.
 
+## 0.10.0 lab checks
+
+Release candidate: it takes snapshots of running production VMs and writes into instance volumes, so the lab comes first.
+- One Windows Server 2019 VM with a data disk, running and writing (copy a folder while the job syncs): base copy, two
+  syncs, Cut over. The instance boots, the data disk is there, the files copied during the syncs are complete.
+- vCenter: no snapshot named `nodelift-<job id>` is left on the VM after each copy, after a Cancel, and after a
+  cutover. CBT shows on in the VM's advanced settings.
+- The HVM node: no `*.nodelift-delta` file next to the volumes after a sync.
+- virt-v2v at the cutover runs on an overlay (qcow2 with the system disk copy as backing). Check the job log line
+  "VirtIO drivers injected" and the first boot.
+- A Linux VM (RHEL 8) with the precheck fixes on: no reboot of the source, and the instance boots after the cutover.
+- Cut over with "Allow guest shutdown" off on a running VM: the job goes back to Syncing with the reason.
+
 ## Plan (agreed with Azzam, 2026-12-23)
 
 | Version | Content | Lab |
@@ -206,9 +219,9 @@ Lab checks for 0.9.13 (with the 0.9.12 checks above, before push):
 | 0.9.14 | Released 2026-12-23 | Done |
 | 0.9.15 (released 2026-12-23, merged 0.9.15 to 0.9.17) | Done in code: `bootstatuspolicy IgnoreAllFailures` on the converted disk, the unreachable HVM host named, legacy jobs held at preflight while a node does not answer, new Connections page with saved test results, several VME Managers, Inventory, VME to VME (cold), instance name checked at preflight, VME's device record in the job log. Not done: the instance created with a SATA controller and an e1000 NIC through the API (the field names are not known yet; the device record line in the job log shows them) | See "0.9.15 lab checks" |
 | 0.9.16 (released 2026-12-23, merged 0.9.16 and 0.9.17) | Done in code: instance created with a SATA controller and an e1000 NIC through the VME API (virsh switch kept as the fallback), "This batch" summary in New migration, one card per tool in Toolkit, countdown in the disconnected banner, menu without scrolling (Guide under System), appliance console colours from DESIGN.md v2 | Done: a 2008 R2 VM from Import files booted on VME without recovery |
-| 0.10.0 | Nutanix source (cold): Prism API v3/v4, disk access, Nutanix VirtIO drivers on Windows | Nutanix in the lab |
-| 0.11.0 | Warm migration VMware to VME: snapshot, CBT and HotAdd without VDDK (VDDK only as a fallback), disks written straight into the HVM volumes, a cutover button | vCenter and VME |
-| 0.12.0 | Warm VME to VME: libvirt disk-only snapshot | Two VME |
+| 0.10.0 (RC, moved ahead of Nutanix by Azzam, 2026-12-23) | Done in code: warm migration VMware to VME. Instance from an empty image, base copy of a snapshot with HotAdd into the HVM volumes, syncs of the CBT changed areas (qcow2 delta merged with qemu-img commit), Sync now, Cut over now (shutdown, final sync, drivers and static IP on an overlay of the system disk copy, start), Cancel. No VDDK | See "0.10.0 lab checks" |
+| 0.11.0 | Warm VME to VME: libvirt disk-only snapshot | Two VME |
+| 0.12.0 | Nutanix source (cold): Prism API v3/v4, disk access, Nutanix VirtIO drivers on Windows | Nutanix in the lab |
 | 0.13.0 | Warm Nutanix to VME: Changed Regions Tracking | Nutanix |
 | Later | Proxmox source (no Proxmox in the lab yet), PostgreSQL DB cutover, Nutanix target (on demand), Sangfor, storage snapshots, parallel data-disk write, ora2pg report | |
 | Skipped | QEMU Guest Agent for Linux at convert: no package source offline (2026-11-28) | |

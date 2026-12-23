@@ -342,6 +342,33 @@ Why things are the way they are. Check here before "fixing" something that looks
 - **msahci needs more than Start=0 on Windows before 8:** the controller only gets a boot driver through the
   CriticalDeviceDatabase, so the entries for QEMU's ICH9 AHCI (8086:2922, class 010601) are added when missing.
 
+## 0.10.0
+
+- **Warm before Nutanix** (Azzam, 23 Dec 2026). Release candidate first.
+- **No VDDK.** Changed areas come from QueryChangedDiskAreas (vSphere API), the data from the snapshot's disk attached to
+  the worker with HotAdd (independent-nonpersistent). So warm needs HotAdd; Stream and Export are refused for it.
+- **The instance is created from an empty image, then stopped.** VME starts every new instance once; an empty disk has
+  nothing to boot, so that start writes nothing that the syncs would not know about. Every disk, the system disk too,
+  is then written into the volumes through the HVM host like the data disks of a cold job.
+- **Snapshots live only during a copy.** Each copy takes a snapshot, reads it and removes it; the CBT change id is kept.
+  Leftovers named `nodelift-<job id>` are removed before the next copy, at Cancel, when a job fails, and after a restart
+  that cut a cutover short.
+- **Delta as a sparse qcow2, merged with qemu-img commit on the node.** The worker writes the changed areas into an
+  empty qcow2 through qemu-nbd (a small NBD client in the server), the node gets an exact copy of that file next to the
+  volume, rebases it onto the volume and commits it. Only qemu-img is needed on the node, as for the data disks.
+- **Areas are widened to whole 64 KiB clusters.** A partial write into an unallocated cluster of a qcow2 without backing
+  is padded with zeros; committed, those zeros would overwrite real data. Found by the test with real qemu-img.
+- **Change ids move only after a copy reached the node.** A failed sync is retried after at most 10 minutes and copies
+  the same areas again; merging the same data twice is harmless.
+- **The cutover fixes run on an overlay of the worker's system disk copy.** The copy gets every delta too, so at the
+  cutover it equals the instance's root volume. virt-v2v, the registry pass and the static IP write into an overlay;
+  only that overlay goes to the node. The deltas never undo the fixes.
+- **One warm operation at a time** on the worker (syncs and cutovers queue), so a schedule of many VMs cannot overload
+  vCenter or the node. A syncing job holds no job slot.
+- **A cutover that fails before the shutdown goes back to Syncing**, so a refused shutdown does not throw the copy away.
+- **Warm Linux sources are not rebooted after the precheck fixes**; the changed initramfs is synced and used at the
+  first boot on VME.
+
 ## 0.9.16
 
 - **0.9.16 and 0.9.17 merged into one release** (Azzam, 23 Dec 2026), shipped as a release candidate first: the body of

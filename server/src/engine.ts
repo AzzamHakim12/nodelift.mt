@@ -107,8 +107,10 @@ const movedBytes = (vm: VmDetail) => {
 
 /** Throughput of finished jobs on this worker (bytes of used data per second, start to end), newest first. */
 function learnedSpeed(): { bps: number; jobs: number } | null {
-  const done = jobs.all().filter((j) => j.status === 'done' && j.startedAt && j.endedAt && j.snapshot && !j.options.dryRun).slice(0, 5);
-  const rates = done.map((j) => movedBytes(j.snapshot!) / Math.max(60, (Date.parse(j.endedAt!) - Date.parse(j.startedAt!)) / 1000));
+  // A warm job's duration includes the hours it waited between syncs, so it says nothing about copy speed.
+  const done = jobs.all().filter((j) => j.status === 'done' && j.startedAt && j.endedAt && j.snapshot && !j.options.dryRun && !j.options.warm).slice(0, 5);
+  // Under 1 MB/s is a job that waited (held, resumed days later), not a copy speed.
+  const rates = done.map((j) => movedBytes(j.snapshot!) / Math.max(60, (Date.parse(j.endedAt!) - Date.parse(j.startedAt!)) / 1000)).filter((r) => r >= 1024 * 1024);
   if (!rates.length) return null;
   rates.sort((a, b) => a - b);
   return { bps: rates[Math.floor(rates.length / 2)], jobs: rates.length };
@@ -791,7 +793,7 @@ export class Engine {
       plan.space = [...(plan.space ?? []), check];
     }
     for (const c of plan.space ?? []) if (c.verdict === 'tight' && c.where.startsWith('Temp disk') && plan.workTarget === 'tempdisk') warns.push(`${c.where}: ${c.note}`);
-    if (plan.estimate) {
+    if (plan.estimate && !job.options.warm) {
       job.result!.estimate = plan.estimate;
       this.log(job, 'info', `Estimated duration: about ${fmtDuration(plan.estimate.seconds)} (${plan.estimate.basis}). The source VM is off for most of it.`);
     }
@@ -1990,6 +1992,17 @@ export class Engine {
   /** Stop through VME; if VME cannot (a guest stuck at boot ignores ACPI), power the domain off on the node. */
   private async stopForHost(job: MigrationJob, id: number, name: string, signal: AbortSignal) {
     const vme = this.vmeOf(job);
+    if (job.options.warm) {
+      // The disk is empty, so no guest answers a shutdown (lab: VME waited 5 min in vain). Power off at once.
+      this.setStep(job, 'provision', { detail: 'Instance created; powering it off...' });
+      const { api, name: domain } = await this.findDomain(job, name);
+      if ((await api.domState(domain)) !== 'shut off') await api.destroy(domain);
+      await vme.stopInstance(id).catch(() => { /* VME's status follows the domain later; the cutover does not rely on it */ });
+      this.log(job, 'info', `Domain ${domain} powered off on ${api.conn.host} (its disk is empty, so there was nothing to shut down). VME may still show it running for a while.`);
+      job.result!.instanceStatus = 'stopped';
+      this.setStep(job, 'provision', { detail: 'Instance created, then powered off' });
+      return;
+    }
     this.setStep(job, 'provision', { detail: 'Instance created; stopping it for the work on the HVM host...' });
     this.log(job, 'info', job.options.warm
       ? 'VME started the new instance (from the empty image, so nothing booted). Stopping it now: its volumes are written while it is off.'
@@ -2093,13 +2106,42 @@ export class Engine {
       return;
     }
     this.setStep(job, 'hvm', { progress: 100, detail: `${did}; starting the instance...` });
-    const vme = this.vmeOf(job);
-    if (state !== 'running') await vme.startInstance(job.result!.instanceId!);
+    if (state !== 'running') await this.startDomain(job, name, signal);
     else this.log(job, 'info', `Domain ${name} is already running on ${api.conn.host}; waiting for VME.`);
-    await this.waitRunning(job, 'hvm', job.result!.instanceId!, job.result!.instanceName!, 0, signal);
+    // Warm: the instance is up once its domain runs; VME's status catches up on its own and is not worth downtime.
+    if (job.options.warm) {
+      const st = await this.vmeOf(job).getInstance(job.result!.instanceId!).catch(() => null);
+      if (st) job.result!.instanceStatus = st.status === 'running' ? 'running' : `${st.status} (running on the host)`;
+      else job.result!.instanceStatus = 'running on the host';
+    } else {
+      await this.waitRunning(job, 'hvm', job.result!.instanceId!, job.result!.instanceName!, 0, signal);
+    }
     if (work.sles || work.legacy) await this.checkSataAfterStart(job, name, signal);
     this.setStep(job, 'hvm', { detail: `${did}; instance running` });
     if (work.dataDisks) this.log(job, 'info', 'Instance running. Check the data disks inside the guest, for example with Toolkit, Multi-disk check, after migration.');
+  }
+
+  /**
+   * Start through VME; if no node runs the domain within 20 s, start it with virsh where it is defined. VME's status
+   * can say "running" for a domain powered off with virsh, and then its start does nothing (lab, 24 Dec 2026).
+   */
+  private async startDomain(job: MigrationJob, name: string, signal: AbortSignal) {
+    const t0 = Date.now();
+    await this.vmeOf(job).startInstance(job.result!.instanceId!).catch((e) => this.log(job, 'warn', `VME start: ${(e as Error).message.replace(/\.$/, '')}.`));
+    const until = Date.now() + (config.mock ? 3000 : 20_000);
+    while (Date.now() < until) {
+      if (signal.aborted) throw new Cancelled();
+      if ((await this.domainState(job, name)) === 'running') {
+        this.log(job, 'info', `Domain running on ${job.result!.hvmHost} ${Math.max(1, Math.round((Date.now() - t0) / 1000))} s after the start.`);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, config.mock ? 300 : 2000));
+    }
+    const { api, name: dom } = await this.findDomain(job, name);
+    if ((await api.domState(dom)) === 'running') return;
+    this.log(job, 'warn', `VME did not start domain ${dom} within 20 s (VME status: ${job.result!.instanceStatus ?? 'unknown'}). Starting it with virsh on ${api.conn.host}.`);
+    await api.start(dom);
+    this.log(job, 'info', `Domain ${dom} started on ${api.conn.host}.`);
   }
 
   /**
@@ -2123,7 +2165,9 @@ export class Engine {
     if (!run) {
       throw new StepFailure(`Instance "${name}" runs in VME, but no saved HVM host shows its domain running.${down.length
         ? ` Not checked: ${down.join('; ')}. Fix that host under Connections, HVM hosts (a wrong IP or a changed host key), then click Resume.`
-        : ' Add every node of the cluster under Connections, HVM hosts, then click Resume.'}`);
+        : job.options.warm
+          ? ' Start it in VME Manager (Stop, then Start if VME shows it running) or with virsh start on its node. The source VM stays off as the fallback.'
+          : ' Add every node of the cluster under Connections, HVM hosts, then click Resume.'}`);
     }
     if (run.api.conn.host !== job.result!.hvmHost) this.log(job, 'warn', `VME started the instance on ${run.api.conn.host}, not on ${job.result!.hvmHost} where the definition was changed.`);
     job.result!.hvmHost = run.api.conn.host;

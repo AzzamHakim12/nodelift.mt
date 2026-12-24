@@ -241,3 +241,25 @@ test('warm job: a node that cannot take the delta stops the job before the base 
     s.stop();
   }
 });
+
+test('warm cutover: VME says running but its start does nothing; the domain is started with virsh within seconds', { timeout: 400_000 }, async () => {
+  const s = await server();
+  try {
+    const res = await s.call('/api/jobs', 'POST', { sourceId: 'vc', vms: [{ id: 'vm-101', name: 'MIR-APP01' }], target: TARGET, options: { ...OPTS, syncMinutes: 240 } });
+    const [{ id }] = await res.json();
+    let j = await s.until(id, (x) => x.status === 'syncing' || x.status === 'failed');
+    const msgs = () => j.log.map((l) => l.msg).join('\n');
+    assert.match(msgs(), /powered off on .* \(its disk is empty/, 'the empty instance is powered off at once');
+    assert.ok(!/VME did not stop the instance within 5 minutes/.test(msgs()));
+    fs.writeFileSync(path.join(s.dataDir, 'mock-vme-stale'), '1');
+    await s.call(`/api/jobs/${id}/cutover`, 'POST');
+    j = await s.until(id, (x) => x.status === 'done' || x.status === 'failed');
+    assert.equal(j.status, 'done', `${j.error}\n${msgs()}`);
+    assert.match(msgs(), /VME did not start domain .* Starting it with virsh/);
+    assert.match(msgs(), /started on/);
+    const shut = Date.parse(j.log.find((l) => /The source VM is powered off|powered off\./.test(l.msg) && /source/i.test(l.msg))?.t ?? j.log[0].t);
+    assert.ok(Date.parse(j.endedAt) - shut < 120_000, 'the cutover after the shutdown takes seconds in the demo, not minutes of waiting for VME');
+  } finally {
+    s.stop();
+  }
+});

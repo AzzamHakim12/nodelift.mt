@@ -370,6 +370,10 @@ Why things are the way they are. Check here before "fixing" something that looks
   first sync on a GFS2 datastore. One wrapper in ssh.ts covers every caller.
 - **The node is probed before the base copy and before the cutover's shutdown** (create and remove a file next to each
   volume), so a node that cannot take a delta never leaves the source VM off.
+- **Cutover downtime counts, VME's status does not** (Azzam: "RTO jangan lama"). After the fixes the domain is started
+  through VME, with `virsh start` after 20 s if VME does nothing; the job ends when the domain runs, not when VME's
+  status says running.
+- **The empty warm instance is powered off with virsh at once**: there is no guest to answer a shutdown.
 - **Warm Linux sources are not rebooted after the precheck fixes**; the changed initramfs is synced and used at the
   first boot on VME.
 

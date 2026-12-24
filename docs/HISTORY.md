@@ -296,3 +296,8 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   as the login user. Fixed for all sudo commands; the node is now probed before the base copy and before the cutover's
   shutdown, so a failed probe keeps the source running. Azzam powered the source back on and deleted the instance.
   Delta files stay next to the volume on the target datastore, as he asked.
+- 2026-12-24 (afternoon): RC2 in the lab: base copy, sync and final sync worked (FM-TestWS19, 90 + 60 GiB, SATA set by
+  VME). The cutover failed at the start: VME still showed the instance running after the earlier virsh destroy, so its
+  start did nothing. Azzam asked to fix it fast and keep the downtime short. RC3: virsh start fallback after 20 s, no
+  wait for VME's status in a warm cutover, the empty instance powered off at once, no Resume offered for warm jobs,
+  duration estimate fixed. Open question to Azzam: was Windows legacy mode ticked on purpose for Server 2019.

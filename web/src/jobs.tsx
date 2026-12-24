@@ -16,7 +16,8 @@ export const failedStepOf = (job: MigrationJob) => job.steps.find((s) => s.statu
 /** The server checks again; Resume is offered only where it can work. */
 export const canResume = (job: MigrationJob) => {
   const f = failedStepOf(job);
-  return job.status === 'failed' && !!f && ['upload', 'provision', 'hvm'].includes(f.id);
+  // A warm job does not resume (the server refuses it); its failure text says what to do instead.
+  return job.status === 'failed' && !job.options.warm && !!f && ['upload', 'provision', 'hvm'].includes(f.id);
 };
 
 export function useJobAction() {

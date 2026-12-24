@@ -27,6 +27,15 @@ Warm migration was moved ahead of the Nutanix source by Azzam (23 Dec 2026).
   deleted or retried until it is cancelled. It holds no job slot.
 
 ### Fixed
+- Cutover start (lab, 24 Dec 2026): VME's status still said running for the instance powered off with virsh, so its
+  start did nothing and the job failed after waiting 2.5 minutes. The start now goes through VME and, if no node runs
+  the domain within 20 s, starts it with virsh where it is defined. A warm cutover does not wait for VME's status once
+  the domain runs. Cold jobs get the same fallback.
+- A warm job's empty instance is powered off with virsh as soon as VME has started it, instead of waiting 5 minutes for
+  a shutdown that no guest can answer.
+- A failed warm job no longer offers Resume; its message says how to start the instance by hand.
+- The duration estimate ignores warm jobs and jobs slower than 1 MB/s (it showed "about 5161183.3 h"), and is not shown
+  for a warm job.
 - Commands run with sudo on an HVM node now run as root as a whole (`sudo sh -c '...'`). Before, in `a && b` only `a`
   ran as root. The first 0.10.0 RC failed every sync in the lab with "Could not create ... nodelift-delta: Permission
   denied" because qemu-img ran as the login user.

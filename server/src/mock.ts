@@ -789,6 +789,8 @@ export class MockVme implements VmeApi {
 
   async startInstance(id: number) {
     await sleep(600);
+    // Tests: VME whose status still says running for a domain powered off with virsh, so its start does nothing (lab).
+    if (fs.existsSync(path.join(config.dataDir, 'mock-vme-stale'))) { this.stopped.delete(id); return; }
     this.stopped.delete(id);
     // Demo of the network check: after the stop, the network counts as fixed in VME Manager.
     const want = this.wantNets.get(id);
@@ -944,6 +946,7 @@ export class MockVme implements VmeApi {
     if (n === 2 && process.env.VMM_MOCK_VME_TIMEOUT === '1') throw new Error('Could not connect to 10.12.130.169: Connect Timeout Error (attempted address: 10.12.130.169:443, timeout: 15000ms)');
     const d = mockDomains.get(this.names.get(id) ?? '');
     const networks = n > 1 ? this.nets.get(id) ?? [] : [];
+    if (fs.existsSync(path.join(config.dataDir, 'mock-vme-stale')) && !this.stopped.has(id)) return { status: 'running', ips: [], networks };
     if (this.stopped.has(id) || d?.state === 'shut off') return { status: 'stopped', ips: [], networks };
     // Seen on VME 8.x: the guest runs while the instance stays in "Provisioning - Finalizing".
     if (/ADSYNC|FILE9T/i.test(this.names.get(id) ?? '')) return { status: 'provisioning', ips: n > 4 ? ['10.20.40.' + (id % 250)] : [], networks };

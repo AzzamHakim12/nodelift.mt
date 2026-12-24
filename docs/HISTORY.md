@@ -301,3 +301,9 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   start did nothing. Azzam asked to fix it fast and keep the downtime short. RC3: virsh start fallback after 20 s, no
   wait for VME's status in a warm cutover, the empty instance powered off at once, no Resume offered for warm jobs,
   duration estimate fixed. Open question to Azzam: was Windows legacy mode ticked on purpose for Server 2019.
+- 2026-12-24 (evening): RC3 in the lab: warm job FM-TestWS19 (90 + 60 GiB) finished Done. Source off at 10:00:35, VME
+  did not start the domain, virsh start at 10:02:13: about 2 min downtime plus the Windows boot. Write to the node about
+  47 MB/s, HotAdd read about 300 MB/s. Azzam asked about big VMs (2 TB used), sync intervals under 15 min, and other
+  paths than SSH. `dd oflag=direct` on the lab GFS2 datastore: 80.6 MB/s for one stream, so a faster path gains at most
+  about 1.7x there; the parallel test and the NIC towards the worker are still to be measured. Plan for 0.10.1 in
+  ROADMAP. Azzam approved pushing 0.10.0.

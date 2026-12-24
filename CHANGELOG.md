@@ -27,6 +27,14 @@ Warm migration was moved ahead of the Nutanix source by Azzam (23 Dec 2026).
   deleted or retried until it is cancelled. It holds no job slot.
 
 ### Fixed
+- Commands run with sudo on an HVM node now run as root as a whole (`sudo sh -c '...'`). Before, in `a && b` only `a`
+  ran as root. The first 0.10.0 RC failed every sync in the lab with "Could not create ... nodelift-delta: Permission
+  denied" because qemu-img ran as the login user.
+- A warm job checks that the HVM node can create a file next to each volume before the base copy and again before the
+  cutover shuts the source down. If it cannot, nothing is copied, or the cutover stops and the job keeps syncing with
+  the source VM running.
+- HotAdd check: when vCenter returns no host for the worker VM, the message says so and points to Detect, instead of a
+  raw SOAP parse error.
 - Not released before: a sync that wrote part of a 64 KiB qcow2 cluster would have put zeros over the rest of that
   cluster in the volume. Changed areas are read as whole clusters (found by the new test with real qemu-img).
 

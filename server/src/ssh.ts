@@ -27,6 +27,12 @@ export const fingerprintOf = (key: Buffer) => `SHA256:${crypto.createHash('sha25
 /** Single-quote for a POSIX shell. */
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
+/**
+ * The whole command runs as root, not only its first word: `sudo a && b` would run b as the login user. The password
+ * comes on stdin (`-S`), never on the command line.
+ */
+export const sudoCommand = (cmd: string) => `sudo -S -p '' sh -c ${shq(cmd)}`;
+
 export interface ExecResult { code: number | null; out: string; err: string }
 
 export interface ExecOptions {
@@ -100,7 +106,7 @@ export class SshSession {
   /** Run a command. With `sudo`, a non-root user gets `sudo -S` and the password as the first stdin line. */
   exec(cmd: string, o: ExecOptions = {}): Promise<ExecResult> {
     const viaSudo = !!o.sudo && !this.root;
-    const full = viaSudo ? `sudo -S -p '' ${cmd}` : cmd;
+    const full = viaSudo ? sudoCommand(cmd) : cmd;
     return new Promise((resolve, reject) => {
       this.c.exec(full, (err, stream) => {
         if (err) return reject(new SshError(`SSH exec failed: ${err.message}`));
@@ -133,7 +139,7 @@ export class SshSession {
    */
   execToFile(cmd: string, dest: string, o: { sudo?: boolean; signal?: AbortSignal; timeoutMs?: number; onBytes?: (n: number) => void } = {}): Promise<{ code: number | null; bytes: number; err: string }> {
     const viaSudo = !!o.sudo && !this.root;
-    const full = viaSudo ? `sudo -S -p '' ${cmd}` : cmd;
+    const full = viaSudo ? sudoCommand(cmd) : cmd;
     return new Promise((resolve, reject) => {
       this.c.exec(full, (err, stream) => {
         if (err) return reject(new SshError(`SSH exec failed: ${err.message}`));

@@ -538,6 +538,9 @@ export class VimClient implements WorkerOps, GuestOps, WarmOps {
     const [vm] = await this.retrieve('VirtualMachine', ['name', 'runtime.host', 'runtime.powerState', 'config.hardware.device'], [this.vmRef(moref)]);
     if (!vm) throw new Error(`Worker VM ${moref} not found.`);
     const hostRef = toRef(vm['runtime.host']);
+    if (!hostRef.type || !hostRef.value) {
+      throw new Error(`vCenter returned no host for the worker VM ${txt(vm.name) || moref} (${moref}): it may be orphaned, disconnected or no longer the worker. Open the Worker page and click Detect.`);
+    }
     const [host] = await this.retrieve('HostSystem', ['name', 'datastore'], [hostRef]);
     const dsRefs = asArr(host?.datastore?.ManagedObjectReference).map(toRef);
     const ds = await this.retrieve('Datastore', ['summary.name', 'summary.accessible'], dsRefs);

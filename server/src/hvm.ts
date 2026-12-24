@@ -51,6 +51,8 @@ export interface HvmHostApi {
    * volume with qemu-img commit. Only qemu-img is needed on the node. The domain must be shut off.
    */
   applyDelta(localDelta: string, volume: string, volumeFormat: string, onProgress: (pct: number) => void, signal: AbortSignal): Promise<void>;
+  /** Warm migration: can a file be created and removed next to the volume, and is qemu-img there? Throws the reason. */
+  probeDelta(volume: string): Promise<void>;
   runKitScript(name: string, content: Buffer, args: string, onOutput: (chunk: string) => void, signal: AbortSignal): Promise<{ code: number | null; output: string }>;
 }
 
@@ -411,6 +413,16 @@ export class RealHvmHost implements HvmHostApi {
       nbd.kill('SIGTERM');
       await Promise.race([nbdExit, new Promise((r) => setTimeout(r, 3000))]);
     }
+  }
+
+  async probeDelta(volume: string) {
+    if (!volume.startsWith('/')) throw new SshError(`Volume ${volume} is not a file path.`);
+    const probe = `${volume}.nodelift-probe`;
+    await this.session(async (s) => {
+      await s.checkSudo();
+      const r = await s.exec(`command -v qemu-img >/dev/null || { echo 'qemu-img not found'; exit 3; }; : > ${shq(probe)} && rm -f ${shq(probe)}`, { sudo: true, timeoutMs: 60_000 });
+      if (r.code !== 0) throw new SshError(`${this.conn.host} cannot create a file next to ${volume}: ${(r.err || r.out).trim().slice(-300) || `exit ${r.code}`}`);
+    });
   }
 
   async runKitScript(name: string, content: Buffer, args: string, onOutput: (chunk: string) => void, signal: AbortSignal) {

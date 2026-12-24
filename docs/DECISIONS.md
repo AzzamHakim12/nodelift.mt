@@ -366,6 +366,10 @@ Why things are the way they are. Check here before "fixing" something that looks
 - **One warm operation at a time** on the worker (syncs and cutovers queue), so a schedule of many VMs cannot overload
   vCenter or the node. A syncing job holds no job slot.
 - **A cutover that fails before the shutdown goes back to Syncing**, so a refused shutdown does not throw the copy away.
+- **Every sudo command is wrapped in `sh -c`** (lab, 24 Dec 2026): `sudo a && b` ran b as the login user, which broke the
+  first sync on a GFS2 datastore. One wrapper in ssh.ts covers every caller.
+- **The node is probed before the base copy and before the cutover's shutdown** (create and remove a file next to each
+  volume), so a node that cannot take a delta never leaves the source VM off.
 - **Warm Linux sources are not rebooted after the precheck fixes**; the changed initramfs is synced and used at the
   first boot on VME.
 

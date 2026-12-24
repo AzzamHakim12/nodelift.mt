@@ -290,3 +290,9 @@ Details of how the code works belong in `docs/DECISIONS.md`, plans in `docs/ROAD
   commit on the node, Sync now, Cut over now, Cancel. The new test with real qemu-img found a cluster-padding bug in
   the delta path before it shipped (fixed by reading whole clusters). Tested in demo mode; not tested: a real vCenter
   snapshot and CBT, HotAdd of a snapshot disk, virt-v2v on an overlay, qemu-img commit on a real HVM node.
+- 2026-12-24 (morning): first 0.10.0 RC in the lab. HotAdd first failed with a raw SOAP error (vCenter returned no host
+  for the saved worker VM; fixed by Detect, message improved). Base copy worked; every sync and then the cutover's final
+  sync failed with "Permission denied" creating the delta file on the GFS2 datastore. Cause: `sudo a && b` ran qemu-img
+  as the login user. Fixed for all sudo commands; the node is now probed before the base copy and before the cutover's
+  shutdown, so a failed probe keeps the source running. Azzam powered the source back on and deleted the instance.
+  Delta files stay next to the volume on the target datastore, as he asked.

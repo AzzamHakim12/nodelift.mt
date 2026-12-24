@@ -9,11 +9,17 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CLUSTER, clusterAreas, mergeAreas, realWarmIo } from '../dist/warmio.js';
+import { sudoCommand } from '../dist/ssh.js';
 
 const has = (cmd) => { try { execFileSync(cmd, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } };
 const qemu = has('qemu-img') && has('qemu-nbd');
 const MiB = 1024 * 1024;
 const same = (a, b, fa, fb) => { try { execFileSync('qemu-img', ['compare', '-q', '-f', fa, '-F', fb, a, b]); return true; } catch { return false; } };
+
+test('sudo covers the whole command, not only its first word (lab, 24 Dec 2026: qemu-img ran as the login user)', () => {
+  assert.equal(sudoCommand('rm -f /d/x && qemu-img convert a /d/x'), `sudo -S -p '' sh -c 'rm -f /d/x && qemu-img convert a /d/x'`);
+  assert.equal(sudoCommand(`echo 'a b'`), `sudo -S -p '' sh -c 'echo '\\''a b'\\'''`);
+});
 
 test('mergeAreas sorts, clamps to the disk and joins touching areas', () => {
   assert.deepEqual(mergeAreas([{ start: 10, length: 5 }, { start: 0, length: 10 }, { start: 30, length: 100 }, { start: -5, length: 2 }], 50),
@@ -93,7 +99,7 @@ async function server(env = {}) {
     for (let i = 0; i < secs; i++) { j = await job(id); if (ok(j)) return j; await sleep(1000); }
     assert.fail(`timed out: ${j?.status} ${j?.error ?? ''}\n${j?.log.map((l) => l.msg).join('\n')}`);
   };
-  return { call, job, until, stop: () => srv.kill() };
+  return { call, job, until, dataDir, stop: () => srv.kill() };
 }
 
 const TARGET = { cloudId: 1, groupId: 1, instanceTypeCode: 'mvm', layoutId: 101, planId: 41, datastoreId: 31, networkMap: { 'dvportgroup-110': 21, 'dvportgroup-120': 22, 'dvportgroup-130': 23 }, imageConfigKey: 'imageId', sizing: { mode: 'source' } };
@@ -191,6 +197,46 @@ test('warm is refused for imported files and VME sources; a warm dry run checks 
     assert.match(j.log.map((l) => l.msg).join('\n'), /Warm migration: the disks are copied while/);
     assert.equal(j.steps.find((x) => x.id === 'sync').status, 'skipped');
     assert.ok(!j.result.warm, 'nothing was copied');
+  } finally {
+    s.stop();
+  }
+});
+
+test('warm job: a node that cannot take the delta stops the cutover before the shutdown, and the job keeps syncing', { timeout: 400_000 }, async () => {
+  const s = await server();
+  try {
+    const res = await s.call('/api/jobs', 'POST', { sourceId: 'vc', vms: [{ id: 'vm-101', name: 'MIR-APP01' }], target: TARGET, options: { ...OPTS, syncMinutes: 240 } });
+    const [{ id }] = await res.json();
+    await s.until(id, (x) => x.status === 'syncing' || x.status === 'failed');
+    const flag = path.join(s.dataDir, 'mock-delta-denied');
+    fs.writeFileSync(flag, '1');
+    await s.call(`/api/jobs/${id}/cutover`, 'POST');
+    let j = await s.until(id, (x) => x.log.some((l) => /Cutover stopped before the source VM was shut down/.test(l.msg)));
+    assert.equal(j.status, 'syncing');
+    assert.ok(!j.result.sourcePoweredOff);
+    assert.equal(j.steps.find((x) => x.id === 'shutdown').status, 'pending');
+    let vms = await (await s.call('/api/sources/vc/vms')).json();
+    assert.equal(vms.find((v) => v.id === 'vm-101').powerState, 'POWERED_ON', 'the source was not shut down');
+    fs.rmSync(flag);
+    await s.call(`/api/jobs/${id}/cutover`, 'POST');
+    j = await s.until(id, (x) => x.status === 'done' || x.status === 'failed');
+    assert.equal(j.status, 'done', j.error);
+  } finally {
+    s.stop();
+  }
+});
+
+test('warm job: a node that cannot take the delta stops the job before the base copy', { timeout: 300_000 }, async () => {
+  const s = await server();
+  try {
+    fs.writeFileSync(path.join(s.dataDir, 'mock-delta-denied'), '1');
+    const res = await s.call('/api/jobs', 'POST', { sourceId: 'vc', vms: [{ id: 'vm-101', name: 'MIR-APP01' }], target: TARGET, options: OPTS });
+    const [{ id }] = await res.json();
+    const j = await s.until(id, (x) => x.status === 'failed' || x.status === 'syncing');
+    assert.equal(j.status, 'failed');
+    assert.match(j.error, /cannot create a file next to/);
+    assert.ok(!j.result.warm?.rounds?.length, 'nothing was copied');
+    assert.ok(!j.log.some((l) => /Snapshot nodelift-\w+ taken/.test(l.msg)), 'no snapshot was taken');
   } finally {
     s.stop();
   }

@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { config } from './config.js';
 import type { Converter } from './convert.js';
 import { DOMAIN_NAME, toSataE1000, type HvmDisk, type HvmHostApi, type HvmTest } from './hvm.js';
 import { knownHosts } from './store.js';
@@ -484,6 +486,12 @@ export class MockHvmHost implements HvmHostApi {
     d.nic = 'e1000';
     d.backup = true;
     return { changes, backup: `/home/${this.conn.username}/vm-xml/${name}.xml.bak` };
+  }
+
+  async probeDelta(volume: string) {
+    await sleep(100);
+    // Tests: a node where the volume folder does not take new files.
+    if (fs.existsSync(path.join(config.dataDir, 'mock-delta-denied'))) throw new Error(`${this.conn.host} cannot create a file next to ${volume}: Permission denied`);
   }
 
   async applyDelta(_local: string, volume: string, _format: string, onProgress: (pct: number) => void, signal: AbortSignal) {

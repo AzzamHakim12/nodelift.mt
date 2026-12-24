@@ -2226,6 +2226,7 @@ export class Engine {
     try {
       await this.ensureCbt(job, vm);
       await this.mapWarmVolumes(job, vm);
+      await this.probeWarmNode(job);
       await this.warmBase(job, vm, ctx, signal);
     } catch (e) {
       const aborted = (e as Error).name === 'AbortError' || (e as Error).message === 'cancelled' || e instanceof Cancelled || signal.aborted;
@@ -2263,6 +2264,17 @@ export class Engine {
     if (!m.root.source.startsWith('/')) throw new StepFailure(`The root volume ${m.root.target} is not a file path (${m.root.source || 'no source'}). Nothing was written.`);
     w.volumes = [{ index: 0, file: m.root.source, format: m.root.format || 'qcow2' }, ...m.pairs.map((p) => ({ index: p.index, file: p.file, format: p.format }))];
     this.log(job, 'info', `Volumes on ${api.conn.host}: ${w.volumes.map((v) => `source disk ${v.index + 1} -> ${v.file} (${v.format})`).join('; ')}.`);
+  }
+
+  /** Each sync creates a file next to the volume; checked before the base copy and before a cutover's shutdown. */
+  private async probeWarmNode(job: MigrationJob) {
+    const w = this.warmOf(job);
+    const { api } = await this.findDomain(job, job.result!.instanceName!);
+    try {
+      for (const v of w.volumes ?? []) await api.probeDelta(v.file);
+    } catch (e) {
+      throw new StepFailure(`${(e as Error).message.replace(/\.$/, '')}. Each sync writes a file there, so nothing was copied and the source VM was not touched.`);
+    }
   }
 
   private async ensureOff(api: HvmHostApi, name: string) {
@@ -2535,7 +2547,12 @@ export class Engine {
     this.emitNow(job);
     try {
       fs.mkdirSync(ctx.workDir, { recursive: true });
-      await this.step(job, 'shutdown', () => this.shutdown(job, vm, signal));
+      // Before anything stops: the node must still take the final sync.
+      await this.step(job, 'shutdown', async () => {
+        this.setStep(job, 'shutdown', { detail: 'Checking that the HVM node takes the final sync...' });
+        await this.probeWarmNode(job);
+        await this.shutdown(job, vm, signal);
+      });
       await this.step(job, 'hvm', () => this.warmFinish(job, vm, ctx, signal));
       await this.step(job, 'agent', () => this.agentStep(job, vm, signal));
       await this.step(job, 'cleanup', async () => {
